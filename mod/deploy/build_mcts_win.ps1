@@ -23,8 +23,8 @@ $out = Join-Path $buildDir "sts2_mcts.dll"
 & $gpp -O3 -mavx2 -mfma -std=c++20 -shared -DSTS2_BUILDING_DLL `
     -I $inc `
     $src -o $out `
-    -static -static-libgcc -static-libstdc++ `
-    -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
+    -static-libgcc -static-libstdc++ `
+    "-Wl,-Bstatic" -lwinpthread "-Wl,-Bdynamic"
 
 if ($LASTEXITCODE -ne 0) {
     throw "g++ compilation failed with exit code $LASTEXITCODE"

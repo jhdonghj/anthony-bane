@@ -111,7 +111,7 @@ public static unsafe partial class E2Ev3ModAdvisor
 
         // 0b. Select character-specific STSN v25 weights (Ironclad vs Silent)
         if (!SelectActiveNet(me, out string? missingReason))
-            return new AdviceResult("MODEL_MISSING", -1f, missingReason ?? "未加载对应角色模型", new List<RankedOption>());
+            return new AdviceResult(E2Ev3Loc.T("缺少权重", "Missing Weights"), -1f, missingReason ?? E2Ev3Loc.T("未加载对应角色模型", "Character weights not loaded"), new List<RankedOption>());
 
         // 1. All Card Selection overlays & In-Combat Hand selection (Toolbox, Headbutt, ChoicesParadox, 5-pick-1, 8-pick-2, ScrollBoxes, DeckSelect)
         var selRes = TryEvaluateActiveSelection(s, me, topOverlay, hand);
@@ -119,7 +119,7 @@ public static unsafe partial class E2Ev3ModAdvisor
 
         // 1b. Multi-Relic Selection overlay (NChooseARelicSelection: pick 1 of N relics)
         if (topOverlay is NChooseARelicSelection relSel && FChooseRelics?.GetValue(relSel) is IReadOnlyList<RelicModel> offeredRels && offeredRels.Count > 0)
-            return EvaluateRelicChoice(s, me, offeredRels, "RELIC_SELECT");
+            return EvaluateRelicChoice(s, me, offeredRels, E2Ev3Loc.T("遗物选择", "Relic Select"));
 
         // 2. CrystalSphere minigame overlay
         if (topOverlay is NCrystalSphereScreen csScr && FCrystalEntity?.GetValue(csScr) is CrystalSphereMinigame mg)
@@ -183,7 +183,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int nc, _candActs, _candSem, _candProbs, _candLogits, out float vWin, out _, out float vCbt);
 
         var ranked = new List<RankedOption>();
-        string modeTag = "COMBAT";
+        string modeTag = E2Ev3Loc.T("战斗", "Combat");
 
         if (mctsSims > 0)
         {
@@ -195,18 +195,18 @@ public static unsafe partial class E2Ev3ModAdvisor
             if (simsRun > 0)
             {
                 vWin = rootVw;
-                modeTag = $"COMBAT_MCTS({simsRun})";
+                modeTag = E2Ev3Loc.T($"战斗 MCTS({simsRun})", $"Combat MCTS({simsRun})");
                 float totV = 0f;
                 for (int a = 0; a < 112; a++) totV += _mctsVisits[a];
                 for (int a = 0; a < 112; a++)
                 {
                     if (_mctsVisits[a] <= 0f) continue;
-                    string lbl = DescribeCombatAct(a, me, out CardModel? cRef, out Creature? tRef);
+                    string lbl = DescribeCombatAct(a, me, out CardModel? cRef, out Creature? tRef, out int pSlot);
                     ranked.Add(new RankedOption(
                         $"{lbl} [Q={_mctsQ[a]:P1}, N={(int)_mctsVisits[a]}]",
                         _mctsVisits[a] + (a == bestAct ? 1e6f : 0f),
                         totV > 0 ? _mctsVisits[a] / totV : 0f,
-                        Card: cRef, Target: tRef, EnvActId: a, IsSkipOrDone: a == 0));
+                        Card: cRef, Target: tRef, EnvActId: a, IsSkipOrDone: a == 0, PotionSlot: pSlot));
                 }
             }
         }
@@ -216,21 +216,41 @@ public static unsafe partial class E2Ev3ModAdvisor
             for (int k = 0; k < Math.Min(nc, 64); k++)
             {
                 int act = _candActs[k];
-                string lbl = DescribeCombatAct(act, me, out CardModel? cRef, out Creature? tRef);
-                ranked.Add(new RankedOption(lbl, _candLogits[k], _candProbs[k], Card: cRef, Target: tRef, EnvActId: act, IsSkipOrDone: act == 0));
+                string lbl = DescribeCombatAct(act, me, out CardModel? cRef, out Creature? tRef, out int pSlot);
+                ranked.Add(new RankedOption(lbl, _candLogits[k], _candProbs[k], Card: cRef, Target: tRef, EnvActId: act, IsSkipOrDone: act == 0, PotionSlot: pSlot));
             }
         }
 
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
-        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "结束回合";
-        return new AdviceResult(modeTag, vWin, $"推荐: {topDesc} | V_win={vWin:P1}", ranked);
+        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : E2Ev3Loc.T("结束回合", "End Turn");
+        return new AdviceResult(modeTag, vWin, $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc} | {E2Ev3Loc.T("胜率", "Win")}={vWin:P1}", ranked);
     }
 
-    static string DescribeCombatAct(int act, Player me, out CardModel? cardRef, out Creature? targetRef)
+    static string FormatEnemyTarget(Creature targetRef, int eIdx)
+    {
+        string mname = E2Ev3Loc.MonsterName(targetRef, eIdx);
+        int sameNameCount = 0;
+        int sameNameOrdinal = 0;
+        for (int i = 0; i < _enemyList.Count; i++)
+        {
+            var e = _enemyList[i];
+            if (!e.IsAlive) continue;
+            if (E2Ev3Loc.MonsterName(e, i) == mname)
+            {
+                sameNameCount++;
+                if (i == eIdx) sameNameOrdinal = sameNameCount;
+            }
+        }
+        string posSuffix = sameNameCount > 1 ? E2Ev3Loc.T($"#{sameNameOrdinal}", $" #{sameNameOrdinal}") : "";
+        return $"{mname}{posSuffix} ({targetRef.CurrentHp}HP)";
+    }
+
+    static string DescribeCombatAct(int act, Player me, out CardModel? cardRef, out Creature? targetRef, out int potionSlot)
     {
         cardRef = null;
         targetRef = null;
-        if (act == 0) return "结束回合 (End Turn)";
+        potionSlot = -1;
+        if (act == 0) return E2Ev3Loc.T("结束回合", "End Turn");
         if (act >= 1 && act <= 60)
         {
             int hIdx = (act - 1) / 6;
@@ -242,25 +262,26 @@ public static unsafe partial class E2Ev3ModAdvisor
                 if (eIdx < _enemyList.Count && cardRef.TargetType == TargetType.AnyEnemy)
                 {
                     targetRef = _enemyList[eIdx];
-                    return $"打出 {cname} → {targetRef.Monster?.Id.Entry ?? $"怪{eIdx + 1}"} ({targetRef.CurrentHp}HP)";
+                    return E2Ev3Loc.T($"打出 {cname} → {FormatEnemyTarget(targetRef, eIdx)}", $"Play {cname} → {FormatEnemyTarget(targetRef, eIdx)}");
                 }
-                return $"打出 {cname}";
+                return E2Ev3Loc.T($"打出 {cname}", $"Play {cname}");
             }
         }
         if ((act >= 61 && act <= 78) || (act >= 100 && act <= 111))
         {
             int pSlot = act <= 78 ? (act - 61) / 6 : 3 + (act - 100) / 6;
             int eIdx = act <= 78 ? (act - 61) % 6 : (act - 100) % 6;
+            potionSlot = pSlot;
             var pot = pSlot < me.PotionSlots.Count ? me.PotionSlots[pSlot] : null;
-            string pname = pot?.Id.Entry ?? $"药水{pSlot + 1}";
+            string pname = E2Ev3Loc.PotionName(pot, pSlot);
             if (eIdx < _enemyList.Count && pot?.TargetType == TargetType.AnyEnemy)
             {
                 targetRef = _enemyList[eIdx];
-                return $"喝药 {pname} → {targetRef.Monster?.Id.Entry ?? $"怪{eIdx + 1}"}";
+                return E2Ev3Loc.T($"使用药水 {pname} → {FormatEnemyTarget(targetRef, eIdx)}", $"Use {pname} → {FormatEnemyTarget(targetRef, eIdx)}");
             }
-            return $"喝药 {pname}";
+            return E2Ev3Loc.T($"使用药水 {pname}", $"Use {pname}");
         }
-        return $"动作#{act}";
+        return E2Ev3Loc.T($"动作#{act}", $"Action #{act}");
     }
 
     // -------------------------------------------------------------------------
@@ -274,9 +295,11 @@ public static unsafe partial class E2Ev3ModAdvisor
         e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int nc, _candActs, _candSem, _candProbs, _candLogits, out float vWin, out _, out _);
 
         var curPt = s.CurrentMapPoint;
-        var nextPts = curPt != null
+        var nextPts = (curPt != null
             ? curPt.Children.ToList()
-            : (s.Map.StartingMapPoint?.Children.ToList() ?? new List<MapPoint>());
+            : (s.Map.StartingMapPoint?.Children.ToList() ?? new List<MapPoint>()))
+            .OrderBy(p => p.coord.col)
+            .ToList();
 
         var ranked = new List<RankedOption>();
         for (int k = 0; k < Math.Min(nc, 64); k++)
@@ -286,25 +309,41 @@ public static unsafe partial class E2Ev3ModAdvisor
             {
                 int col = act - 112;
                 var mp = nextPts.FirstOrDefault(p => p.coord.col == col);
-                string tname = mp != null ? $"{mp.PointType} (列{col + 1}, 行{mp.coord.row + 1})" : $"前往列 {col + 1}";
-                ranked.Add(new RankedOption($"路线: {tname}", _candLogits[k], _candProbs[k], EnvActId: act));
+                string tname;
+                if (mp != null)
+                {
+                    int ord = nextPts.IndexOf(mp);
+                    string posTag = nextPts.Count <= 1
+                        ? ""
+                        : (nextPts.Count == 2
+                            ? (ord == 0 ? E2Ev3Loc.T("左", "Left") : E2Ev3Loc.T("右", "Right"))
+                            : (ord == 0 ? E2Ev3Loc.T("最左", "Far Left") : (ord == nextPts.Count - 1 ? E2Ev3Loc.T("最右", "Far Right") : E2Ev3Loc.T($"左{ord + 1}", $"#{ord + 1}"))));
+                    tname = string.IsNullOrEmpty(posTag)
+                        ? E2Ev3Loc.MapPointName(mp.PointType)
+                        : $"{posTag} · {E2Ev3Loc.MapPointName(mp.PointType)}";
+                }
+                else
+                {
+                    tname = E2Ev3Loc.T($"列 {col + 1}", $"Col {col + 1}");
+                }
+                ranked.Add(new RankedOption(E2Ev3Loc.T($"前往 {tname}", $"Go to {tname}"), _candLogits[k], _candProbs[k], EnvActId: act, MapPoint: mp));
             }
             else if (act >= 400 && act <= 404)
             {
                 int sl = act - 400;
-                string pn = sl < me.PotionSlots.Count ? (me.PotionSlots[sl]?.Id.Entry ?? $"槽{sl + 1}") : $"槽{sl + 1}";
-                ranked.Add(new RankedOption($"局外喝药: {pn}", _candLogits[k], _candProbs[k], EnvActId: act));
+                string pn = E2Ev3Loc.PotionName(sl < me.PotionSlots.Count ? me.PotionSlots[sl] : null, sl);
+                ranked.Add(new RankedOption(E2Ev3Loc.T($"局外喝药: {pn}", $"Use Potion: {pn}"), _candLogits[k], _candProbs[k], EnvActId: act, PotionSlot: sl));
             }
             else if (act >= 405 && act <= 409)
             {
                 int sl = act - 405;
-                string pn = sl < me.PotionSlots.Count ? (me.PotionSlots[sl]?.Id.Entry ?? $"槽{sl + 1}") : $"槽{sl + 1}";
-                ranked.Add(new RankedOption($"丢弃药水: {pn}", _candLogits[k], _candProbs[k], EnvActId: act));
+                string pn = E2Ev3Loc.PotionName(sl < me.PotionSlots.Count ? me.PotionSlots[sl] : null, sl);
+                ranked.Add(new RankedOption(E2Ev3Loc.T($"丢弃药水: {pn}", $"Discard Potion: {pn}"), _candLogits[k], _candProbs[k], EnvActId: act, PotionSlot: sl));
             }
         }
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
-        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "选路";
-        return new AdviceResult("MAP", vWin, $"推荐: {topDesc} | V_win={vWin:P1}", ranked);
+        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : E2Ev3Loc.T("选路", "Path");
+        return new AdviceResult(E2Ev3Loc.T("地图选路", "Map"), vWin, $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc} | {E2Ev3Loc.T("胜率", "Win")}={vWin:P1}", ranked);
     }
 
     // -------------------------------------------------------------------------
@@ -314,7 +353,7 @@ public static unsafe partial class E2Ev3ModAdvisor
     {
         LiveRunSyncState r = default;
         FillRunBase(s, me, ref r, 4);
-        var actLabels = new Dictionary<int, (string label, CardModel? card)>();
+        var actLabels = new Dictionary<int, (string label, CardModel? card, MerchantEntry? entry)>();
         var inv = RunManager.Instance.MerchantSynchronizer?.GetLocalInventory();
         int clsSlot = 0, clessSlot = 5, relSlot = 0, potSlot = 0;
 
@@ -340,14 +379,14 @@ public static unsafe partial class E2Ev3ModAdvisor
                         r.shop_card_colorless[slot] = (byte)(isColorless ? 1 : 0);
                         r.shop_card_on_sale[slot] = (byte)(mce.IsOnSale ? 1 : 0);
                         r.shop_card_price[slot] = price;
-                        actLabels[127 + slot] = ($"买牌: {CardLabel(cm)} ({price}g{(mce.IsOnSale ? " 折" : "")})", cm);
+                        actLabels[127 + slot] = (E2Ev3Loc.T($"买牌: {CardLabel(cm)} ({price}金{(mce.IsOnSale ? " 折" : "")})", $"Buy Card: {CardLabel(cm)} ({price}g{(mce.IsOnSale ? " Sale" : "")})"), cm, entry);
                     }
                 }
                 else if (entry is MerchantRelicEntry mre && mre.Model is RelicModel rm && relSlot < 3)
                 {
                     r.shop_relic_ids[relSlot] = RelicIdOf(rm);
                     r.shop_relic_price[relSlot] = price;
-                    actLabels[134 + relSlot] = ($"买遗物: {rm.Id.Entry} ({price}g)", null);
+                    actLabels[134 + relSlot] = (E2Ev3Loc.T($"买遗物: {E2Ev3Loc.RelicName(rm)} ({price}金)", $"Buy Relic: {E2Ev3Loc.RelicName(rm)} ({price}g)"), null, entry);
                     relSlot++;
                 }
                 else if (entry is MerchantPotionEntry mpe && mpe.Model is PotionModel pm && potSlot < 3)
@@ -355,13 +394,13 @@ public static unsafe partial class E2Ev3ModAdvisor
                     r.shop_potion_ids[potSlot] = PotionIdOf(pm);
                     r.shop_potion_rarity[potSlot] = PotionRarityByte(pm);
                     r.shop_potion_price[potSlot] = price;
-                    actLabels[137 + potSlot] = ($"买药水: {pm.Id.Entry} ({price}g)", null);
+                    actLabels[137 + potSlot] = (E2Ev3Loc.T($"买药水: {E2Ev3Loc.PotionName(pm)} ({price}金)", $"Buy Potion: {E2Ev3Loc.PotionName(pm)} ({price}g)"), null, entry);
                     potSlot++;
                 }
                 else if (entry is MerchantCardRemovalEntry)
                 {
                     r.shop_remove_price = price <= 0 ? -2 : price;
-                    actLabels[140] = ($"删牌服务 ({price}g)", null);
+                    actLabels[140] = (E2Ev3Loc.T($"删牌服务 ({price}金)", $"Card Removal ({price}g)"), null, entry);
                 }
             }
         }
@@ -370,7 +409,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         for (int j = relSlot; j < 3; j++) r.shop_relic_sold[j] = 1;
         for (int j = potSlot; j < 3; j++) r.shop_potion_sold[j] = 1;
         if (r.shop_remove_price == 0) r.shop_remove_used_here = 1;
-        actLabels[141] = ("离开商店", null);
+        actLabels[141] = (E2Ev3Loc.T("离开商店", "Leave Shop"), null, null);
 
         SyncLiveRun(_rsPtr, s, me, ref r, IntPtr.Zero, IntPtr.Zero);
         e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int nc, _candActs, _candSem, _candProbs, _candLogits, out float vWin, out _, out _);
@@ -380,17 +419,18 @@ public static unsafe partial class E2Ev3ModAdvisor
         {
             int act = _candActs[k];
             if (actLabels.TryGetValue(act, out var info))
-                ranked.Add(new RankedOption(info.label, _candLogits[k], _candProbs[k], Card: info.card, EnvActId: act, IsSkipOrDone: act == 141));
+                ranked.Add(new RankedOption(info.label, _candLogits[k], _candProbs[k], Card: info.card, EnvActId: act, IsSkipOrDone: act == 141, ShopEntry: info.entry));
             else if (act >= 400 && act <= 409)
             {
                 int sl = act >= 405 ? act - 405 : act - 400;
-                string pn = sl < me.PotionSlots.Count ? (me.PotionSlots[sl]?.Id.Entry ?? $"槽{sl + 1}") : $"槽{sl + 1}";
-                ranked.Add(new RankedOption($"{(act >= 405 ? "丢弃药水" : "喝药")}: {pn}", _candLogits[k], _candProbs[k], EnvActId: act));
+                string pn = E2Ev3Loc.PotionName(sl < me.PotionSlots.Count ? me.PotionSlots[sl] : null, sl);
+                string verb = act >= 405 ? E2Ev3Loc.T("丢弃药水", "Discard Potion") : E2Ev3Loc.T("使用药水", "Use Potion");
+                ranked.Add(new RankedOption($"{verb}: {pn}", _candLogits[k], _candProbs[k], EnvActId: act, PotionSlot: sl));
             }
         }
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
-        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "离开商店";
-        return new AdviceResult("SHOP", vWin, $"推荐: {topDesc} | V_win={vWin:P1}", ranked);
+        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : E2Ev3Loc.T("离开商店", "Leave Shop");
+        return new AdviceResult(E2Ev3Loc.T("商店", "Shop"), vWin, $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc} | {E2Ev3Loc.T("胜率", "Win")}={vWin:P1}", ranked);
     }
 
     // -------------------------------------------------------------------------
@@ -402,7 +442,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         var fakeRelIds = new int[6];
         var fakePrices = new int[6];
         var fakeSold = new byte[6] { 1, 1, 1, 1, 1, 1 };
-        var actLabels = new Dictionary<int, string> { [141] = "离开假商店" };
+        var actLabels = new Dictionary<int, (string label, MerchantEntry? entry)> { [141] = (E2Ev3Loc.T("离开假商店", "Leave Fake Shop"), null) };
         int slot = 0;
         foreach (var entry in inv.AllEntries)
         {
@@ -411,15 +451,16 @@ public static unsafe partial class E2Ev3ModAdvisor
                 fakeRelIds[slot] = RelicIdOf(rm);
                 fakePrices[slot] = mre.Cost;
                 fakeSold[slot] = 0;
-                actLabels[127 + slot] = $"买假遗物: {rm.Id.Entry} ({mre.Cost}g)";
+                actLabels[127 + slot] = (E2Ev3Loc.T($"买假遗物: {E2Ev3Loc.RelicName(rm)} ({mre.Cost}金)", $"Buy Relic: {E2Ev3Loc.RelicName(rm)} ({mre.Cost}g)"), entry);
                 slot++;
             }
         }
 
         // If holding FoulPotion and all 6 relics still stocked, evaluate Event id=57 Fight vs Browse first!
         int foulSlot = -1;
+        PotionModel? foulPot = null;
         for (int sl = 0; sl < me.PotionSlots.Count; sl++)
-            if (me.PotionSlots[sl] is FoulPotion) { foulSlot = sl; break; }
+            if (me.PotionSlots[sl] is FoulPotion fp) { foulSlot = sl; foulPot = fp; break; }
         if (foulSlot >= 0 && slot == 6)
         {
             LiveRunSyncState rEv = default;
@@ -434,8 +475,9 @@ public static unsafe partial class E2Ev3ModAdvisor
             {
                 float pFight = 0.5f;
                 for (int k = 0; k < Math.Min(ncEv, 64); k++) if (_candActs[k] == 119) pFight = _candProbs[k];
-                return new AdviceResult("FAKE_MERCHANT_FIGHT", vwEv, $"推荐: 向假商人扔 FoulPotion 开战! ({pFight:P0}) | V_win={vwEv:P1}",
-                    new List<RankedOption> { new($"扔 FoulPotion 开战 (槽{foulSlot + 1})", 10f, pFight, EnvActId: 400 + foulSlot) });
+                string fpName = E2Ev3Loc.PotionName(foulPot, foulSlot);
+                return new AdviceResult(E2Ev3Loc.T("假商人开战", "Fake Merchant Fight"), vwEv, E2Ev3Loc.T($"推荐: 向假商人扔 {fpName} 开战! ({pFight:P0}) | 胜率={vwEv:P1}", $"Throw {fpName} to Fight! ({pFight:P0}) | Win={vwEv:P1}"),
+                    new List<RankedOption> { new(E2Ev3Loc.T($"扔 {fpName} 开战 (槽{foulSlot + 1})", $"Throw {fpName} to Fight (Slot {foulSlot + 1})"), 10f, pFight, EnvActId: 400 + foulSlot, PotionSlot: foulSlot) });
             }
         }
 
@@ -449,12 +491,12 @@ public static unsafe partial class E2Ev3ModAdvisor
         for (int k = 0; k < Math.Min(nc, 64); k++)
         {
             int act = _candActs[k];
-            if (actLabels.TryGetValue(act, out string? lbl))
-                ranked.Add(new RankedOption(lbl, _candLogits[k], _candProbs[k], EnvActId: act, IsSkipOrDone: act == 141));
+            if (actLabels.TryGetValue(act, out var info))
+                ranked.Add(new RankedOption(info.label, _candLogits[k], _candProbs[k], EnvActId: act, IsSkipOrDone: act == 141, ShopEntry: info.entry));
         }
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
-        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "离开假商店";
-        return new AdviceResult("FAKE_SHOP", vWin, $"推荐: {topDesc} | V_win={vWin:P1}", ranked);
+        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : E2Ev3Loc.T("离开假商店", "Leave Fake Shop");
+        return new AdviceResult(E2Ev3Loc.T("假商店", "Fake Shop"), vWin, $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc} | {E2Ev3Loc.T("胜率", "Win")}={vWin:P1}", ranked);
     }
 
     // -------------------------------------------------------------------------
@@ -464,7 +506,7 @@ public static unsafe partial class E2Ev3ModAdvisor
     {
         LiveRunSyncState r = default;
         FillRunBase(s, me, ref r, 5);
-        var actLabels = new Dictionary<int, string>();
+        var actLabels = new Dictionary<int, (string label, RestSiteOption? opt)>();
         // RestSiteRoom.EnterInternal populates RestSiteRoom.Options BEFORE NRestSiteRoom.Instance finishes async preload!
         var opts = optionsOverride
             ?? (s.CurrentRoom as RestSiteRoom)?.Options
@@ -481,19 +523,19 @@ public static unsafe partial class E2Ev3ModAdvisor
             {
                 if (!opt.IsEnabled) continue;
                 string nm = opt.GetType().Name.ToUpperInvariant();
-                if (nm.Contains("HEAL")) actLabels[119] = "休息回血 (Heal)";
-                else if (nm.Contains("SMITH")) actLabels[120] = "锻造升级 (Smith)";
-                else if (nm.Contains("LIFT")) actLabels[121] = "举重 +1 力量 (Lift)";
-                else if (nm.Contains("DIG")) actLabels[122] = "铲遗物 (Dig)";
-                else if (nm.Contains("COOK") || nm.Contains("MEND")) actLabels[123] = "烹饪 (Cook)";
-                else if (nm.Contains("KINDLE")) actLabels[125] = "点亮南瓜灯 (Kindle)";
-                else if (nm.Contains("CLONE")) actLabels[126] = "克隆卡牌 (Clone)";
-                else if (nm.Contains("HATCH")) actLabels[410] = "孵化鸟蛋 (Hatch)";
+                if (nm.Contains("HEAL")) actLabels[119] = (E2Ev3Loc.RestOptionName(opt, "休息回血", "Rest (Heal)"), opt);
+                else if (nm.Contains("SMITH")) actLabels[120] = (E2Ev3Loc.RestOptionName(opt, "锻造升级", "Smith (Upgrade)"), opt);
+                else if (nm.Contains("LIFT")) actLabels[121] = (E2Ev3Loc.RestOptionName(opt, "举重 (+1 力量)", "Lift (+1 Str)"), opt);
+                else if (nm.Contains("DIG")) actLabels[122] = (E2Ev3Loc.RestOptionName(opt, "挖掘遗物", "Dig"), opt);
+                else if (nm.Contains("COOK") || nm.Contains("MEND")) actLabels[123] = (E2Ev3Loc.RestOptionName(opt, "烹饪", "Cook"), opt);
+                else if (nm.Contains("KINDLE")) actLabels[125] = (E2Ev3Loc.RestOptionName(opt, "点亮南瓜灯", "Kindle"), opt);
+                else if (nm.Contains("CLONE")) actLabels[126] = (E2Ev3Loc.RestOptionName(opt, "克隆卡牌", "Clone"), opt);
+                else if (nm.Contains("HATCH")) actLabels[410] = (E2Ev3Loc.RestOptionName(opt, "孵化鸟蛋", "Hatch"), opt);
             }
         }
         bool hasEnabledAction = actLabels.Count > 0;
         if (proceedEnabled || !hasEnabledAction)
-            actLabels[124] = "离开篝火 (Leave)";
+            actLabels[124] = (E2Ev3Loc.T("离开篝火", "Leave Rest Site"), null);
 
         // MiniatureTent / post-action usedMask inference
         bool hasMiniatureTent = me.Relics.Any(rl => !rl.IsMelted && rl.Id.Entry == "MINIATURE_TENT");
@@ -519,12 +561,12 @@ public static unsafe partial class E2Ev3ModAdvisor
         for (int k = 0; k < Math.Min(nc, 64); k++)
         {
             int act = _candActs[k];
-            if (actLabels.TryGetValue(act, out string? lbl))
-                ranked.Add(new RankedOption(lbl, _candLogits[k], _candProbs[k], EnvActId: act, IsSkipOrDone: act == 124));
+            if (actLabels.TryGetValue(act, out var info))
+                ranked.Add(new RankedOption(info.label, _candLogits[k], _candProbs[k], EnvActId: act, IsSkipOrDone: act == 124, RestOption: info.opt));
         }
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
-        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "离开篝火";
-        return new AdviceResult("REST_SITE", vWin, $"推荐: {topDesc} | V_win={vWin:P1}", ranked);
+        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : E2Ev3Loc.T("离开篝火", "Leave");
+        return new AdviceResult(E2Ev3Loc.T("篝火", "Rest Site"), vWin, $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc} | {E2Ev3Loc.T("胜率", "Win")}={vWin:P1}", ranked);
     }
 
     // -------------------------------------------------------------------------
@@ -543,21 +585,23 @@ public static unsafe partial class E2Ev3ModAdvisor
 
         var optList = (localEv?.CurrentOptions ?? Array.Empty<EventOption>()).Take(6).ToList();
         int nopt = optList.Count;
-        if (nopt == 0) return new AdviceResult("EVENT", 0.5f, "等待事件选项", new List<RankedOption>());
+        if (nopt == 0) return new AdviceResult(E2Ev3Loc.T("事件", "Event"), 0.5f, E2Ev3Loc.T("等待事件选项", "Waiting for event options"), new List<RankedOption>());
 
         // COLORFUL_PHILOSOPHERS: always pick active character's card pool to avoid off-class card traps!
         if (evEntry.Equals("COLORFUL_PHILOSOPHERS", StringComparison.OrdinalIgnoreCase))
         {
             string activeCharKey = (me.Character?.Id.Entry ?? "IRONCLAD").ToUpperInvariant();
+            string evTitleCp = E2Ev3Loc.EventName(evRoom.CanonicalEvent);
+            string evTagCp = string.IsNullOrEmpty(evTitleCp) ? E2Ev3Loc.T("事件", "Event") : E2Ev3Loc.T($"事件: {evTitleCp}", $"Event: {evTitleCp}");
             for (int i = 0; i < nopt; i++)
             {
                 if (!optList[i].IsLocked && (optList[i].TextKey ?? "").ToUpperInvariant().Contains(activeCharKey))
                 {
                     string lbl = "";
                     try { lbl = Regex.Replace(optList[i].Title?.GetFormattedText() ?? "", @"\[[^\]]+\]", "").Trim(); } catch { }
-                    if (string.IsNullOrEmpty(lbl)) lbl = $"选项 {i + 1} ({activeCharKey})";
-                    return new AdviceResult("EVENT(COLORFUL_PHILOSOPHERS)", -1f, $"推荐本职业牌池: [{i + 1}] {lbl}",
-                        new List<RankedOption> { new($"[{i + 1}] {lbl} (本职业)", 100f, 1.0f, EnvActId: 119 + i) });
+                    if (string.IsNullOrEmpty(lbl)) lbl = E2Ev3Loc.T($"选项 {i + 1}", $"Option {i + 1}");
+                    return new AdviceResult(evTagCp, -1f, E2Ev3Loc.T($"推荐本职业牌池: [{i + 1}] {lbl}", $"Pick own class: [{i + 1}] {lbl}"),
+                        new List<RankedOption> { new(E2Ev3Loc.T($"[{i + 1}] {lbl} (本职业)", $"[{i + 1}] {lbl} (Own Class)"), 100f, 1.0f, EnvActId: 119 + i, EventOption: optList[i]) });
                 }
             }
         }
@@ -579,7 +623,7 @@ public static unsafe partial class E2Ev3ModAdvisor
 
             string titlePlain = "";
             try { titlePlain = Regex.Replace(ev.Title?.GetFormattedText() ?? "", @"\[[^\]]+\]", "").Trim(); } catch { }
-            optLabels[i] = string.IsNullOrEmpty(titlePlain) ? $"选项 {i + 1} ({ev.TextKey})" : $"[{i + 1}] {titlePlain}";
+            optLabels[i] = string.IsNullOrEmpty(titlePlain) ? E2Ev3Loc.T($"选项 {i + 1}", $"Option {i + 1}") : $"[{i + 1}] {titlePlain}";
 
             if (ev.IsProceed) { r.ev_effect_kind[i] = 0; continue; }
 
@@ -869,11 +913,15 @@ public static unsafe partial class E2Ev3ModAdvisor
         {
             int act = _candActs[k];
             if (act >= 119 && act < 119 + nopt)
-                ranked.Add(new RankedOption(optLabels[act - 119], _candLogits[k], _candProbs[k], EnvActId: act));
+                ranked.Add(new RankedOption(optLabels[act - 119], _candLogits[k], _candProbs[k], EnvActId: act, EventOption: optList[act - 119]));
         }
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
-        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "事件";
-        return new AdviceResult(isAncient ? $"ANCIENT({evEntry})" : $"EVENT({evEntry})", vWin, $"推荐: {topDesc} | V_win={vWin:P1}", ranked);
+        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : E2Ev3Loc.T("事件", "Event");
+        string evTitle = E2Ev3Loc.EventName(evRoom.CanonicalEvent);
+        string evTag = isAncient
+            ? (string.IsNullOrEmpty(evTitle) ? E2Ev3Loc.T("先古之民", "Ancient") : E2Ev3Loc.T($"先古之民: {evTitle}", $"Ancient: {evTitle}"))
+            : (string.IsNullOrEmpty(evTitle) ? E2Ev3Loc.T("事件", "Event") : E2Ev3Loc.T($"事件: {evTitle}", $"Event: {evTitle}"));
+        return new AdviceResult(evTag, vWin, $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc} | {E2Ev3Loc.T("胜率", "Win")}={vWin:P1}", ranked);
     }
 
     // -------------------------------------------------------------------------
@@ -890,7 +938,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         {
             if (rew is GoldReward gr)
             {
-                ranked.Add(new RankedOption($"领取金币 (+{gr.Amount}g)", 100f, 1.0f, EnvActId: 1000));
+                ranked.Add(new RankedOption(E2Ev3Loc.T($"领取金币 (+{gr.Amount}金)", $"Take Gold (+{gr.Amount}g)"), 100f, 1.0f, EnvActId: 1000, Reward: rew));
             }
             else if (rew is RelicReward rr && rr.Relic != null)
             {
@@ -907,12 +955,12 @@ public static unsafe partial class E2Ev3ModAdvisor
                     else if (_candActs[k] == 120) skipL = _candLogits[k];
                 }
                 bool want = bestAct == 119;
-                string verb = want ? "领取遗物" : "建议跳过遗物";
-                ranked.Add(new RankedOption($"{verb}: {rr.Relic.Id.Entry} (Δ={takeL - skipL:+0.00;-0.00})", want ? 50f + (takeL - skipL) : -10f, want ? 0.9f : 0.1f, EnvActId: want ? 119 : 120, IsSkipOrDone: !want));
+                string verb = want ? E2Ev3Loc.T("领取遗物", "Take Relic") : E2Ev3Loc.T("建议跳过遗物", "Skip Relic");
+                ranked.Add(new RankedOption($"{verb}: {E2Ev3Loc.RelicName(rr.Relic)} (Δ={takeL - skipL:+0.00;-0.00})", want ? 50f + (takeL - skipL) : -10f, want ? 0.9f : 0.1f, EnvActId: want ? 119 : 120, IsSkipOrDone: !want, Reward: rew));
             }
             else if (rew is CardReward or SpecialCardReward)
             {
-                ranked.Add(new RankedOption("打开选牌奖励", 40f, 0.8f, EnvActId: 1001));
+                ranked.Add(new RankedOption(E2Ev3Loc.T("打开选牌奖励", "Open Card Reward"), 40f, 0.8f, EnvActId: 1001, Reward: rew));
             }
             else if (rew is PotionReward pr && pr.Potion != null)
             {
@@ -923,34 +971,37 @@ public static unsafe partial class E2Ev3ModAdvisor
                 e2e_v2_eval_run_state(_rsPtr, _net, out int bestAct, out _, out _, _candActs, _candSem, _candProbs, _candLogits, out float vw, out _, out _);
                 vWinOut = vw;
                 bool want = bestAct >= 143 && bestAct <= 147;
+                string potName = E2Ev3Loc.PotionName(pr.Potion);
                 if (want && beltFull)
                 {
                     int slot = bestAct - 143;
                     var oldPot = slot < me.PotionSlots.Count ? me.PotionSlots[slot] : null;
-                    string oldName = oldPot?.Id.Entry ?? $"槽{slot + 1}";
-                    ranked.Add(new RankedOption($"丢弃 槽{slot + 1}({oldName}) → 换取 {pr.Potion.Id.Entry}", 30f, 0.85f, EnvActId: 405 + slot));
+                    string oldName = E2Ev3Loc.PotionName(oldPot, slot);
+                    ranked.Add(new RankedOption(E2Ev3Loc.T($"丢弃 槽{slot + 1}({oldName}) → 换取 {potName}", $"Drop Slot {slot + 1} ({oldName}) → Take {potName}"), 30f, 0.85f, EnvActId: 405 + slot, PotionSlot: slot, Reward: rew));
                 }
                 else if (want)
                 {
-                    ranked.Add(new RankedOption($"领取药水: {pr.Potion.Id.Entry}", 30f, 0.85f, EnvActId: bestAct));
+                    ranked.Add(new RankedOption(E2Ev3Loc.T($"领取药水: {potName}", $"Take Potion: {potName}"), 30f, 0.85f, EnvActId: bestAct, Reward: rew));
                 }
                 else
                 {
-                    ranked.Add(new RankedOption($"可跳过药水: {pr.Potion.Id.Entry}", -5f, 0.15f, EnvActId: 142, IsSkipOrDone: true));
+                    ranked.Add(new RankedOption(E2Ev3Loc.T($"可跳过药水: {potName}", $"Skip Potion: {potName}"), -5f, 0.15f, EnvActId: 142, IsSkipOrDone: true, Reward: rew));
                 }
             }
         }
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
-        string topDesc = ranked.Count > 0 && !ranked[0].IsSkipOrDone ? ranked[0].Label : "全部领完，可离开";
-        return new AdviceResult("REWARDS", vWinOut, $"推荐: {topDesc} | V_win={vWinOut:P1}", ranked);
+        if (ranked.Count == 0 || ranked[0].IsSkipOrDone)
+            ranked.Insert(0, new RankedOption(E2Ev3Loc.T("继续 / 跳过剩余战利品", "Proceed / Skip Remaining"), 1f, 0.9f, EnvActId: 1002, IsSkipOrDone: true));
+        string topDesc = ranked[0].Label;
+        return new AdviceResult(E2Ev3Loc.T("战利品", "Rewards"), vWinOut, $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc} | {E2Ev3Loc.T("胜率", "Win")}={vWinOut:P1}", ranked);
     }
 
     public static AdviceResult EvaluateTreasure(RunState s, Player me)
     {
         var rels = RunManager.Instance.TreasureRoomRelicSynchronizer?.CurrentRelics;
         if (rels == null || rels.Count == 0)
-            return new AdviceResult("TREASURE", 0.5f, "打开宝箱", new List<RankedOption> { new("点击宝箱", 10f, 1.0f) });
-        return EvaluateRelicChoice(s, me, rels, "TREASURE");
+            return new AdviceResult(E2Ev3Loc.T("宝箱", "Treasure"), 0.5f, E2Ev3Loc.T("打开宝箱", "Open Chest"), new List<RankedOption> { new(E2Ev3Loc.T("点击宝箱", "Open Chest"), 10f, 1.0f, IsChestOpen: true) });
+        return EvaluateRelicChoice(s, me, rels, E2Ev3Loc.T("宝箱", "Treasure"));
     }
 
     public static AdviceResult EvaluateRelicChoice(RunState s, Player me, IReadOnlyList<RelicModel> rels, string tag)
@@ -971,10 +1022,11 @@ public static unsafe partial class E2Ev3ModAdvisor
                 if (_candActs[k] == 119) takeL = _candLogits[k];
                 else if (_candActs[k] == 120) skipL = _candLogits[k];
             }
-            ranked.Add(new RankedOption($"{(bestAct == 119 ? "领取" : "跳过")}: {rm.Id.Entry} (Δ={takeL - skipL:+0.00;-0.00})", takeL - skipL, bestAct == 119 ? 0.9f : 0.1f));
+            string verb = bestAct == 119 ? E2Ev3Loc.T("领取", "Take") : E2Ev3Loc.T("跳过", "Skip");
+            ranked.Add(new RankedOption($"{verb}: {E2Ev3Loc.RelicName(rm)} (Δ={takeL - skipL:+0.00;-0.00})", takeL - skipL, bestAct == 119 ? 0.9f : 0.1f, IsSkipOrDone: bestAct != 119, Relic: rm));
         }
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
-        return new AdviceResult(tag, vWinOut, $"推荐: {ranked[0].Label} | V_win={vWinOut:P1}", ranked);
+        return new AdviceResult(tag, vWinOut, $"{E2Ev3Loc.T("推荐", "Best")}: {ranked[0].Label} | {E2Ev3Loc.T("胜率", "Win")}={vWinOut:P1}", ranked);
     }
 
     public static AdviceResult EvaluateCrystalSphere(CrystalSphereMinigame mg)
@@ -1000,7 +1052,7 @@ public static unsafe partial class E2Ev3ModAdvisor
                 if (sc > bestScore) { bestScore = sc; bestX = x; bestY = y; }
             }
         }
-        return new AdviceResult("CRYSTAL_SPHERE", -1f, $"大范围占卜推荐坐标: ({bestX + 1}, {bestY + 1})",
-            new List<RankedOption> { new($"3x3 占卜 ({bestX + 1}, {bestY + 1})", (float)bestScore, 1.0f) });
+        return new AdviceResult(E2Ev3Loc.T("水晶球占卜", "Crystal Sphere"), -1f, E2Ev3Loc.T($"大范围占卜推荐坐标: ({bestX + 1}, {bestY + 1})", $"Best 3x3 divination: ({bestX + 1}, {bestY + 1})"),
+            new List<RankedOption> { new(E2Ev3Loc.T($"3x3 占卜 ({bestX + 1}, {bestY + 1})", $"3x3 Divination ({bestX + 1}, {bestY + 1})"), (float)bestScore, 1.0f, GridX: bestX, GridY: bestY) });
     }
 }

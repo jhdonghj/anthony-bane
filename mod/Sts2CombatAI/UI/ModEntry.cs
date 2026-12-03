@@ -9,7 +9,7 @@ using MegaCrit.Sts2.Core.Nodes;
 namespace Sts2CombatAI;
 
 /// <summary>
-/// Steam MOD entry point for STS2 E2E v3.1 AI Advisor.
+/// Steam MOD entry point for STS2 E2E v3.1 AI Advisor (Ironclad + The Silent).
 /// Initializes read-only Harmony selection hooks, loads sts2_mcts.dll + STSN v25 weights,
 /// and attaches the floating HUD overlay (AdvisorOverlay) to NGame.Instance.
 /// </summary>
@@ -38,13 +38,16 @@ public static class ModEntry
             _harmony = new Harmony("com.sts2rl.combat_ai_v31");
             E2Ev3ScreenHooks.Install(_harmony);
 
-            // Attach HUD once NRun enters the scene tree (safe even if Initialize runs before NGame._Ready)
-            var onRunReady = typeof(NRun).GetMethod("_Ready", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            var post = typeof(ModEntry).GetMethod(nameof(OnNodeReady), BindingFlags.Static | BindingFlags.NonPublic)!;
+            var bf = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+
+            var onGameReady = typeof(NGame).GetMethod("_Ready", bf);
+            if (onGameReady != null)
+                _harmony.Patch(onGameReady, postfix: new HarmonyMethod(post));
+
+            var onRunReady = typeof(NRun).GetMethod("_Ready", bf);
             if (onRunReady != null)
-            {
-                var post = typeof(ModEntry).GetMethod(nameof(OnNRunReady), BindingFlags.Static | BindingFlags.NonPublic)!;
                 _harmony.Patch(onRunReady, postfix: new HarmonyMethod(post));
-            }
 
             if (ironcladBin != null || silentBin != null)
             {
@@ -56,6 +59,9 @@ public static class ModEntry
             {
                 GD.PrintErr($"[Sts2CombatAI] No model files found in {modDir} (expected ironclad_a10_e2e_v31_stsn25.bin and/or silent_a10_e2e_v31_stsn25.bin)");
             }
+
+            if (NGame.Instance != null)
+                EnsureOverlayAttached(NGame.Instance);
         }
         catch (Exception ex)
         {
@@ -63,14 +69,18 @@ public static class ModEntry
         }
     }
 
-    static void OnNRunReady(NRun __instance)
+    static void OnNodeReady(Node __instance)
+    {
+        EnsureOverlayAttached((Node?)NGame.Instance ?? __instance);
+    }
+
+    static void EnsureOverlayAttached(Node host)
     {
         try
         {
-            if (_overlay != null && GodotObject.IsInstanceValid(_overlay)) return;
+            if (_overlay != null && _overlay.IsAttached) return;
             _overlay = new AdvisorOverlay();
-            var host = (Node?)NGame.Instance ?? __instance;
-            host.CallDeferred(Node.MethodName.AddChild, _overlay);
+            _overlay.Attach(host);
         }
         catch (Exception ex)
         {

@@ -1,6 +1,8 @@
 using System;
+using System.Globalization;
+using System.IO;
 using System.Linq;
-using System.Text;
+using System.Reflection;
 using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -14,111 +16,515 @@ using MegaCrit.Sts2.Core.Runs;
 namespace Sts2CombatAI;
 
 /// <summary>
-/// Pure Godot HUD display layer (zero game-logic coupling).
-/// Polls E2Ev3ModAdvisor.EvaluateCurrent with state-fingerprint caching (zero idle MCTS stutter!)
-/// and renders real-time V_win + Top-6 recommendations.
-/// Hotkeys: F8 = toggle HUD visibility, F9 = toggle Combat PIMC-MCTS (0 vs 64 sims), F10 = force refresh.
+/// Upgraded Godot HUD + in-scene visual highlighter controller (zero Godot.NET.Sdk source-generator dependency).
+/// - Default concise Top-3 view filtering out <2% noise, with one-click expand to Top-6.
+/// - Draggable header bar (position saved across sessions) + clickable Highlight / MCTS / Expand pills.
+/// - Real-time 60 FPS in-scene highlighting of cards, enemy targets + arrow, map nodes, events, rest, shop.
+/// - Hotkeys: F8 = toggle HUD, F7 = toggle scene highlights, F9 = toggle MCTS (0 vs 64), F10 = refresh.
 /// </summary>
-public partial class AdvisorOverlay : CanvasLayer
+public sealed class AdvisorOverlay
 {
+    sealed class OptionRowUi
+    {
+        public PanelContainer Box = null!;
+        public StyleBoxFlat Style = null!;
+        public Label TextLbl = null!;
+        public Label ProbLbl = null!;
+        public ColorRect BarFill = null!;
+    }
+
+    const int MaxRows = 6;
+    const int CompactMaxRows = 3;
+    const float CompactMinProb = 0.02f;
+
+    CanvasLayer? _layer;
+    Control? _root;
     PanelContainer? _panel;
+    PanelContainer? _headerBar;
     Label? _titleLbl;
-    Label? _bodyLbl;
-    double _accum;
-    double _sinceEval;
+    Button? _hlBtn;
+    Button? _mctsBtn;
+    Button? _expandBtn;
+    Label? _winLbl;
+    ColorRect? _winBarFill;
+    Label? _statusLbl;
+    Label? _footerLbl;
+    readonly OptionRowUi[] _rows = new OptionRowUi[MaxRows];
+
+    readonly SceneHighlighter _highlighter = new();
+    SceneTree? _tree;
+    bool _subscribed;
+
+    ulong _lastPollMs;
+    ulong _lastEvalMs;
     bool _visible = true;
+    bool _expanded = false;
     int _mctsSims = 0;
     long _lastFingerprint = long.MinValue;
     bool _forceRefresh = true;
 
-    public override void _Ready()
+    bool _dragging;
+    Vector2 _dragOffset;
+    Vector2 _savedPos = new(18, 92);
+    string _posFilePath = "";
+
+    float _prevVWin = -1f;
+    float _displayDelta = 0f;
+    int _lastRunHash = 0;
+
+    bool _prevF7;
+    bool _prevF8;
+    bool _prevF9;
+    bool _prevF10;
+
+    public bool IsAttached => _layer != null && GodotObject.IsInstanceValid(_layer);
+
+    public void Attach(Node host)
     {
-        Layer = 120;
-        var root = new Control
+        if (IsAttached) return;
+
+        try
+        {
+            string modDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? ".";
+            _posFilePath = Path.Combine(modDir, "hud_pos.txt");
+            LoadSavedPosition();
+        }
+        catch { }
+
+        _highlighter.Attach(host);
+
+        _layer = new CanvasLayer
+        {
+            Name = "Sts2AiCanvasLayer",
+            Layer = 120,
+        };
+
+        _root = new Control
         {
             Name = "Sts2AiHudRoot",
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
-        root.SetAnchorsPreset(Control.LayoutPreset.FullRect);
-        AddChild(root);
+        _root.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        _layer.AddChild(_root);
 
         _panel = new PanelContainer
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            Position = new Vector2(18, 86),
-            CustomMinimumSize = new Vector2(400, 0),
+            Position = _savedPos,
+            CustomMinimumSize = new Vector2(360, 0),
+            Visible = false,
         };
-        var sb = new StyleBoxFlat
+        var panelStyle = new StyleBoxFlat
         {
-            BgColor = new Color(0.06f, 0.08f, 0.12f, 0.84f),
-            BorderColor = new Color(0.32f, 0.72f, 0.96f, 0.75f),
+            BgColor = new Color(0.055f, 0.070f, 0.110f, 0.88f),
+            BorderColor = new Color(0.32f, 0.72f, 0.96f, 0.72f),
             BorderWidthLeft = 2,
             BorderWidthRight = 2,
             BorderWidthTop = 2,
             BorderWidthBottom = 2,
-            CornerRadiusTopLeft = 8,
-            CornerRadiusTopRight = 8,
-            CornerRadiusBottomLeft = 8,
-            CornerRadiusBottomRight = 8,
-            ContentMarginLeft = 12,
-            ContentMarginRight = 12,
-            ContentMarginTop = 10,
-            ContentMarginBottom = 10,
+            CornerRadiusTopLeft = 10,
+            CornerRadiusTopRight = 10,
+            CornerRadiusBottomLeft = 10,
+            CornerRadiusBottomRight = 10,
+            ContentMarginLeft = 10,
+            ContentMarginRight = 10,
+            ContentMarginTop = 8,
+            ContentMarginBottom = 8,
         };
-        _panel.AddThemeStyleboxOverride("panel", sb);
-        root.AddChild(_panel);
+        _panel.AddThemeStyleboxOverride("panel", panelStyle);
+        _root.AddChild(_panel);
 
-        var vbox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        _panel.AddChild(vbox);
+        var mainVbox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        mainVbox.AddThemeConstantOverride("separation", 5);
+        _panel.AddChild(mainVbox);
+
+        // --- Header Bar (draggable) ---
+        _headerBar = new PanelContainer
+        {
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            MouseDefaultCursorShape = Control.CursorShape.Move,
+        };
+        var headerStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.10f, 0.14f, 0.22f, 0.80f),
+            CornerRadiusTopLeft = 6,
+            CornerRadiusTopRight = 6,
+            CornerRadiusBottomLeft = 6,
+            CornerRadiusBottomRight = 6,
+            ContentMarginLeft = 8,
+            ContentMarginRight = 6,
+            ContentMarginTop = 4,
+            ContentMarginBottom = 4,
+        };
+        _headerBar.AddThemeStyleboxOverride("panel", headerStyle);
+        _headerBar.GuiInput += OnHeaderGuiInput;
+        mainVbox.AddChild(_headerBar);
+
+        var headerHbox = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        headerHbox.AddThemeConstantOverride("separation", 6);
+        _headerBar.AddChild(headerHbox);
 
         _titleLbl = new Label
         {
-            Text = "STS2 AI v3.1 [F8 显隐 | F9 MCTS:关]",
+            Text = "AI v3.1",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            ClipText = true,
+        };
+        _titleLbl.AddThemeColorOverride("font_color", new Color(0.62f, 0.90f, 1.0f));
+        _titleLbl.AddThemeFontSizeOverride("font_size", 14);
+        headerHbox.AddChild(_titleLbl);
+
+        _hlBtn = CreatePillButton("高亮", OnToggleHighlight);
+        headerHbox.AddChild(_hlBtn);
+
+        _mctsBtn = CreatePillButton("纯策略", OnToggleMcts);
+        headerHbox.AddChild(_mctsBtn);
+
+        _expandBtn = CreatePillButton("+全部", OnToggleExpand);
+        headerHbox.AddChild(_expandBtn);
+
+        // --- Win Rate Row ---
+        var winRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        winRow.AddThemeConstantOverride("separation", 8);
+        mainVbox.AddChild(winRow);
+
+        _winLbl = new Label
+        {
+            Text = "",
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
-        _titleLbl.AddThemeColorOverride("font_color", new Color(0.55f, 0.88f, 1.0f));
-        _titleLbl.AddThemeFontSizeOverride("font_size", 16);
-        vbox.AddChild(_titleLbl);
+        _winLbl.AddThemeColorOverride("font_color", new Color(0.85f, 0.92f, 0.98f));
+        _winLbl.AddThemeFontSizeOverride("font_size", 13);
+        winRow.AddChild(_winLbl);
 
-        _bodyLbl = new Label
+        var winBarTrack = new ColorRect
         {
-            Text = "等待进入对局...",
+            Color = new Color(0.16f, 0.20f, 0.28f, 0.90f),
+            CustomMinimumSize = new Vector2(80, 6),
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        winRow.AddChild(winBarTrack);
+
+        _winBarFill = new ColorRect
+        {
+            Color = new Color(0.32f, 0.85f, 0.56f, 0.95f),
+            AnchorLeft = 0f,
+            AnchorTop = 0f,
+            AnchorBottom = 1f,
+            AnchorRight = 0.5f,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        winBarTrack.AddChild(_winBarFill);
+
+        // --- Status / Message Label (used for enemy turn / waiting / errors) ---
+        _statusLbl = new Label
+        {
+            Text = E2Ev3Loc.T("等待进入对局...", "Waiting for run..."),
             MouseFilter = Control.MouseFilterEnum.Ignore,
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            Visible = false,
         };
-        _bodyLbl.AddThemeColorOverride("font_color", new Color(0.94f, 0.96f, 0.99f));
-        _bodyLbl.AddThemeFontSizeOverride("font_size", 15);
-        vbox.AddChild(_bodyLbl);
+        _statusLbl.AddThemeColorOverride("font_color", new Color(0.84f, 0.88f, 0.94f));
+        _statusLbl.AddThemeFontSizeOverride("font_size", 14);
+        mainVbox.AddChild(_statusLbl);
+
+        // --- Option Rows (Top-6 reusable pool) ---
+        for (int i = 0; i < MaxRows; i++)
+        {
+            bool isTop = i == 0;
+            var style = new StyleBoxFlat
+            {
+                BgColor = isTop ? new Color(0.24f, 0.19f, 0.06f, 0.65f) : new Color(0.10f, 0.13f, 0.19f, 0.42f),
+                BorderColor = isTop ? new Color(1.0f, 0.84f, 0.30f, 0.85f) : new Color(0.25f, 0.32f, 0.44f, 0.35f),
+                BorderWidthLeft = isTop ? 3 : 1,
+                BorderWidthRight = isTop ? 1 : 0,
+                BorderWidthTop = isTop ? 1 : 0,
+                BorderWidthBottom = isTop ? 1 : 0,
+                CornerRadiusTopLeft = 5,
+                CornerRadiusTopRight = 5,
+                CornerRadiusBottomLeft = 5,
+                CornerRadiusBottomRight = 5,
+                ContentMarginLeft = 8,
+                ContentMarginRight = 8,
+                ContentMarginTop = isTop ? 5 : 3,
+                ContentMarginBottom = isTop ? 5 : 3,
+            };
+            var box = new PanelContainer
+            {
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                Visible = false,
+            };
+            box.AddThemeStyleboxOverride("panel", style);
+            mainVbox.AddChild(box);
+
+            var rVbox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+            rVbox.AddThemeConstantOverride("separation", 2);
+            box.AddChild(rVbox);
+
+            var rHbox = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+            rHbox.AddThemeConstantOverride("separation", 6);
+            rVbox.AddChild(rHbox);
+
+            var txt = new Label
+            {
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            };
+            txt.AddThemeColorOverride("font_color", isTop ? new Color(1.0f, 0.94f, 0.62f) : new Color(0.88f, 0.92f, 0.97f));
+            txt.AddThemeFontSizeOverride("font_size", isTop ? 15 : 13);
+            rHbox.AddChild(txt);
+
+            var prob = new Label
+            {
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                HorizontalAlignment = HorizontalAlignment.Right,
+            };
+            prob.AddThemeColorOverride("font_color", isTop ? new Color(1.0f, 0.86f, 0.35f) : new Color(0.60f, 0.82f, 0.95f));
+            prob.AddThemeFontSizeOverride("font_size", isTop ? 14 : 12);
+            rHbox.AddChild(prob);
+
+            var barTrack = new ColorRect
+            {
+                Color = new Color(0.14f, 0.17f, 0.24f, 0.70f),
+                CustomMinimumSize = new Vector2(0, isTop ? 3 : 2),
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+            };
+            rVbox.AddChild(barTrack);
+
+            var barFill = new ColorRect
+            {
+                Color = isTop ? new Color(1.0f, 0.82f, 0.28f, 0.92f) : new Color(0.38f, 0.74f, 0.96f, 0.75f),
+                AnchorLeft = 0f,
+                AnchorTop = 0f,
+                AnchorBottom = 1f,
+                AnchorRight = 0f,
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+            };
+            barTrack.AddChild(barFill);
+
+            _rows[i] = new OptionRowUi
+            {
+                Box = box,
+                Style = style,
+                TextLbl = txt,
+                ProbLbl = prob,
+                BarFill = barFill,
+            };
+        }
+
+        // --- Footer Hint ---
+        _footerLbl = new Label
+        {
+            Text = "",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+        };
+        _footerLbl.AddThemeColorOverride("font_color", new Color(0.56f, 0.64f, 0.74f));
+        _footerLbl.AddThemeFontSizeOverride("font_size", 11);
+        mainVbox.AddChild(_footerLbl);
+
+        host.CallDeferred(Node.MethodName.AddChild, _layer);
+
+        var tree = host.GetTree();
+        if (tree != null && !_subscribed)
+        {
+            _tree = tree;
+            _tree.ProcessFrame += OnProcessFrame;
+            _subscribed = true;
+        }
+
+        _forceRefresh = true;
+        _lastPollMs = 0;
+        RefreshButtonLabels();
+        GD.Print($"[Sts2CombatAI] AdvisorOverlay attached to {host.Name} (treeSubscribed={_subscribed})");
     }
 
-    public override void _Input(InputEvent @event)
+    static Button CreatePillButton(string text, Action onPressed)
     {
-        if (@event is InputEventKey { Pressed: true, Echo: false } k)
+        var btn = new Button
         {
-            if (k.Keycode == Key.F8)
+            Text = text,
+            FocusMode = Control.FocusModeEnum.None,
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            MouseDefaultCursorShape = Control.CursorShape.PointingHand,
+        };
+        var normal = new StyleBoxFlat
+        {
+            BgColor = new Color(0.16f, 0.22f, 0.34f, 0.90f),
+            BorderColor = new Color(0.35f, 0.62f, 0.88f, 0.55f),
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            BorderWidthTop = 1,
+            BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 4,
+            CornerRadiusTopRight = 4,
+            CornerRadiusBottomLeft = 4,
+            CornerRadiusBottomRight = 4,
+            ContentMarginLeft = 6,
+            ContentMarginRight = 6,
+            ContentMarginTop = 2,
+            ContentMarginBottom = 2,
+        };
+        var hover = (StyleBoxFlat)normal.Duplicate();
+        hover.BgColor = new Color(0.24f, 0.34f, 0.50f, 0.95f);
+        btn.AddThemeStyleboxOverride("normal", normal);
+        btn.AddThemeStyleboxOverride("hover", hover);
+        btn.AddThemeStyleboxOverride("pressed", hover);
+        btn.AddThemeColorOverride("font_color", new Color(0.88f, 0.94f, 1.0f));
+        btn.AddThemeFontSizeOverride("font_size", 11);
+        btn.Pressed += onPressed;
+        return btn;
+    }
+
+    void OnToggleHighlight()
+    {
+        _highlighter.Enabled = !_highlighter.Enabled;
+        if (!_highlighter.Enabled) _highlighter.Clear();
+        _forceRefresh = true;
+        _lastPollMs = 0;
+        RefreshButtonLabels();
+    }
+
+    void OnToggleMcts()
+    {
+        _mctsSims = _mctsSims == 0 ? 64 : 0;
+        _forceRefresh = true;
+        _lastPollMs = 0;
+        RefreshButtonLabels();
+    }
+
+    void OnToggleExpand()
+    {
+        _expanded = !_expanded;
+        _forceRefresh = true;
+        _lastPollMs = 0;
+        RefreshButtonLabels();
+    }
+
+    void RefreshButtonLabels()
+    {
+        if (_hlBtn != null)
+            _hlBtn.Text = _highlighter.Enabled ? E2Ev3Loc.T("高亮:开", "HL:On") : E2Ev3Loc.T("高亮:关", "HL:Off");
+        if (_mctsBtn != null)
+            _mctsBtn.Text = _mctsSims > 0 ? $"MCTS:{_mctsSims}" : E2Ev3Loc.T("纯策略", "Policy");
+        if (_expandBtn != null)
+            _expandBtn.Text = _expanded ? E2Ev3Loc.T("-精简", "-Top3") : E2Ev3Loc.T("+全部", "+All");
+    }
+
+    void OnHeaderGuiInput(InputEvent @event)
+    {
+        if (_panel == null || _root == null) return;
+        if (@event is InputEventMouseButton mb && mb.ButtonIndex == MouseButton.Left)
+        {
+            if (mb.Pressed)
             {
-                _visible = !_visible;
-                if (_panel != null) _panel.Visible = _visible;
-                if (_visible) _forceRefresh = true;
+                _dragging = true;
+                _dragOffset = _root.GetViewport().GetMousePosition() - _panel.Position;
             }
-            else if (k.Keycode == Key.F9)
+            else if (_dragging)
             {
-                _mctsSims = _mctsSims == 0 ? 64 : 0;
-                _forceRefresh = true;
-                _accum = 1.0;
+                _dragging = false;
+                SaveCurrentPosition();
             }
-            else if (k.Keycode == Key.F10)
-            {
-                _forceRefresh = true;
-                _accum = 1.0;
-            }
+        }
+        else if (@event is InputEventMouseMotion && _dragging)
+        {
+            Vector2 vp = _root.GetViewportRect().Size;
+            Vector2 pSize = _panel.Size;
+            Vector2 next = _root.GetViewport().GetMousePosition() - _dragOffset;
+            next.X = Math.Clamp(next.X, 4f, Math.Max(4f, vp.X - Math.Max(180f, pSize.X) - 4f));
+            next.Y = Math.Clamp(next.Y, 4f, Math.Max(4f, vp.Y - 60f));
+            _panel.Position = next;
+            _savedPos = next;
         }
     }
 
-    static long ComputeStateFingerprint(RunState s, Player me, Control? topOverlay, NPlayerHand? hand, int mctsSims)
+    void LoadSavedPosition()
+    {
+        if (string.IsNullOrEmpty(_posFilePath) || !File.Exists(_posFilePath)) return;
+        string[] parts = File.ReadAllText(_posFilePath).Trim().Split(',');
+        if (parts.Length == 2 &&
+            float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float x) &&
+            float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float y))
+        {
+            _savedPos = new Vector2(Math.Max(4f, x), Math.Max(4f, y));
+        }
+    }
+
+    void SaveCurrentPosition()
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(_posFilePath)) return;
+            File.WriteAllText(_posFilePath,
+                $"{_savedPos.X.ToString("F0", CultureInfo.InvariantCulture)},{_savedPos.Y.ToString("F0", CultureInfo.InvariantCulture)}");
+        }
+        catch { }
+    }
+
+    void PollHotkeys()
+    {
+        bool f7 = Input.IsKeyPressed(Key.F7);
+        bool f8 = Input.IsKeyPressed(Key.F8);
+        bool f9 = Input.IsKeyPressed(Key.F9);
+        bool f10 = Input.IsKeyPressed(Key.F10);
+
+        if (f7 && !_prevF7)
+            OnToggleHighlight();
+
+        if (f8 && !_prevF8)
+        {
+            _visible = !_visible;
+            if (!_visible)
+            {
+                if (_panel != null && GodotObject.IsInstanceValid(_panel)) _panel.Visible = false;
+                _highlighter.Clear();
+            }
+            else
+            {
+                _forceRefresh = true;
+                _lastPollMs = 0;
+            }
+        }
+        if (f9 && !_prevF9)
+            OnToggleMcts();
+
+        if (f10 && !_prevF10)
+        {
+            _forceRefresh = true;
+            _lastPollMs = 0;
+        }
+
+        _prevF7 = f7;
+        _prevF8 = f8;
+        _prevF9 = f9;
+        _prevF10 = f10;
+    }
+
+    static bool IsCombatPlayPhase(RunState s)
+    {
+        if (!CombatManager.Instance.IsInProgress) return true;
+        try
+        {
+            if (CombatManager.Instance.IsEnemyTurnStarted) return false;
+            var cs = (s.CurrentRoom as CombatRoom)?.CombatState ?? CombatManager.Instance.DebugOnlyGetState();
+            if (cs != null && cs.CurrentSide != CombatSide.Player) return false;
+            return true;
+        }
+        catch { return true; }
+    }
+
+    static long ComputeStateFingerprint(RunState s, Player me, Control? topOverlay, NPlayerHand? hand, int mctsSims, bool expanded, bool isPlayPhase)
     {
         var hc = new HashCode();
+        hc.Add(E2Ev3Loc.CurrentLanguage);
         hc.Add(mctsSims);
+        hc.Add(expanded);
+        hc.Add(isPlayPhase);
         hc.Add(me.Character?.Id.Entry ?? "");
         hc.Add(s.CurrentActIndex);
         hc.Add(s.TotalFloor);
@@ -203,80 +609,243 @@ public partial class AdvisorOverlay : CanvasLayer
                 hc.Add(localEv.CurrentOptions.Count);
                 foreach (var o in localEv.CurrentOptions) { hc.Add(o.TextKey); hc.Add(o.IsLocked); }
             }
+            try
+            {
+                var evNode = NEventRoom.Instance;
+                int visBtns = 0;
+                if (evNode?.Layout?.OptionButtons != null)
+                    foreach (var b in evNode.Layout.OptionButtons)
+                        if (b != null && GodotObject.IsInstanceValid(b) && b.IsVisibleInTree()) visBtns++;
+                hc.Add(visBtns);
+                if (evNode?.CustomEventNode is MegaCrit.Sts2.Core.Nodes.Events.Custom.NFakeMerchant fm)
+                    hc.Add(fm.Inventory?.IsOpen == true);
+            }
+            catch { }
         }
         else if (s.CurrentRoom is MerchantRoom)
         {
+            hc.Add(NMerchantRoom.Instance?.Inventory?.IsOpen == true);
             var inv = RunManager.Instance.MerchantSynchronizer?.GetLocalInventory();
             if (inv != null)
                 foreach (var e in inv.AllEntries) hc.Add(e.IsStocked);
         }
+        else if (s.CurrentRoom is TreasureRoom)
+        {
+            hc.Add(RunManager.Instance.TreasureRoomRelicSynchronizer?.CurrentRelics?.Count ?? 0);
+        }
         return hc.ToHashCode();
     }
 
-    public override void _Process(double delta)
+    void HideAllRows()
     {
-        if (!_visible || _panel == null || _titleLbl == null || _bodyLbl == null) return;
-        _accum += delta;
-        _sinceEval += delta;
-        if (_accum < 0.20) return;
-        _accum = 0.0;
+        for (int i = 0; i < MaxRows; i++) _rows[i].Box.Visible = false;
+    }
+
+    void SetWinDisplay(float vWin)
+    {
+        if (_winLbl == null || _winBarFill == null) return;
+        if (vWin < 0f)
+        {
+            _winLbl.Text = E2Ev3Loc.T("规则建议", "Rule Advice");
+            _winLbl.AddThemeColorOverride("font_color", new Color(0.68f, 0.85f, 1.0f));
+            _winBarFill.AnchorRight = 0f;
+            return;
+        }
+
+        string deltaStr = "";
+        if (Math.Abs(_displayDelta) >= 0.005f)
+            deltaStr = _displayDelta > 0f ? $" (+{_displayDelta:P1})" : $" ({_displayDelta:P1})";
+
+        _winLbl.Text = E2Ev3Loc.T($"胜率 {vWin:P1}{deltaStr}", $"Win {vWin:P1}{deltaStr}");
+
+        Color winColor = vWin >= 0.65f
+            ? new Color(0.36f, 0.90f, 0.58f)
+            : (vWin >= 0.40f ? new Color(1.0f, 0.82f, 0.34f) : new Color(1.0f, 0.48f, 0.42f));
+        _winLbl.AddThemeColorOverride("font_color", winColor);
+        _winBarFill.Color = winColor;
+        _winBarFill.AnchorRight = Math.Clamp(vWin, 0.01f, 1.0f);
+    }
+
+    void OnProcessFrame()
+    {
+        if (!IsAttached || _panel == null || _titleLbl == null || _statusLbl == null || _footerLbl == null)
+        {
+            if (_tree != null && _subscribed && GodotObject.IsInstanceValid(_tree))
+                _tree.ProcessFrame -= OnProcessFrame;
+            _subscribed = false;
+            return;
+        }
+
+        PollHotkeys();
+        if (!_visible)
+        {
+            if (_panel.Visible) _panel.Visible = false;
+            _highlighter.Clear();
+            return;
+        }
+
+        // Smooth 60 FPS tracking for active in-scene highlights
+        _highlighter.UpdateFrame();
+
+        ulong nowMs = Time.GetTicksMsec();
+        if (_lastPollMs != 0 && nowMs - _lastPollMs < 180) return;
+        _lastPollMs = nowMs;
 
         try
         {
+            RefreshButtonLabels();
+
             if (!E2Ev3ModAdvisor.IsReady)
             {
-                _bodyLbl.Text = "模型未加载 (检查 sts2_mcts.dll 与 ironclad / silent .bin 权重)";
+                _panel.Visible = true;
+                HideAllRows();
+                _statusLbl.Visible = true;
+                _statusLbl.Text = E2Ev3Loc.T("模型未加载 (检查 sts2_mcts.dll 与 .bin 权重)", "Model not loaded (check sts2_mcts.dll & .bin)");
+                _footerLbl.Visible = false;
+                _highlighter.Clear();
                 return;
             }
+
             var s = RunManager.Instance?.DebugOnlyGetState();
             if (s == null || s.Players == null || s.Players.Count == 0)
             {
                 _panel.Visible = false;
                 _lastFingerprint = long.MinValue;
+                _prevVWin = -1f;
+                _displayDelta = 0f;
+                _highlighter.Clear();
                 return;
             }
+
+            // Reset win-rate delta when starting a new run
+            int runHash = HashCode.Combine(s.Players[0].Character?.Id.Entry ?? "", s.Rng?.StringSeed ?? "");
+            if (runHash != _lastRunHash)
+            {
+                _lastRunHash = runHash;
+                _prevVWin = -1f;
+                _displayDelta = 0f;
+            }
+
             _panel.Visible = true;
             var me = s.Players[0];
             Control? topOverlay = NOverlayStack.Instance?.Peek() as Control;
             NPlayerHand? hand = (NCombatRoom.Instance ?? NEventRoom.Instance?.EmbeddedCombatRoom)?.Ui?.Hand;
+            bool isPlayPhase = IsCombatPlayPhase(s);
 
-            long fp = ComputeStateFingerprint(s, me, topOverlay, hand, _mctsSims);
-            // Skip redundant eval when state is unchanged (prevents MCTS=64 from re-running 4x/sec while idle!).
-            // In pure-policy mode (~5ms), also do a 0.5s safety refresh for multi-select checkboxes inside overlays.
+            long fp = ComputeStateFingerprint(s, me, topOverlay, hand, _mctsSims, _expanded, isPlayPhase);
             bool overlayMultiSelect = topOverlay != null;
-            if (!_forceRefresh && fp == _lastFingerprint && (_mctsSims > 0 || !overlayMultiSelect || _sinceEval < 0.5))
+            double sinceEvalSec = _lastEvalMs == 0 ? 999.0 : (nowMs - _lastEvalMs) / 1000.0;
+            if (!_forceRefresh && fp == _lastFingerprint && (_mctsSims > 0 || !overlayMultiSelect || sinceEvalSec < 0.5))
                 return;
             _lastFingerprint = fp;
             _forceRefresh = false;
-            _sinceEval = 0.0;
+            _lastEvalMs = nowMs;
 
-            var res = E2Ev3ModAdvisor.EvaluateCurrent(s, me, topOverlay, hand, _mctsSims);
             string charStr = E2Ev3ModAdvisor.GetCharacterLabel(me);
-            string mctsStr = _mctsSims > 0 ? $"MCTS:{_mctsSims}" : "纯策略";
-            if (res == null)
+
+            // Quiet mode during enemy turn in combat
+            if (CombatManager.Instance.IsInProgress && topOverlay == null && !isPlayPhase)
             {
-                _titleLbl.Text = $"STS2 AI v3.1 [{charStr} | {mctsStr}] (F8 隐藏 | F9 MCTS | F10 刷新)";
-                _bodyLbl.Text = $"房间: {s.CurrentRoom?.GetType().Name ?? "-"} | 等待决策...";
+                _titleLbl.Text = $"{charStr} · {E2Ev3Loc.T("敌方回合", "Enemy Turn")}";
+                HideAllRows();
+                _statusLbl.Visible = true;
+                _statusLbl.Text = E2Ev3Loc.T("等待敌人行动结束...", "Waiting for enemy turn...");
+                _footerLbl.Visible = false;
+                _highlighter.Clear();
                 return;
             }
 
-            string winStr = res.VWin >= 0f ? $"胜率 {res.VWin:P1}" : "规则建议";
-            _titleLbl.Text = $"STS2 AI v3.1 | {charStr} | {res.ScreenTag} | {winStr} [{mctsStr}]";
-
-            var sb = new StringBuilder();
-            int showN = Math.Min(6, res.Options.Count);
-            for (int i = 0; i < showN; i++)
+            var res = E2Ev3ModAdvisor.EvaluateCurrent(s, me, topOverlay, hand, _mctsSims);
+            if (res == null)
             {
-                var o = res.Options[i];
-                string mark = i == 0 ? "★" : "  ";
-                sb.AppendLine($"{mark} {i + 1}. {o.Label}  ({o.Prob:P0})");
+                _titleLbl.Text = $"{charStr} · AI v3.1";
+                HideAllRows();
+                _statusLbl.Visible = true;
+                _statusLbl.Text = E2Ev3Loc.T("等待决策...", "Waiting...");
+                _footerLbl.Visible = true;
+                _footerLbl.Text = E2Ev3Loc.T("拖动标题栏移动 | F8 隐藏 | F7 高亮 | F9 MCTS", "Drag header | F8 Hide | F7 HL | F9 MCTS");
+                _highlighter.Clear();
+                return;
             }
-            if (showN == 0) sb.AppendLine(res.Summary);
-            _bodyLbl.Text = sb.ToString().TrimEnd();
+
+            if (res.VWin >= 0f)
+            {
+                if (_prevVWin >= 0f && Math.Abs(res.VWin - _prevVWin) >= 0.004f)
+                    _displayDelta = res.VWin - _prevVWin;
+                _prevVWin = res.VWin;
+            }
+            SetWinDisplay(res.VWin);
+            _titleLbl.Text = $"{charStr} · {res.ScreenTag}";
+
+            // Update in-scene highlights
+            _highlighter.UpdateTargets(res, topOverlay, hand, isPlayPhase);
+
+            if (res.Options.Count == 0)
+            {
+                HideAllRows();
+                _statusLbl.Visible = true;
+                _statusLbl.Text = res.Summary;
+                _footerLbl.Visible = false;
+                return;
+            }
+
+            _statusLbl.Visible = false;
+            int totalOpts = Math.Min(MaxRows, res.Options.Count);
+            int limit = _expanded ? totalOpts : Math.Min(CompactMaxRows, totalOpts);
+            int shown = 0;
+
+            for (int i = 0; i < MaxRows; i++)
+            {
+                var row = _rows[i];
+                if (i < limit)
+                {
+                    var o = res.Options[i];
+                    // In compact mode, hide low-probability (<2%) noise for non-primary rows
+                    if (!_expanded && i > 0 && o.Prob > 0f && o.Prob < CompactMinProb)
+                    {
+                        row.Box.Visible = false;
+                        continue;
+                    }
+                    shown++;
+                    row.Box.Visible = true;
+                    string prefix = i == 0 ? "★ " : $"{i + 1}. ";
+                    row.TextLbl.Text = prefix + o.Label;
+                    row.ProbLbl.Text = o.Prob > 0f ? $"{o.Prob:P0}" : "";
+                    row.BarFill.AnchorRight = Math.Clamp(o.Prob, 0f, 1f);
+
+                    if (i > 0)
+                    {
+                        bool isLow = o.Prob > 0f && o.Prob < 0.08f;
+                        row.TextLbl.AddThemeColorOverride("font_color",
+                            isLow ? new Color(0.62f, 0.67f, 0.74f) : new Color(0.88f, 0.93f, 0.98f));
+                        row.ProbLbl.AddThemeColorOverride("font_color",
+                            isLow ? new Color(0.54f, 0.60f, 0.68f) : new Color(0.60f, 0.85f, 0.98f));
+                    }
+                }
+                else
+                {
+                    row.Box.Visible = false;
+                }
+            }
+
+            int hiddenCount = res.Options.Count - shown;
+            if (!_expanded && hiddenCount > 0)
+            {
+                _footerLbl.Visible = true;
+                _footerLbl.Text = E2Ev3Loc.T($"已折叠 {hiddenCount} 项低概率选项 · 点「+全部」展开 | F8 隐藏", $"{hiddenCount} low-prob hidden · click +All | F8 Hide");
+            }
+            else
+            {
+                _footerLbl.Visible = true;
+                _footerLbl.Text = E2Ev3Loc.T("拖动标题栏移动 · F7 高亮 · F8 隐藏 · F9 MCTS", "Drag header · F7 HL · F8 Hide · F9 MCTS");
+            }
         }
         catch (Exception ex)
         {
-            _bodyLbl.Text = $"[AI 桥接异常] {ex.Message}";
+            HideAllRows();
+            _statusLbl.Visible = true;
+            _statusLbl.Text = E2Ev3Loc.T($"[AI 桥接异常] {ex.Message}", $"[AI Bridge Error] {ex.Message}");
+            _highlighter.Clear();
         }
     }
 }
