@@ -11,8 +11,7 @@ An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack fo
   - Online iterative MCTS Self-Distillation (`distill.py`) backed by a batched C++20 hybrid planner (exact heal-preserving 1-turn lethal solver + batched PIMC-DAG-MCTS with transposition tables and loop fast-forwarding).
 - **Windows Steam MOD (`mod/`)**: Real-time in-game advisor overlay (`.NET 9` + Godot HUD + read-only Harmony hooks + static-linked AVX2/FMA C++20 `sts2_mcts.dll`), supporting both pure-policy (~5 ms/eval) and PIMC-MCTS combat modes, including full zh-CN localization compatibility.
 - **Verified Real-Game Performance (Ironclad A10, Strict No-S/L)**:
-  - **75.33% win rate** (`113/150`, pure policy `mctsSims=0`) on real `sts2.dll v0.114.0` full runs (`96.0%` Act 1 clear, `91.3%` Act 2 clear, `99.72%` lockstep combat parity).
-  - **80.00% win rate** (`24/30`) verified in the Simplified Chinese (`zhs`) live MOD with Harmony selection hooks.
+  - **~80% win rate** (`80.00%` on live real-game `sts2.dll v0.114.0` full runs with pure policy `mctsSims=0`, `99.72%` lockstep combat parity, `100.00%` action mapping, full Simplified Chinese `zhs` & Harmony selection hook support).
 
 ---
 

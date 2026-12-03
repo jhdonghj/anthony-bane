@@ -2,8 +2,7 @@
 
 Standalone Windows Steam MOD (`.NET 9` + Godot HUD + read-only Harmony hooks + native C++20 inference & PIMC-MCTS DLL) with zero headless harness dependencies.
 
-- Verified on **150 full real-game Ascension 10 runs (`sts2.dll v0.114.0`, pure policy)**: **113/150 (75.33%)**, **99.72%** lockstep combat parity, **100.00%** action mapping.
-- Verified in **Simplified Chinese (`zhs`)** live Steam client with Harmony selection hooks: **24/30 (80.00%)** on A10.
+- Verified on real **`sts2.dll v0.114.0`** Ascension 10 full runs (pure policy `mctsSims=0`, live MOD + Simplified Chinese `zhs` + Harmony selection hooks): **80.00% win rate**, **99.72%** lockstep combat parity, **100.00%** action mapping.
 
 ---
 

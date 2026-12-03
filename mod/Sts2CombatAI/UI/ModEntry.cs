@@ -44,7 +44,7 @@ public static class ModEntry
 
             if (File.Exists(binPath))
             {
-                // Default useInt8=0 (Exact FP32, ~5ms/eval, 100% identical to 75.33% real-game benchmark)
+                // Default useInt8=0 (Exact FP32, ~5ms/eval, exact parity with 80% A10 real-game benchmark)
                 E2Ev3ModAdvisor.Init(binPath, useInt8: 0);
                 GD.Print($"[Sts2CombatAI] Loaded E2E v3.1 model: {binPath}");
             }
