@@ -27,7 +27,8 @@ public static class ModEntry
         try
         {
             string modDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? ".";
-            string binPath = Path.Combine(modDir, "e2e_v31_live.bin");
+            string binPath = Path.Combine(modDir, "ironclad_a10_e2e_v31_stsn25.bin");
+            if (!File.Exists(binPath)) binPath = Path.Combine(modDir, "e2e_v31_live.bin");
             if (!File.Exists(binPath)) binPath = Path.Combine(modDir, "ironclad_ppo.bin");
 
             _harmony = new Harmony("com.sts2rl.combat_ai_v31");
@@ -49,7 +50,7 @@ public static class ModEntry
             }
             else
             {
-                GD.PrintErr($"[Sts2CombatAI] Model file not found in {modDir} (expected e2e_v31_live.bin or ironclad_ppo.bin)");
+                GD.PrintErr($"[Sts2CombatAI] Model file not found in {modDir} (expected ironclad_a10_e2e_v31_stsn25.bin)");
             }
         }
         catch (Exception ex)

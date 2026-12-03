@@ -41,13 +41,15 @@ mod/
 - WinLibs MinGW-w64 `g++` (e.g. `winget install BrechtSanders.WinLibs.POSIX.UCRT`)
 - .NET 9 SDK
 - Python 3 (standard library only; no PyTorch required)
-- An exported STSN v25 `.bin` checkpoint (export from a `.pt` checkpoint via `python/sts2/model/export_bin.py`)
+- An exported STSN v25 `.bin` checkpoint:
+  - **Ironclad (Ascension 10)**: Download `ironclad_a10_e2e_v31_stsn25.bin` from [GitHub Releases](https://github.com/waaadreamer/anthony-bane/releases) (or export from a `.pt` checkpoint via `python/sts2/model/export_bin.py`).
+  - **The Silent (Ascension 10)**: Pretrained `.bin` weights are not released yet (coming soon).
 
 ### One-Click Build & Deploy
 
 ```powershell
 python mod\deploy\deploy_mod.py `
-    --bin checkpoints\e2e_v31_live.bin `
+    --bin checkpoints\ironclad_a10_e2e_v31_stsn25.bin `
     --game-dir "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64" `
     --mod-dir  "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\mods\Sts2CombatAI"
 ```

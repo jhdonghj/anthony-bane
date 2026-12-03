@@ -198,7 +198,7 @@ public partial class AdvisorOverlay : CanvasLayer
         {
             if (!E2Ev3ModAdvisor.IsReady)
             {
-                _bodyLbl.Text = "模型未加载 (检查 sts2_mcts.dll 与 e2e_v31_live.bin)";
+                _bodyLbl.Text = "模型未加载 (检查 sts2_mcts.dll 与 ironclad_a10_e2e_v31_stsn25.bin)";
                 return;
             }
             var s = RunManager.Instance?.DebugOnlyGetState();

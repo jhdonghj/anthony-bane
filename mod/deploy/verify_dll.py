@@ -3,7 +3,7 @@ Zero-dependency native DLL + STSN v25 (E2E v3.1) smoke & ABI verifier.
 Works on Windows (sts2_mcts.dll), macOS (libsts2_mcts.dylib), and Linux (libsts2_mcts.so).
 
 Usage:
-    python mod/deploy/verify_dll.py --dll mod/native/build/sts2_mcts.dll --bin checkpoints/e2e_v31_live.bin
+    python mod/deploy/verify_dll.py --dll mod/native/build/sts2_mcts.dll --bin checkpoints/ironclad_a10_e2e_v31_stsn25.bin
 """
 import argparse
 import ctypes

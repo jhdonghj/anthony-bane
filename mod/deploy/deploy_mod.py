@@ -3,10 +3,10 @@ One-Click Windows Steam MOD Builder, Verifier & Deployer for STS2 E2E v3.1 (STSN
 
 Usage:
     # Full build (C++ sts2_mcts.dll + C# Sts2CombatAI.dll) + 5-ABI verify + deploy to Steam MOD:
-    python mod/deploy/deploy_mod.py --bin checkpoints/e2e_v31_live.bin --game-dir "D:\\Program Files (x86)\\Steam\\steamapps\\common\\Slay the Spire 2\\data_sts2_windows_x86_64" --mod-dir "D:\\Program Files (x86)\\Steam\\steamapps\\common\\Slay the Spire 2\\mods\\Sts2CombatAI"
+    python mod/deploy/deploy_mod.py --bin checkpoints/ironclad_a10_e2e_v31_stsn25.bin --game-dir "D:\\Program Files (x86)\\Steam\\steamapps\\common\\Slay the Spire 2\\data_sts2_windows_x86_64" --mod-dir "D:\\Program Files (x86)\\Steam\\steamapps\\common\\Slay the Spire 2\\mods\\Sts2CombatAI"
 
     # Quick re-deploy after only updating a .bin checkpoint:
-    python mod/deploy/deploy_mod.py --bin checkpoints/new_model.bin --skip-build --mod-dir "..."
+    python mod/deploy/deploy_mod.py --bin checkpoints/ironclad_a10_e2e_v31_stsn25.bin --skip-build --mod-dir "..."
 """
 import argparse
 import hashlib
@@ -21,7 +21,7 @@ MOD_ROOT = os.path.dirname(DEPLOY_DIR)
 REPO_ROOT = os.path.dirname(MOD_ROOT)
 DEFAULT_GAME_DIR = r"D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64"
 DEFAULT_MOD_DIR = r"D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\mods\Sts2CombatAI"
-DEFAULT_BIN = os.path.join(REPO_ROOT, "checkpoints", "e2e_v31_live.bin")
+DEFAULT_BIN = os.path.join(REPO_ROOT, "checkpoints", "ironclad_a10_e2e_v31_stsn25.bin")
 MCTS_DLL = os.path.join(MOD_ROOT, "native", "build", "sts2_mcts.dll")
 MOD_CSPROJ = os.path.join(MOD_ROOT, "Sts2CombatAI", "Sts2CombatAI.csproj")
 MOD_DLL = os.path.join(MOD_ROOT, "Sts2CombatAI", "bin", "Release", "net9.0", "Sts2CombatAI.dll")
@@ -98,8 +98,7 @@ def main() -> None:
         (MCTS_DLL, "sts2_mcts.dll"),
         (MOD_DLL, "Sts2CombatAI.dll"),
         (MOD_MANIFEST, "mod_manifest.json"),
-        (args.bin, "e2e_v31_live.bin"),
-        (args.bin, "ironclad_ppo.bin"),
+        (args.bin, "ironclad_a10_e2e_v31_stsn25.bin"),
     ]
     for src, name in files:
         changed = copy_if_changed(src, os.path.join(args.mod_dir, name))

@@ -77,14 +77,21 @@ NPROC_PER_NODE=1 bash scripts/launch_silent_ddp.sh logs/silent_v31_lethal
 NPROC_PER_NODE=1 bash scripts/launch_distill_ddp.sh logs/ironclad_v31/best.pt logs/ironclad_distill ironclad
 ```
 
-### 3. Export Checkpoint for Native C++ / Steam MOD
+### 3. Pretrained Weights & Checkpoint Export
 
-Convert a PyTorch `.pt` checkpoint to the compact binary STSN v25 `.bin` format:
+Pretrained native STSN v25 `.bin` weights are published in [GitHub Releases](https://github.com/waaadreamer/anthony-bane/releases):
+
+| Character | Ascension | Format | Release Asset | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **Ironclad** | A10 | STSN v25 (`.bin`, `v3_d384`) | `ironclad_a10_e2e_v31_stsn25.bin` | Released (`v3.1-ironclad-a10`) |
+| **The Silent** | A10 | STSN v25 (`.bin`, `v3_d384`) | — | Coming soon (simulator & training code ready) |
+
+To export your own PyTorch `.pt` checkpoint to the compact binary STSN v25 `.bin` format:
 
 ```bash
 PYTHONPATH=python python3 python/sts2/model/export_bin.py \
     --ckpt logs/ironclad_v31/best.pt \
-    --out checkpoints/e2e_v31_live.bin
+    --out checkpoints/ironclad_a10_e2e_v31_stsn25.bin
 ```
 
 ### 4. Build & Deploy the Windows Steam MOD
@@ -93,7 +100,7 @@ See [mod/README.md](mod/README.md) for prerequisites and in-game hotkeys (`F8` t
 
 ```powershell
 python mod\deploy\deploy_mod.py `
-    --bin checkpoints\e2e_v31_live.bin `
+    --bin checkpoints\ironclad_a10_e2e_v31_stsn25.bin `
     --game-dir "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64" `
     --mod-dir  "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\mods\Sts2CombatAI"
 ```
