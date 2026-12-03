@@ -49,6 +49,8 @@ public sealed record AdviceResult(
 public static unsafe partial class E2Ev3ModAdvisor
 {
     static IntPtr _net = IntPtr.Zero;
+    static IntPtr _netIronclad = IntPtr.Zero;
+    static IntPtr _netSilent = IntPtr.Zero;
     static IntPtr _rsPtr = IntPtr.Zero;
     static readonly int[] _candActs = new int[64];
     static readonly int[] _candSem = new int[64];
@@ -67,6 +69,7 @@ public static unsafe partial class E2Ev3ModAdvisor
     static readonly FieldInfo? FRewardOpts = typeof(NCardRewardSelectionScreen).GetField("_options", BF);
     static readonly FieldInfo? FRewardExtra = typeof(NCardRewardSelectionScreen).GetField("_extraOptions", BF);
     static readonly FieldInfo? FPilePile = typeof(NCombatPileCardSelectScreen).GetField("_pile", BF);
+    static readonly FieldInfo? FPileFilter = typeof(NCombatPileCardSelectScreen).GetField("_filter", BF);
     static readonly FieldInfo? FPileSelected = typeof(NCombatPileCardSelectScreen).GetField("_selectedCards", BF);
     static readonly FieldInfo? FPilePrefs = typeof(NCombatPileCardSelectScreen).GetField("_prefs", BF);
     static readonly FieldInfo? FSimpleSelected = typeof(NSimpleCardSelectScreen).GetField("_selectedCards", BF);
@@ -86,9 +89,43 @@ public static unsafe partial class E2Ev3ModAdvisor
     static readonly FieldInfo? FHandFilter = typeof(NPlayerHand).GetField("_currentSelectionFilter", BF);
     static readonly FieldInfo? FHandCombatState = typeof(NPlayerHand).GetField("_combatState", BF);
 
-    public static bool IsReady => _net != IntPtr.Zero && _rsPtr != IntPtr.Zero;
+    public static bool IsReady => _rsPtr != IntPtr.Zero && (_netIronclad != IntPtr.Zero || _netSilent != IntPtr.Zero || _net != IntPtr.Zero);
+    public static bool HasIroncladModel => _netIronclad != IntPtr.Zero;
+    public static bool HasSilentModel => _netSilent != IntPtr.Zero;
 
-    public static void Init(string binPath, int useInt8 = 0)
+    static bool IsSilent(Player me) =>
+        string.Equals(me.Character?.Id.Entry, "SILENT", StringComparison.OrdinalIgnoreCase);
+
+    static bool IsIronclad(Player me) =>
+        string.Equals(me.Character?.Id.Entry, "IRONCLAD", StringComparison.OrdinalIgnoreCase);
+
+    public static string GetCharacterLabel(Player me) => (me.Character?.Id.Entry ?? "").ToUpperInvariant() switch
+    {
+        "IRONCLAD" => "铁甲战士",
+        "SILENT" => "静默猎手",
+        var other => string.IsNullOrEmpty(other) ? "未知角色" : other,
+    };
+
+    static bool SelectActiveNet(Player me, out string? missingReason)
+    {
+        missingReason = null;
+        if (IsSilent(me))
+        {
+            if (_netSilent != IntPtr.Zero) { _net = _netSilent; return true; }
+            missingReason = "未加载静默猎手权重 (请放入 silent_a10_e2e_v31_stsn25.bin)";
+            return false;
+        }
+        if (IsIronclad(me))
+        {
+            if (_netIronclad != IntPtr.Zero) { _net = _netIronclad; return true; }
+            missingReason = "未加载铁甲战士权重 (请放入 ironclad_a10_e2e_v31_stsn25.bin)";
+            return false;
+        }
+        missingReason = $"当前模型暂不支持角色: {me.Character?.Id.Entry ?? "Unknown"} (仅支持 Ironclad / Silent)";
+        return false;
+    }
+
+    static void VerifyNativeAbi()
     {
         if (sizeof(LiveSyncState) != mcts_live_sync_size())
             throw new Exception($"LiveSyncState ABI mismatch: C#={sizeof(LiveSyncState)} C++={mcts_live_sync_size()}");
@@ -100,17 +137,67 @@ public static unsafe partial class E2Ev3ModAdvisor
             throw new Exception($"LiveCombatChoiceSync ABI mismatch: C#={sizeof(LiveCombatChoiceSync)} C++={e2e_v2_live_choice_sync_size()}");
         if (sizeof(LiveRunV31Extra) != e2e_v3_live_v31_extra_size())
             throw new Exception($"LiveRunV31Extra ABI mismatch: C#={sizeof(LiveRunV31Extra)} C++={e2e_v3_live_v31_extra_size()}");
+        if (sizeof(LiveSilentExtra) != e2e_v3_live_silent_extra_size())
+            throw new Exception($"LiveSilentExtra ABI mismatch: C#={sizeof(LiveSilentExtra)} C++={e2e_v3_live_silent_extra_size()}");
+    }
 
+    public static void Init(string binPath, int useInt8 = 0)
+    {
+        InitDual(ironcladBinPath: binPath, silentBinPath: null, useInt8: useInt8);
+    }
+
+    public static void InitDual(string? ironcladBinPath, string? silentBinPath, int useInt8 = 0)
+    {
+        VerifyNativeAbi();
         Dispose();
-        _net = e2e_v3_net_load(binPath, useInt8);
-        if (_net == IntPtr.Zero) throw new Exception($"e2e_v3_net_load failed for {binPath}");
+        if (!string.IsNullOrEmpty(ironcladBinPath) && System.IO.File.Exists(ironcladBinPath))
+        {
+            _netIronclad = e2e_v3_net_load(ironcladBinPath, useInt8);
+            if (_netIronclad == IntPtr.Zero) throw new Exception($"e2e_v3_net_load failed for {ironcladBinPath}");
+        }
+        if (!string.IsNullOrEmpty(silentBinPath) && System.IO.File.Exists(silentBinPath))
+        {
+            _netSilent = e2e_v3_net_load(silentBinPath, useInt8);
+            if (_netSilent == IntPtr.Zero) throw new Exception($"e2e_v3_net_load failed for {silentBinPath}");
+        }
+        if (_netIronclad == IntPtr.Zero && _netSilent == IntPtr.Zero)
+            throw new Exception("No STSN v25 .bin checkpoint loaded.");
+        _net = _netIronclad != IntPtr.Zero ? _netIronclad : _netSilent;
         _rsPtr = e2e_v2_run_state_create();
     }
 
     public static void Dispose()
     {
         if (_rsPtr != IntPtr.Zero) { e2e_v2_run_state_destroy(_rsPtr); _rsPtr = IntPtr.Zero; }
-        if (_net != IntPtr.Zero) { mcts_net_destroy(_net); _net = IntPtr.Zero; }
+        if (_netIronclad != IntPtr.Zero) { mcts_net_destroy(_netIronclad); _netIronclad = IntPtr.Zero; }
+        if (_netSilent != IntPtr.Zero) { mcts_net_destroy(_netSilent); _netSilent = IntPtr.Zero; }
+        _net = IntPtr.Zero;
+    }
+
+    public static int GetOverlaySelectionFingerprint(Control? topOverlay)
+    {
+        if (topOverlay == null) return 0;
+        try
+        {
+            if (topOverlay is NCombatPileCardSelectScreen pileScr)
+            {
+                var pile = FPilePile?.GetValue(pileScr) as CardPile;
+                int sel = (FPileSelected?.GetValue(pileScr) as IEnumerable<CardModel>)?.Count() ?? 0;
+                return (pile?.Cards.Count ?? 0) * 31 + sel;
+            }
+            if (topOverlay is NSimpleCardSelectScreen simpleScr)
+                return (FSimpleSelected?.GetValue(simpleScr) as IEnumerable<CardModel>)?.Count() ?? 0;
+            if (topOverlay is NDeckUpgradeSelectScreen upgScr)
+                return (FDeckUpgSelected?.GetValue(upgScr) as IEnumerable<CardModel>)?.Count() ?? 0;
+            if (topOverlay is NDeckTransformSelectScreen trScr)
+                return (FDeckTrSelected?.GetValue(trScr) as IEnumerable<CardModel>)?.Count() ?? 0;
+            if (topOverlay is NDeckEnchantSelectScreen enchScr)
+                return (FDeckEnchSelected?.GetValue(enchScr) as IEnumerable<CardModel>)?.Count() ?? 0;
+            if (topOverlay is NDeckCardSelectScreen deckScr)
+                return (FDeckSelected?.GetValue(deckScr) as IEnumerable<CardModel>)?.Count() ?? 0;
+        }
+        catch { }
+        return 0;
     }
 
     static string CardLabel(CardModel c)
@@ -164,8 +251,15 @@ public static unsafe partial class E2Ev3ModAdvisor
         if (inCombat && topOverlay is NCombatPileCardSelectScreen pileScr)
         {
             var cs = activeCs!;
-            var cards = (FGridCards?.GetValue(pileScr) as IReadOnlyList<CardModel>) ?? Array.Empty<CardModel>();
             var pile = FPilePile?.GetValue(pileScr) as CardPile;
+            var filter = FPileFilter?.GetValue(pileScr) as Func<CardModel, bool>;
+            // NCombatPileCardSelectScreen initializes NCardGridSelectionScreen._cards = Array.Empty<CardModel>()
+            // and populates its grid dynamically from _pile.Cards.Where(_filter) in UpdatePileContents()!
+            var cards = (FGridCards?.GetValue(pileScr) as IReadOnlyList<CardModel>) ?? Array.Empty<CardModel>();
+            if (cards.Count == 0 && pile != null)
+            {
+                cards = (filter != null ? pile.Cards.Where(filter) : pile.Cards).ToList();
+            }
             var selected = (FPileSelected?.GetValue(pileScr) as IEnumerable<CardModel>) ?? Array.Empty<CardModel>();
             var prefs = FPilePrefs?.GetValue(pileScr) is CardSelectorPrefs pp ? pp : default;
             return EvaluateCombatPileSelect(s, me, cs, cards, pile, selected, prefs, ctx);
@@ -328,14 +422,31 @@ public static unsafe partial class E2Ev3ModAdvisor
         string pm = (ctx?.Method ?? "").ToUpperInvariant();
 
         // Exact C++ enum ChoiceMode (state.hpp):
-        // 1=EXHAUST_HAND, 2=UPGRADE_HAND, 5=ASHWATER_EXHAUST, 6=GAMBLERS_BREW, 8=TOUCH_OF_INSANITY
+        // 1=EXHAUST_HAND, 2=UPGRADE_HAND, 5=ASHWATER_EXHAUST, 6=GAMBLERS_BREW, 8=TOUCH_OF_INSANITY,
+        // 11=DISCARD_HAND, 12=HAND_TRICK_SLY, 13=NIGHTMARE_HAND, 14=ENTROPY_HAND
+        bool canFinish = prefs.Cancelable || alreadySelected.Count >= prefs.MinSelect;
         int mode;
-        if (forceUpgrade || pk == "TO_UPGRADE" || pm.Contains("UPGRADE") || src.Contains("ARMAMENTS") ||
+        int pendingDraw = 0;
+        if (src.Contains("NIGHTMARE"))
+            mode = 13; // CHOICE_NIGHTMARE_HAND
+        else if (src.Contains("HAND_TRICK"))
+            mode = 12; // CHOICE_HAND_TRICK_SLY
+        else if (src.Contains("ENTROPY"))
+            mode = 14; // CHOICE_ENTROPY_HAND
+        else if (forceUpgrade || pk == "TO_UPGRADE" || pm.Contains("UPGRADE") || src.Contains("ARMAMENTS") ||
             src.Contains("DUAL_WIELD") || src.Contains("THINKING_AHEAD") || src.Contains("WARCRY") ||
-            src.Contains("FORETHOUGHT") || src.Contains("SETUP") || src.Contains("NIGHTMARE"))
+            src.Contains("FORETHOUGHT") || src.Contains("SETUP"))
             mode = 2; // CHOICE_UPGRADE_HAND
         else if (pk == "TO_DISCARD" || pm.Contains("DISCARD") || src.Contains("GAMBL"))
-            mode = 6; // CHOICE_GAMBLERS_BREW (GamblersBrew & GamblingChip)
+        {
+            if (src.Contains("GAMBL") || canFinish)
+                mode = 6; // CHOICE_GAMBLERS_BREW (optional multi-discard: GamblersBrew & GamblingChip)
+            else
+            {
+                mode = 11; // CHOICE_DISCARD_HAND (Silent exact-count discard: Acrobatics, Prepared, Survivor, etc.)
+                pendingDraw = Math.Clamp(Math.Max(1, prefs.MaxSelect - alreadySelected.Count), 1, 10);
+            }
+        }
         else if (src.Contains("TOUCH_OF_INSANITY"))
             mode = 8; // CHOICE_TOUCH_OF_INSANITY
         else if (src.Contains("ASHWATER") || src.Contains("PURITY") || prefs.MaxSelect > 1)
@@ -345,6 +456,7 @@ public static unsafe partial class E2Ev3ModAdvisor
 
         LiveCombatChoiceSync chs = default;
         chs.mode = mode;
+        chs.pending_draw = pendingDraw;
         int nCand = 0;
         var candByHandIdx = new Dictionary<int, CardModel>();
         for (int hi = 0; hi < _handList.Count && hi < 10 && nCand < 47; hi++)
@@ -355,7 +467,6 @@ public static unsafe partial class E2Ev3ModAdvisor
             chs.candidates[nCand++] = (byte)hi;
             candByHandIdx[hi] = hc;
         }
-        bool canFinish = prefs.Cancelable || alreadySelected.Count >= prefs.MinSelect;
         if (canFinish && (mode == 5 || mode == 6 || prefs.MaxSelect > 1 || prefs.MinSelect == 0))
             chs.candidates[nCand++] = 0xFF;
         chs.num_candidates = nCand;
@@ -400,6 +511,10 @@ public static unsafe partial class E2Ev3ModAdvisor
         int mode = isDraw ? 9 : (isLiquidMem ? 7 : 3);
 
         var refPile = isDraw ? pcs.DrawPile.Cards : pcs.DiscardPile.Cards;
+        // Fallback if UI passed empty cards (e.g. before grid populate)
+        if (avail.Count == 0 && refPile.Count > 0)
+            avail = refPile.Where(c => !selSet.Contains(c)).ToList();
+
         LiveCombatChoiceSync chs = default;
         chs.mode = mode;
         int nCand = 0;
@@ -410,7 +525,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             int pi = -1;
             for (int j = 0; j < refPile.Count; j++)
                 if (ReferenceEquals(refPile[j], c)) { pi = j; break; }
-            if (pi >= 0 && pi < 255)
+            if (pi >= 0 && pi < 80)
             {
                 chs.candidates[nCand++] = (byte)pi;
                 matched.Add(c);
@@ -524,8 +639,8 @@ public static unsafe partial class E2Ev3ModAdvisor
         else
         {
             // >3 cards (e.g. ChoicesParadox 5-pick-1, multi-Exhume) or mixed upgrade state:
-            // Anchor-calibrate every card against STRIKE_IRONCLAD (id=599) in slot 0 so all N cards share ONE logit scale!
-            const int AnchorCid = 599;
+            // Anchor-calibrate every card against character's basic Strike in slot 0 so all N cards share ONE logit scale!
+            int anchorCid = IsSilent(me) ? 601 : 599; // STRIKE_SILENT=601, STRIKE_IRONCLAD=599
             foreach (var (grp, isUpg) in new[] { (upgGrp, true), (baseGrp, false) })
             {
                 for (int off = 0; off < grp.Count; off += 2)
@@ -535,7 +650,7 @@ public static unsafe partial class E2Ev3ModAdvisor
                     chs.mode = 10;
                     if (normalCost) chs.pending_draw = 1;
                     if (isUpg) chs.pending_exhaust = 1;
-                    chs.discover_ids[0] = AnchorCid;
+                    chs.discover_ids[0] = anchorCid;
                     chs.candidates[0] = 0;
                     for (int j = 0; j < cnt; j++)
                     {

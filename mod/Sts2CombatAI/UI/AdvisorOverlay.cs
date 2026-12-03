@@ -119,11 +119,13 @@ public partial class AdvisorOverlay : CanvasLayer
     {
         var hc = new HashCode();
         hc.Add(mctsSims);
+        hc.Add(me.Character?.Id.Entry ?? "");
         hc.Add(s.CurrentActIndex);
         hc.Add(s.TotalFloor);
         hc.Add(s.CurrentRoom?.GetType().Name ?? "");
         hc.Add(topOverlay?.GetType().Name ?? "");
         hc.Add(topOverlay != null ? topOverlay.GetInstanceId() : 0UL);
+        hc.Add(E2Ev3ModAdvisor.GetOverlaySelectionFingerprint(topOverlay));
         hc.Add(NMapScreen.Instance is { IsOpen: true, IsTravelEnabled: true });
         hc.Add(me.Creature.CurrentHp);
         hc.Add(me.Creature.MaxHp);
@@ -141,6 +143,11 @@ public partial class AdvisorOverlay : CanvasLayer
                 hc.Add(cs.RoundNumber);
                 hc.Add(me.PlayerCombatState?.Energy ?? -1);
                 hc.Add(CombatManager.Instance.History.Entries.Count());
+                foreach (var pw in me.Creature.Powers)
+                {
+                    hc.Add(pw.Id.Entry);
+                    hc.Add(pw.Amount);
+                }
                 if (me.PlayerCombatState != null)
                 {
                     var hCards = me.PlayerCombatState.Hand.Cards;
@@ -160,6 +167,11 @@ public partial class AdvisorOverlay : CanvasLayer
                     hc.Add(en.CurrentHp);
                     hc.Add(en.Block);
                     hc.Add(en.Monster?.NextMove?.StateId ?? "");
+                    foreach (var pw in en.Powers)
+                    {
+                        hc.Add(pw.Id.Entry);
+                        hc.Add(pw.Amount);
+                    }
                 }
             }
             if (hand != null)
@@ -167,6 +179,21 @@ public partial class AdvisorOverlay : CanvasLayer
                 hc.Add(hand.IsInCardSelection);
                 hc.Add((int)hand.CurrentMode);
             }
+        }
+        else if (s.CurrentRoom is RestSiteRoom rsr)
+        {
+            var rOpts = rsr.Options ?? NRestSiteRoom.Instance?.Options;
+            hc.Add(rOpts?.Count ?? -1);
+            if (rOpts != null)
+            {
+                foreach (var o in rOpts)
+                {
+                    hc.Add(o.GetType().Name);
+                    hc.Add(o.IsEnabled);
+                }
+            }
+            hc.Add(NRestSiteRoom.Instance != null);
+            hc.Add(NRestSiteRoom.Instance?.ProceedButton?.IsEnabled == true);
         }
         else if (s.CurrentRoom is EventRoom)
         {
@@ -198,7 +225,7 @@ public partial class AdvisorOverlay : CanvasLayer
         {
             if (!E2Ev3ModAdvisor.IsReady)
             {
-                _bodyLbl.Text = "模型未加载 (检查 sts2_mcts.dll 与 ironclad_a10_e2e_v31_stsn25.bin)";
+                _bodyLbl.Text = "模型未加载 (检查 sts2_mcts.dll 与 ironclad / silent .bin 权重)";
                 return;
             }
             var s = RunManager.Instance?.DebugOnlyGetState();
@@ -215,7 +242,7 @@ public partial class AdvisorOverlay : CanvasLayer
 
             long fp = ComputeStateFingerprint(s, me, topOverlay, hand, _mctsSims);
             // Skip redundant eval when state is unchanged (prevents MCTS=64 from re-running 4x/sec while idle!).
-            // In pure-policy mode (~2ms), also do a 1.5s safety refresh for multi-select checkboxes inside overlays.
+            // In pure-policy mode (~5ms), also do a 0.5s safety refresh for multi-select checkboxes inside overlays.
             bool overlayMultiSelect = topOverlay != null;
             if (!_forceRefresh && fp == _lastFingerprint && (_mctsSims > 0 || !overlayMultiSelect || _sinceEval < 0.5))
                 return;
@@ -224,16 +251,17 @@ public partial class AdvisorOverlay : CanvasLayer
             _sinceEval = 0.0;
 
             var res = E2Ev3ModAdvisor.EvaluateCurrent(s, me, topOverlay, hand, _mctsSims);
+            string charStr = E2Ev3ModAdvisor.GetCharacterLabel(me);
             string mctsStr = _mctsSims > 0 ? $"MCTS:{_mctsSims}" : "纯策略";
             if (res == null)
             {
-                _titleLbl.Text = $"STS2 AI v3.1 [{mctsStr}] (F8 隐藏 | F9 MCTS | F10 刷新)";
+                _titleLbl.Text = $"STS2 AI v3.1 [{charStr} | {mctsStr}] (F8 隐藏 | F9 MCTS | F10 刷新)";
                 _bodyLbl.Text = $"房间: {s.CurrentRoom?.GetType().Name ?? "-"} | 等待决策...";
                 return;
             }
 
             string winStr = res.VWin >= 0f ? $"胜率 {res.VWin:P1}" : "规则建议";
-            _titleLbl.Text = $"STS2 AI v3.1 | {res.ScreenTag} | {winStr} [{mctsStr}]";
+            _titleLbl.Text = $"STS2 AI v3.1 | {charStr} | {res.ScreenTag} | {winStr} [{mctsStr}]";
 
             var sb = new StringBuilder();
             int showN = Math.Min(6, res.Options.Count);

@@ -1,4 +1,4 @@
-// AUTO-GENERATED from eval_upd19000/sim_core/src/generated_monsters.hpp (A10)
+// AUTO-GENERATED from cpp/include/sts2/core/generated_monsters.hpp (A10)
 using System.Collections.Generic;
 
 namespace Sts2CombatAI;

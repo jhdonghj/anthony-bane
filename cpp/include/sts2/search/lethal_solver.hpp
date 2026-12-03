@@ -36,8 +36,13 @@ inline bool is_self_dmg_card(CardId cid) noexcept {
 
 inline bool is_vuln_card(CardId cid) noexcept {
     return cid == CardId::BASH || cid == CardId::SHOCKWAVE || cid == CardId::UPPERCUT ||
-           cid == CardId::THUNDERCLAP || cid == CardId::TREMBLE || cid == CardId::DOMINATE ||
-           cid == CardId::BREAK_ID || cid == CardId::ASSASSINATE || cid == CardId::EXPOSE;
+           cid == CardId::THUNDERCLAP || cid == CardId::TREMBLE || cid == CardId::TAUNT ||
+           cid == CardId::SQUASH || cid == CardId::BREAK_ID || cid == CardId::ASSASSINATE ||
+           cid == CardId::EXPOSE;
+}
+
+inline bool is_vuln_payoff_card(CardId cid) noexcept {
+    return cid == CardId::MOLTEN_FIST || cid == CardId::DOMINATE;
 }
 
 inline int lethal_move_priority(const CombatState& s, int hand_idx) noexcept {

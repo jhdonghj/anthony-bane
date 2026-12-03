@@ -47,6 +47,7 @@ inline void compute_root_micro_scores(
 
     bool has_playable_atk = false;
     bool has_playable_nonvuln_atk = false;
+    bool has_playable_vuln_payoff = false;
     bool has_playable_skl = false;
     bool has_playable_0cost_clean = false;
 
@@ -55,6 +56,7 @@ inline void compute_root_micro_scores(
         const CardInstance& hc = p.hand.cards[h];
         const CardMeta cm = get_card_meta(hc.id);
         const CardType ct = get_effective_card_type(hc, cm);
+        if (is_vuln_payoff_card(hc.id)) has_playable_vuln_payoff = true;
         if (ct == CT_ATTACK) {
             has_playable_atk = true;
             if (!is_vuln_card(hc.id)) has_playable_nonvuln_atk = true;
@@ -99,8 +101,8 @@ inline void compute_root_micro_scores(
             if (has_slow && ct == CT_SKILL && has_playable_atk) {
                 sc += 0.30f;
             }
-            //    (c) Vulnerable applicator before non-Vulnerable Attacks (when target isn't already Vulnerable)
-            if (is_vuln_card(hc.id) && has_playable_nonvuln_atk) {
+            //    (c) Vulnerable applicator before non-Vulnerable Attacks / Vuln payoffs (MoltenFist, Dominate)
+            if (is_vuln_card(hc.id) && (has_playable_nonvuln_atk || has_playable_vuln_payoff)) {
                 bool tgt_unvuln = false;
                 if (get_combat_card_target(s, hc, cm) == TT_ANY_ENEMY) {
                     if (t >= 0 && t < s.num_enemies && s.enemies[t].alive &&
@@ -115,7 +117,7 @@ inline void compute_root_micro_scores(
                         }
                     }
                 }
-                if (tgt_unvuln) sc += 0.30f;
+                if (tgt_unvuln || has_playable_vuln_payoff) sc += 0.30f;
             }
             //    (d) Slight preference for higher base damage / block on exact tie
             const bool upg = (hc.flags & CF_UPGRADED) != 0;

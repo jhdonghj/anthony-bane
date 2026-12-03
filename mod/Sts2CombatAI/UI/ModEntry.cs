@@ -27,9 +27,13 @@ public static class ModEntry
         try
         {
             string modDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? ".";
-            string binPath = Path.Combine(modDir, "ironclad_a10_e2e_v31_stsn25.bin");
-            if (!File.Exists(binPath)) binPath = Path.Combine(modDir, "e2e_v31_live.bin");
-            if (!File.Exists(binPath)) binPath = Path.Combine(modDir, "ironclad_ppo.bin");
+            string? ironcladBin = Path.Combine(modDir, "ironclad_a10_e2e_v31_stsn25.bin");
+            if (!File.Exists(ironcladBin)) ironcladBin = Path.Combine(modDir, "e2e_v31_live.bin");
+            if (!File.Exists(ironcladBin)) ironcladBin = Path.Combine(modDir, "ironclad_ppo.bin");
+            if (!File.Exists(ironcladBin)) ironcladBin = null;
+
+            string? silentBin = Path.Combine(modDir, "silent_a10_e2e_v31_stsn25.bin");
+            if (!File.Exists(silentBin)) silentBin = null;
 
             _harmony = new Harmony("com.sts2rl.combat_ai_v31");
             E2Ev3ScreenHooks.Install(_harmony);
@@ -42,15 +46,15 @@ public static class ModEntry
                 _harmony.Patch(onRunReady, postfix: new HarmonyMethod(post));
             }
 
-            if (File.Exists(binPath))
+            if (ironcladBin != null || silentBin != null)
             {
-                // Default useInt8=0 (Exact FP32, ~5ms/eval, exact parity with 80% A10 real-game benchmark)
-                E2Ev3ModAdvisor.Init(binPath, useInt8: 0);
-                GD.Print($"[Sts2CombatAI] Loaded E2E v3.1 model: {binPath}");
+                // Default useInt8=0 (Exact FP32, ~5ms/eval, exact parity with A10 real-game benchmarks)
+                E2Ev3ModAdvisor.InitDual(ironcladBin, silentBin, useInt8: 0);
+                GD.Print($"[Sts2CombatAI] Loaded E2E v3.1 models: Ironclad={ironcladBin ?? "none"}, Silent={silentBin ?? "none"}");
             }
             else
             {
-                GD.PrintErr($"[Sts2CombatAI] Model file not found in {modDir} (expected ironclad_a10_e2e_v31_stsn25.bin)");
+                GD.PrintErr($"[Sts2CombatAI] No model files found in {modDir} (expected ironclad_a10_e2e_v31_stsn25.bin and/or silent_a10_e2e_v31_stsn25.bin)");
             }
         }
         catch (Exception ex)

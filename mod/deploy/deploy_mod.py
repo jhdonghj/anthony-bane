@@ -22,6 +22,7 @@ REPO_ROOT = os.path.dirname(MOD_ROOT)
 DEFAULT_GAME_DIR = r"D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64"
 DEFAULT_MOD_DIR = r"D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\mods\Sts2CombatAI"
 DEFAULT_BIN = os.path.join(REPO_ROOT, "checkpoints", "ironclad_a10_e2e_v31_stsn25.bin")
+DEFAULT_SILENT_BIN = os.path.join(REPO_ROOT, "checkpoints", "silent_a10_e2e_v31_stsn25.bin")
 MCTS_DLL = os.path.join(MOD_ROOT, "native", "build", "sts2_mcts.dll")
 MOD_CSPROJ = os.path.join(MOD_ROOT, "Sts2CombatAI", "Sts2CombatAI.csproj")
 MOD_DLL = os.path.join(MOD_ROOT, "Sts2CombatAI", "bin", "Release", "net9.0", "Sts2CombatAI.dll")
@@ -60,27 +61,37 @@ def find_dotnet() -> str:
 
 def main() -> None:
     t0 = time.perf_counter()
-    ap = argparse.ArgumentParser(description="One-Click Windows Steam MOD Deployer (STS2 E2E v3.1)")
-    ap.add_argument("--bin", default=DEFAULT_BIN, help="Path to STSN v25 .bin checkpoint")
+    ap = argparse.ArgumentParser(description="One-Click Windows Steam MOD Deployer (STS2 E2E v3.1 Ironclad + Silent)")
+    ap.add_argument("--bin", default=DEFAULT_BIN, help="Path to Ironclad STSN v25 .bin checkpoint (optional if --silent-bin given)")
+    ap.add_argument("--silent-bin", default=DEFAULT_SILENT_BIN, help="Path to Silent STSN v25 .bin checkpoint (auto-deployed if present)")
     ap.add_argument("--game-dir", default=DEFAULT_GAME_DIR, help="Path containing sts2.dll / 0Harmony.dll / GodotSharp.dll")
     ap.add_argument("--mod-dir", default=DEFAULT_MOD_DIR, help="Steam mods/Sts2CombatAI destination directory")
     ap.add_argument("--skip-build", action="store_true", help="Skip building C++ & C# DLLs")
     ap.add_argument("--skip-cpp", action="store_true", help="Skip rebuilding sts2_mcts.dll")
     ap.add_argument("--skip-cs", action="store_true", help="Skip rebuilding Sts2CombatAI.dll")
-    ap.add_argument("--no-verify", action="store_true", help="Skip 5-ABI + forward-pass check")
+    ap.add_argument("--no-verify", action="store_true", help="Skip 6-ABI + forward-pass check")
     args = ap.parse_args()
 
+    has_ic = bool(args.bin) and os.path.isfile(args.bin)
+    has_si = bool(args.silent_bin) and os.path.isfile(args.silent_bin)
+    if not has_ic and not has_si:
+        raise FileNotFoundError(
+            f"No checkpoint .bin found (checked Ironclad={args.bin}, Silent={args.silent_bin}). "
+            "Download at least one STSN v25 .bin from GitHub Releases and pass --bin and/or --silent-bin."
+        )
+
     if not args.skip_build and not args.skip_cpp:
-        print("[1/4] Building native C++20 live engine -> sts2_mcts.dll...", flush=True)
+        print("[1/4] Building native C++20 dual-character live engine -> sts2_mcts.dll...", flush=True)
         subprocess.run(
             ["powershell", "-ExecutionPolicy", "Bypass", "-File", os.path.join(DEPLOY_DIR, "build_mcts_win.ps1")],
             check=True,
         )
 
     if not args.no_verify:
-        print("[2/4] Verifying 19 C API exports, 5 ABI structs (2128/464/1640/92/132), and STSN v25 forward pass...", flush=True)
+        verify_bin = args.bin if has_ic else args.silent_bin
+        print("[2/4] Verifying 20 C API exports, 6 ABI structs (2128/464/1640/92/132/552), and STSN v25 forward pass...", flush=True)
         subprocess.run(
-            [sys.executable, os.path.join(DEPLOY_DIR, "verify_dll.py"), "--dll", MCTS_DLL, "--bin", args.bin, "--int8", "0"],
+            [sys.executable, os.path.join(DEPLOY_DIR, "verify_dll.py"), "--dll", MCTS_DLL, "--bin", verify_bin, "--int8", "0"],
             check=True,
         )
 
@@ -98,11 +109,14 @@ def main() -> None:
         (MCTS_DLL, "sts2_mcts.dll"),
         (MOD_DLL, "Sts2CombatAI.dll"),
         (MOD_MANIFEST, "mod_manifest.json"),
-        (args.bin, "ironclad_a10_e2e_v31_stsn25.bin"),
     ]
+    if has_ic:
+        files.append((args.bin, "ironclad_a10_e2e_v31_stsn25.bin"))
+    if has_si:
+        files.append((args.silent_bin, "silent_a10_e2e_v31_stsn25.bin"))
     for src, name in files:
         changed = copy_if_changed(src, os.path.join(args.mod_dir, name))
-        print(f"  {name:<20} : {'updated' if changed else 'up-to-date'}")
+        print(f"  {name:<34} : {'updated' if changed else 'up-to-date'}")
 
     print(f"\n[DEPLOY OK] Completed in {time.perf_counter() - t0:.2f}s -> {args.mod_dir}")
 

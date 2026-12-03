@@ -109,6 +109,10 @@ public static unsafe partial class E2Ev3ModAdvisor
         // 0. Ignore GameOver screen
         if (topOverlay is MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen.NGameOverScreen) return null;
 
+        // 0b. Select character-specific STSN v25 weights (Ironclad vs Silent)
+        if (!SelectActiveNet(me, out string? missingReason))
+            return new AdviceResult("MODEL_MISSING", -1f, missingReason ?? "未加载对应角色模型", new List<RankedOption>());
+
         // 1. All Card Selection overlays & In-Combat Hand selection (Toolbox, Headbutt, ChoicesParadox, 5-pick-1, 8-pick-2, ScrollBoxes, DeckSelect)
         var selRes = TryEvaluateActiveSelection(s, me, topOverlay, hand);
         if (selRes != null) return selRes;
@@ -218,8 +222,85 @@ public static unsafe partial class E2Ev3ModAdvisor
         }
 
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
+        TryReorderVulnBeforePayoff(cs, me, ranked);
         string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "结束回合";
         return new AdviceResult(modeTag, vWin, $"推荐: {topDesc} | V_win={vWin:P1}", ranked);
+    }
+
+    static readonly HashSet<string> VulnApplicatorCards = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "BASH", "TREMBLE", "THUNDERCLAP", "SHOCKWAVE", "UPPERCUT", "TAUNT", "SQUASH",
+    };
+
+    /// <summary>
+    /// Strict-dominance ordering guard for Vulnerable payoffs (MoltenFist doubles existing Vulnerable;
+    /// Dominate gains Strength equal to total Vulnerable on target).
+    /// When the top recommendation plays MoltenFist/Dominate onto a target with 0 Vulnerable and 0 Artifact,
+    /// AND an affordable Vulnerable applicator is in hand so BOTH cards can be played this turn (no lethal/cap hazard),
+    /// promote the highest-scoring Vulnerable applicator ahead of the payoff so we never waste the multiplier!
+    /// </summary>
+    static void TryReorderVulnBeforePayoff(CombatState cs, Player me, List<RankedOption> ranked)
+    {
+        if (ranked.Count < 2 || me.PlayerCombatState is not { } pcs) return;
+        var top = ranked[0];
+        if (top.Card == null || top.Target == null || !top.Target.IsAlive) return;
+        string topEntry = top.Card.Id.Entry;
+        bool isMolten = string.Equals(topEntry, "MOLTEN_FIST", StringComparison.OrdinalIgnoreCase);
+        bool isDominate = string.Equals(topEntry, "DOMINATE", StringComparison.OrdinalIgnoreCase);
+        if (!isMolten && !isDominate) return;
+
+        var tgt = top.Target;
+        if (PowAmt(tgt, "VULNERABLE_POWER") > 0 || PowAmt(tgt, "ARTIFACT_POWER") > 0) return;
+
+        // Do not reorder if constrained to 1 remaining card play this turn
+        int playedThisTurn = CombatManager.Instance.History.Entries
+            .Count(h => h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayStartedEntry cps &&
+                        cps.CardPlay.Card.Owner == me && cps.HappenedThisTurn(cs));
+        if (me.Relics.Any(r => !r.IsMelted && r.Id.Entry == "VELVET_CHOKER") && playedThisTurn >= 5) return;
+        if (PowAmt(me.Creature, "SLOTH_POWER") > 0 && playedThisTurn >= 2) return;
+        if (PowAmt(me.Creature, "RINGING_POWER") > 0) return;
+        if (cs.Enemies.Any(e => e.IsAlive && PowAmt(e, "WITHERING_PRESENCE_POWER") > 0)) return;
+
+        int topCost = Math.Max(0, top.Card.EnergyCost.GetWithModifiers(CostModifiers.All));
+        int energy = pcs.Energy;
+        int tgtEffHp = tgt.CurrentHp + tgt.Block;
+        int pStr = PowAmt(me.Creature, "STRENGTH_POWER");
+
+        // If MoltenFist alone is already lethal on tgt, no need to stack Vulnerable first
+        if (isMolten)
+        {
+            int mfBase = top.Card.DynamicVars.TryGetValue("Damage", out var dv) ? (int)Math.Round(dv.BaseValue) : (top.Card.IsUpgraded ? 14 : 10);
+            int mfEst = Math.Max(0, mfBase + pStr);
+            if (mfEst >= tgtEffHp) return;
+        }
+
+        int bestVulnIdx = -1;
+        for (int i = 1; i < ranked.Count; i++)
+        {
+            var cand = ranked[i];
+            if (cand.Card == null || !VulnApplicatorCards.Contains(cand.Card.Id.Entry)) continue;
+            // Must apply Vulnerable to the same target (either targeted at tgt, or AoE like Thunderclap/Shockwave)
+            if (cand.Card.TargetType == TargetType.AnyEnemy && !ReferenceEquals(cand.Target, tgt)) continue;
+            int candCost = Math.Max(0, cand.Card.EnergyCost.GetWithModifiers(CostModifiers.All));
+            if (candCost + topCost > energy) continue;
+            // For Dominate, skip an attack applicator that would kill tgt before Dominate can be played
+            if (isDominate && cand.Card.Type == CardType.Attack &&
+                cand.Card.DynamicVars.TryGetValue("Damage", out var cdv))
+            {
+                int estDmg = Math.Max(0, (int)Math.Round(cdv.BaseValue) + pStr);
+                if (estDmg >= tgtEffHp) continue;
+            }
+            bestVulnIdx = i; // ranked is already sorted descending by Score, so first match is highest-scoring
+            break;
+        }
+        if (bestVulnIdx < 0) return;
+
+        var promoted = ranked[bestVulnIdx] with
+        {
+            Label = $"{ranked[bestVulnIdx].Label} [先叠易伤]",
+        };
+        ranked.RemoveAt(bestVulnIdx);
+        ranked.Insert(0, promoted);
     }
 
     static string DescribeCombatAct(int act, Player me, out CardModel? cardRef, out Creature? targetRef)
@@ -456,12 +537,20 @@ public static unsafe partial class E2Ev3ModAdvisor
     // -------------------------------------------------------------------------
     // Rest Site Room
     // -------------------------------------------------------------------------
-    public static AdviceResult EvaluateRestSite(RunState s, Player me, IReadOnlyList<RestSiteOption>? optionsOverride = null, bool hasLeaveOverride = false)
+    public static AdviceResult? EvaluateRestSite(RunState s, Player me, IReadOnlyList<RestSiteOption>? optionsOverride = null, bool hasLeaveOverride = false)
     {
         LiveRunSyncState r = default;
         FillRunBase(s, me, ref r, 5);
         var actLabels = new Dictionary<int, string>();
-        var opts = optionsOverride ?? NRestSiteRoom.Instance?.Options;
+        // RestSiteRoom.EnterInternal populates RestSiteRoom.Options BEFORE NRestSiteRoom.Instance finishes async preload!
+        var opts = optionsOverride
+            ?? (s.CurrentRoom as RestSiteRoom)?.Options
+            ?? NRestSiteRoom.Instance?.Options;
+        bool proceedEnabled = hasLeaveOverride || (NRestSiteRoom.Instance?.ProceedButton?.IsEnabled == true);
+
+        if ((opts == null || opts.Count == 0) && !proceedEnabled)
+            return null;
+
         bool hasAny = opts != null && opts.Count > 0;
         if (opts != null)
         {
@@ -479,11 +568,13 @@ public static unsafe partial class E2Ev3ModAdvisor
                 else if (nm.Contains("HATCH")) actLabels[410] = "孵化鸟蛋 (Hatch)";
             }
         }
-        actLabels[124] = "离开篝火 (Leave)";
+        bool hasEnabledAction = actLabels.Count > 0;
+        if (proceedEnabled || !hasEnabledAction)
+            actLabels[124] = "离开篝火 (Leave)";
 
         // MiniatureTent / post-action usedMask inference
         bool hasMiniatureTent = me.Relics.Any(rl => !rl.IsMelted && rl.Id.Entry == "MINIATURE_TENT");
-        if (hasAny && (hasLeaveOverride || hasMiniatureTent))
+        if (hasAny && (proceedEnabled || hasMiniatureTent))
         {
             int usedMask = 0;
             if (!actLabels.ContainsKey(119)) usedMask |= 1;
@@ -494,7 +585,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             if (!actLabels.ContainsKey(125)) usedMask |= 32;
             if (!actLabels.ContainsKey(126)) usedMask |= 64;
             if (!actLabels.ContainsKey(410)) usedMask |= 128;
-            if (hasLeaveOverride && usedMask == 0) usedMask = 32;
+            if (proceedEnabled && usedMask == 0) usedMask = 32;
             if (usedMask != 0) r.rest_used_mask = (r.rest_used_mask & ~0xFF) | (usedMask & 0xFF);
         }
 
@@ -530,6 +621,23 @@ public static unsafe partial class E2Ev3ModAdvisor
         var optList = (localEv?.CurrentOptions ?? Array.Empty<EventOption>()).Take(6).ToList();
         int nopt = optList.Count;
         if (nopt == 0) return new AdviceResult("EVENT", 0.5f, "等待事件选项", new List<RankedOption>());
+
+        // COLORFUL_PHILOSOPHERS: always pick active character's card pool to avoid off-class card traps!
+        if (evEntry.Equals("COLORFUL_PHILOSOPHERS", StringComparison.OrdinalIgnoreCase))
+        {
+            string activeCharKey = (me.Character?.Id.Entry ?? "IRONCLAD").ToUpperInvariant();
+            for (int i = 0; i < nopt; i++)
+            {
+                if (!optList[i].IsLocked && (optList[i].TextKey ?? "").ToUpperInvariant().Contains(activeCharKey))
+                {
+                    string lbl = "";
+                    try { lbl = Regex.Replace(optList[i].Title?.GetFormattedText() ?? "", @"\[[^\]]+\]", "").Trim(); } catch { }
+                    if (string.IsNullOrEmpty(lbl)) lbl = $"选项 {i + 1} ({activeCharKey})";
+                    return new AdviceResult("EVENT(COLORFUL_PHILOSOPHERS)", -1f, $"推荐本职业牌池: [{i + 1}] {lbl}",
+                        new List<RankedOption> { new($"[{i + 1}] {lbl} (本职业)", 100f, 1.0f, EnvActId: 119 + i) });
+                }
+            }
+        }
         r.num_event_opts = nopt;
 
         var evGiveRelics = new int[3];

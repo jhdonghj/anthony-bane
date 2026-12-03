@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $deployDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $modRoot = Split-Path -Parent $deployDir
+$repoRoot = Split-Path -Parent $modRoot
 $nativeRoot = Join-Path $modRoot "native"
 $buildDir = Join-Path $nativeRoot "build"
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
@@ -14,13 +15,13 @@ if (-not $gpp) {
 Write-Host "Using g++: $gpp"
 & $gpp --version | Select-Object -First 1
 
-$src = Join-Path $nativeRoot "src\mcts_c_api.cpp"
+$src = Join-Path $nativeRoot "src\live_sync_c_api.cpp"
+$inc = Join-Path $repoRoot "cpp\include"
 $out = Join-Path $buildDir "sts2_mcts.dll"
 
-# Static-linked C++20 AVX2/FMA build (zero external DLL dependencies, exact training capacities)
+# Static-linked C++20 AVX2/FMA dual-character build (Ironclad + Silent, zero external DLL dependencies)
 & $gpp -O3 -mavx2 -mfma -std=c++20 -shared -DSTS2_BUILDING_DLL `
-    -DSTS2_E2E_V2=1 -DSTS2_MAX_PILE=160 -DSTS2_MAX_MASTER_DECK=128 -DSTS2_MAX_CHOICE_CANDS=48 -DSTS2_MAX_DECK_GROUPS=60 `
-    -I (Join-Path $nativeRoot "src") `
+    -I $inc `
     $src -o $out `
     -static -static-libgcc -static-libstdc++ `
     -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic

@@ -280,10 +280,41 @@ public static unsafe partial class E2Ev3ModAdvisor
         public uint extra_rrf2;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct LiveSilentExtra
+    {
+        public int character;
+        public ushort cards_drawn_combat;
+        public byte shivs_played_turn;
+        public byte discards_this_turn;
+        public byte sly_triggered_turn;
+        public byte nightmare_count;
+        public fixed byte _pad0[2];
+        public uint sly_hand_mask;
+        public uint sly_combat_hand_mask;
+        public ulong sly_draw_mask;
+        public ulong sly_disc_mask;
+        public int extra_p_pow_count;
+        public fixed ushort extra_p_pow_ids[32];
+        public fixed short extra_p_pow_amts[32];
+        public fixed int extra_e_pow_count[6];
+        public fixed ushort extra_e_pow_ids[72];
+        public fixed short extra_e_pow_amts[72];
+        public fixed ushort nightmare_ids[8];
+        public fixed byte nightmare_flags[8];
+        public fixed ushort nightmare_ench[8];
+        public fixed short nightmare_misc[8];
+        public fixed byte nightmare_copies[8];
+    }
+
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern int e2e_v3_live_v31_extra_size();
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern void e2e_v3_set_v31_extra(IntPtr runState, ref LiveRunV31Extra extra);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v3_live_silent_extra_size();
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v3_set_silent_extra(IntPtr runState, ref LiveSilentExtra extra);
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern int e2e_v2_get_deck_group(IntPtr runState, int groupIdx, out int outCardId, out int outUpgraded, out int outEnchId, out int outEnchAmt, out int outCount, out int outFirstDeckIdx);
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
@@ -866,6 +897,115 @@ public static unsafe partial class E2Ev3ModAdvisor
                 }
                 e2e_v2_set_combat_extra(rsPtr, histLastAtk, manualCp, paelsCd, fakeFlower, fakeTea, pollCore, dHand, dDraw, dDisc);
             }
+
+            // Sync Silent character flag, Silent combat counters, Sly masks, Nightmare queued cards, and FULL untruncated powers!
+            LiveSilentExtra sx = default;
+            sx.character = string.Equals(me.Character?.Id.Entry, "SILENT", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            if (cb != IntPtr.Zero && liveCs != null && me.PlayerCombatState is { } pcsS)
+            {
+                var csS = liveCs;
+                int drawnC = 0, shivT = 0, discT = 0, slyT = 0;
+                foreach (var h in CombatManager.Instance.History.Entries)
+                {
+                    if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardDrawnEntry cd && cd.Card.Owner == me)
+                    {
+                        drawnC++;
+                    }
+                    else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardDiscardedEntry cdi && cdi.Card.Owner == me && cdi.HappenedThisTurn(csS))
+                    {
+                        discT++;
+                    }
+                    else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayStartedEntry cps2 && cps2.CardPlay.Card.Owner == me && cps2.HappenedThisTurn(csS))
+                    {
+                        var cc = cps2.CardPlay.Card;
+                        if (cc.Id.Entry == "SHIV") shivT++;
+                        if (cps2.CardPlay.IsAutoPlay && cc.Keywords.Contains(CardKeyword.Sly)) slyT++;
+                    }
+                }
+                sx.cards_drawn_combat = (ushort)Math.Clamp(drawnC, 0, 65000);
+                sx.shivs_played_turn = (byte)Math.Clamp(shivT, 0, 255);
+                sx.discards_this_turn = (byte)Math.Clamp(discT, 0, 255);
+                sx.sly_triggered_turn = (byte)Math.Clamp(slyT, 0, 255);
+
+                int idxS = 0;
+                bool hasMasterPlanner = PowAmt(me.Creature, "MASTER_PLANNER_POWER") > 0;
+                foreach (var c in pcsS.Hand.Cards)
+                {
+                    if (idxS >= 10) break;
+                    if (c.Keywords.Contains(CardKeyword.Sly))
+                    {
+                        sx.sly_hand_mask |= (1u << idxS);
+                        if (hasMasterPlanner) sx.sly_combat_hand_mask |= (1u << idxS);
+                    }
+                    idxS++;
+                }
+                idxS = 0;
+                foreach (var c in pcsS.DrawPile.Cards) { if (idxS >= 64) break; if (c.Keywords.Contains(CardKeyword.Sly)) sx.sly_draw_mask |= (1UL << idxS); idxS++; }
+                idxS = 0;
+                foreach (var c in pcsS.DiscardPile.Cards) { if (idxS >= 64) break; if (c.Keywords.Contains(CardKeyword.Sly)) sx.sly_disc_mask |= (1UL << idxS); idxS++; }
+
+                int npS = 0;
+                foreach (var pw in me.Creature.Powers)
+                {
+                    int pid = PowerIdOf(pw);
+                    if (pid > 0 && pw.Amount != 0 && npS < 32)
+                    {
+                        sx.extra_p_pow_ids[npS] = (ushort)pid;
+                        sx.extra_p_pow_amts[npS] = (short)Math.Clamp(pw.Amount, -32000, 32000);
+                        npS++;
+                    }
+                    if (pw.Id.Entry == "NIGHTMARE_POWER" && sx.nightmare_count < 8)
+                    {
+                        try
+                        {
+                            object? ndata = PowerInternalDataField?.GetValue(pw);
+                            if (ndata != null)
+                            {
+                                foreach (var f in ndata.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                                {
+                                    if (f.GetValue(ndata) is CardModel nmCard)
+                                    {
+                                        int nmi = sx.nightmare_count++;
+                                        sx.nightmare_ids[nmi] = (ushort)CardIdOf(nmCard);
+                                        sx.nightmare_flags[nmi] = CardFlagsOf(nmCard);
+                                        sx.nightmare_ench[nmi] = PackCardEnchant(nmCard);
+                                        sx.nightmare_misc[nmi] = CardMiscOf(nmCard, 0);
+                                        sx.nightmare_copies[nmi] = (byte)Math.Clamp(pw.Amount > 0 ? pw.Amount : 3, 1, 10);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                sx.extra_p_pow_count = npS;
+
+                bool filterDead = csS.Enemies.Count > 6;
+                int nei = 0;
+                foreach (var crE in csS.Enemies)
+                {
+                    if (nei >= 6) break;
+                    if (filterDead && !crE.IsAlive &&
+                        crE.Monster is not MegaCrit.Sts2.Core.Models.Monsters.TestSubject &&
+                        crE.Monster is not MegaCrit.Sts2.Core.Models.Monsters.DecimillipedeSegment)
+                        continue;
+                    int epc = 0;
+                    foreach (var pw in crE.Powers)
+                    {
+                        int pid = PowerIdOf(pw);
+                        if (pid > 0 && pw.Amount != 0 && epc < 12)
+                        {
+                            sx.extra_e_pow_ids[nei * 12 + epc] = (ushort)pid;
+                            sx.extra_e_pow_amts[nei * 12 + epc] = (short)Math.Clamp(pw.Amount, -32000, 32000);
+                            epc++;
+                        }
+                    }
+                    sx.extra_e_pow_count[nei] = epc;
+                    nei++;
+                }
+            }
+            e2e_v3_set_silent_extra(rsPtr, ref sx);
         }
         catch { }
     }
