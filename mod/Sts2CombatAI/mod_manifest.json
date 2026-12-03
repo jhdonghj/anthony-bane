@@ -1,5 +1,5 @@
 {
-  "pck_name": "Sts2CombatAI",
+  "id": "Sts2CombatAI",
   "name": "STS2 E2E v3.1 AI Advisor",
   "author": "STS2 RL",
   "description": "Native C++20 E2E v3.1 Entity Transformer (STSN v25) + PIMC-MCTS advisor for Slay the Spire 2 v0.114.0.",
