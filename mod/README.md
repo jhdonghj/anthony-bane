@@ -28,7 +28,7 @@ mod/
     │   ├── E2Ev3NativeCore.cs       #     6 ABI structs, P/Invoke bindings, LiveRunV31Extra + LiveSilentExtra sync
     │   ├── E2Ev3ScreenHooks.cs      #     Read-only Harmony hooks for sourceless card-selection screens
     │   ├── E2Ev3SelectionAdvisor.cs #     Dual-character model loader + all card-selection screens (hand, pile/SeekerStrike/Headbutt, discovery, Toolbox, events, deck ops)
-    │   └── E2Ev3RoomAdvisor.cs      #     All room screens (combat + PIMC-MCTS + Vuln-first ordering guard, map, shop, fake shop, events, rest, rewards, chest, crystal ball)
+    │   └── E2Ev3RoomAdvisor.cs      #     All room screens (combat + PIMC-MCTS, map, shop, fake shop, events, rest, rewards, chest, crystal ball)
     └── UI/                          #   Godot HUD overlay (decoupled from bridge)
         ├── ModEntry.cs              #     [ModInitializer] entry: Harmony patch + dual-character model load + HUD injection
         └── AdvisorOverlay.cs        #     Top-left translucent HUD: live V_win + Top-6 actions (F8 toggle HUD, F9 toggle MCTS, F10 refresh)

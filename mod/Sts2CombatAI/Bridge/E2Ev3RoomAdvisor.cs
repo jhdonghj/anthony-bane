@@ -222,85 +222,8 @@ public static unsafe partial class E2Ev3ModAdvisor
         }
 
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
-        TryReorderVulnBeforePayoff(cs, me, ranked);
         string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "结束回合";
         return new AdviceResult(modeTag, vWin, $"推荐: {topDesc} | V_win={vWin:P1}", ranked);
-    }
-
-    static readonly HashSet<string> VulnApplicatorCards = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "BASH", "TREMBLE", "THUNDERCLAP", "SHOCKWAVE", "UPPERCUT", "TAUNT", "SQUASH",
-    };
-
-    /// <summary>
-    /// Strict-dominance ordering guard for Vulnerable payoffs (MoltenFist doubles existing Vulnerable;
-    /// Dominate gains Strength equal to total Vulnerable on target).
-    /// When the top recommendation plays MoltenFist/Dominate onto a target with 0 Vulnerable and 0 Artifact,
-    /// AND an affordable Vulnerable applicator is in hand so BOTH cards can be played this turn (no lethal/cap hazard),
-    /// promote the highest-scoring Vulnerable applicator ahead of the payoff so we never waste the multiplier!
-    /// </summary>
-    static void TryReorderVulnBeforePayoff(CombatState cs, Player me, List<RankedOption> ranked)
-    {
-        if (ranked.Count < 2 || me.PlayerCombatState is not { } pcs) return;
-        var top = ranked[0];
-        if (top.Card == null || top.Target == null || !top.Target.IsAlive) return;
-        string topEntry = top.Card.Id.Entry;
-        bool isMolten = string.Equals(topEntry, "MOLTEN_FIST", StringComparison.OrdinalIgnoreCase);
-        bool isDominate = string.Equals(topEntry, "DOMINATE", StringComparison.OrdinalIgnoreCase);
-        if (!isMolten && !isDominate) return;
-
-        var tgt = top.Target;
-        if (PowAmt(tgt, "VULNERABLE_POWER") > 0 || PowAmt(tgt, "ARTIFACT_POWER") > 0) return;
-
-        // Do not reorder if constrained to 1 remaining card play this turn
-        int playedThisTurn = CombatManager.Instance.History.Entries
-            .Count(h => h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayStartedEntry cps &&
-                        cps.CardPlay.Card.Owner == me && cps.HappenedThisTurn(cs));
-        if (me.Relics.Any(r => !r.IsMelted && r.Id.Entry == "VELVET_CHOKER") && playedThisTurn >= 5) return;
-        if (PowAmt(me.Creature, "SLOTH_POWER") > 0 && playedThisTurn >= 2) return;
-        if (PowAmt(me.Creature, "RINGING_POWER") > 0) return;
-        if (cs.Enemies.Any(e => e.IsAlive && PowAmt(e, "WITHERING_PRESENCE_POWER") > 0)) return;
-
-        int topCost = Math.Max(0, top.Card.EnergyCost.GetWithModifiers(CostModifiers.All));
-        int energy = pcs.Energy;
-        int tgtEffHp = tgt.CurrentHp + tgt.Block;
-        int pStr = PowAmt(me.Creature, "STRENGTH_POWER");
-
-        // If MoltenFist alone is already lethal on tgt, no need to stack Vulnerable first
-        if (isMolten)
-        {
-            int mfBase = top.Card.DynamicVars.TryGetValue("Damage", out var dv) ? (int)Math.Round(dv.BaseValue) : (top.Card.IsUpgraded ? 14 : 10);
-            int mfEst = Math.Max(0, mfBase + pStr);
-            if (mfEst >= tgtEffHp) return;
-        }
-
-        int bestVulnIdx = -1;
-        for (int i = 1; i < ranked.Count; i++)
-        {
-            var cand = ranked[i];
-            if (cand.Card == null || !VulnApplicatorCards.Contains(cand.Card.Id.Entry)) continue;
-            // Must apply Vulnerable to the same target (either targeted at tgt, or AoE like Thunderclap/Shockwave)
-            if (cand.Card.TargetType == TargetType.AnyEnemy && !ReferenceEquals(cand.Target, tgt)) continue;
-            int candCost = Math.Max(0, cand.Card.EnergyCost.GetWithModifiers(CostModifiers.All));
-            if (candCost + topCost > energy) continue;
-            // For Dominate, skip an attack applicator that would kill tgt before Dominate can be played
-            if (isDominate && cand.Card.Type == CardType.Attack &&
-                cand.Card.DynamicVars.TryGetValue("Damage", out var cdv))
-            {
-                int estDmg = Math.Max(0, (int)Math.Round(cdv.BaseValue) + pStr);
-                if (estDmg >= tgtEffHp) continue;
-            }
-            bestVulnIdx = i; // ranked is already sorted descending by Score, so first match is highest-scoring
-            break;
-        }
-        if (bestVulnIdx < 0) return;
-
-        var promoted = ranked[bestVulnIdx] with
-        {
-            Label = $"{ranked[bestVulnIdx].Label} [先叠易伤]",
-        };
-        ranked.RemoveAt(bestVulnIdx);
-        ranked.Insert(0, promoted);
     }
 
     static string DescribeCombatAct(int act, Player me, out CardModel? cardRef, out Creature? targetRef)
