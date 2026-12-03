@@ -1,0 +1,50 @@
+# Build outputs
+build/
+mod/native/build/
+mod/Sts2CombatAI/bin/
+mod/Sts2CombatAI/obj/
+*.so
+*.dylib
+*.dll
+*.exe
+*.o
+*.obj
+*.a
+*.lib
+*.pdb
+*.dSYM/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Training logs, runs, and large model weights
+logs/
+checkpoints/
+*.pt
+*.pth
+*.bin
+*.ckpt
+*.onnx
+*.safetensors
+
+# Game binaries / proprietary assets (never commit)
+sts2.dll
+0Harmony.dll
+GodotSharp.dll
+*.pck
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

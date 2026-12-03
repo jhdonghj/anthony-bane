@@ -1,0 +1,157 @@
+"""Core neural network layers, TwoHot distributional loss, and EMA helper."""
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+def twohot_encode(targets: torch.Tensor, v_min: float, v_max: float, num_bins: int) -> torch.Tensor:
+    """Exact unbiased TwoHot distributional target encoding with exact linear expectation."""
+    t = targets.float().clamp(v_min, v_max)
+    scale = (num_bins - 1) / (v_max - v_min)
+    pos = (t - v_min) * scale
+    lo = pos.floor().long().clamp(0, num_bins - 1)
+    hi = (lo + 1).clamp(0, num_bins - 1)
+    frac = (pos - lo.float()).clamp(0.0, 1.0)
+    probs = torch.zeros((*t.shape, num_bins), dtype=torch.float32, device=t.device)
+    probs.scatter_add_(-1, lo.unsqueeze(-1), (1.0 - frac).unsqueeze(-1))
+    probs.scatter_add_(-1, hi.unsqueeze(-1), frac.unsqueeze(-1))
+    return probs
+
+
+def twohot_ce_loss(logits: torch.Tensor, targets: torch.Tensor, v_min: float, v_max: float, num_bins: int) -> torch.Tensor:
+    """Per-element TwoHot cross-entropy loss (unreduced, shape matches targets)."""
+    target_probs = twohot_encode(targets, v_min, v_max, num_bins)
+    log_probs = F.log_softmax(logits.float(), dim=-1)
+    return -(target_probs * log_probs).sum(dim=-1)
+
+
+class SwiGLU(nn.Module):
+    def __init__(self, d_model: int, d_ff: int) -> None:
+        super().__init__()
+        self.gate_up = nn.Linear(d_model, 2 * d_ff, bias=False)
+        self.down = nn.Linear(d_ff, d_model, bias=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        gate, up = self.gate_up(x).chunk(2, dim=-1)
+        return self.down(F.silu(gate) * up)
+
+
+class RMSNormPreLNBlock(nn.Module):
+    def __init__(self, d_model: int, n_heads: int, d_ff: int, dropout: float = 0.0) -> None:
+        super().__init__()
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
+        self.norm1 = nn.RMSNorm(d_model, eps=1e-6)
+        self.qkv = nn.Linear(d_model, 3 * d_model, bias=False)
+        self.proj = nn.Linear(d_model, d_model, bias=False)
+        self.norm2 = nn.RMSNorm(d_model, eps=1e-6)
+        self.ffn = SwiGLU(d_model, d_ff)
+        self.dropout = dropout
+
+    def forward(self, x: torch.Tensor, attn_mask: torch.Tensor | None = None) -> torch.Tensor:
+        B, T, C = x.shape
+        h = self.norm1(x)
+        qkv = self.qkv(h).view(B, T, 3, self.n_heads, self.head_dim)
+        q, k, v = qkv.unbind(dim=2)
+        q = q.transpose(1, 2)  # (B, H, T, D)
+        k = k.transpose(1, 2)
+        v = v.transpose(1, 2)
+        y = F.scaled_dot_product_attention(
+            q, k, v,
+            attn_mask=attn_mask,
+            dropout_p=self.dropout if self.training else 0.0,
+        )
+        y = y.transpose(1, 2).contiguous().view(B, T, C)
+        x = x + self.proj(y)
+        x = x + self.ffn(self.norm2(x))
+        return x
+
+
+class MultiQueryCrossAttnPool(nn.Module):
+    """
+    Strictly permutation-invariant Multi-Query Cross-Attention Pooling.
+    5 learned queries: [Q_combat, Q_macro, Q_val_win, Q_val_mile, Q_val_combat].
+    """
+
+    def __init__(self, n_queries: int, d_model: int, n_heads: int) -> None:
+        super().__init__()
+        self.n_queries = n_queries
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
+        self.queries = nn.Parameter(torch.randn(1, n_queries, d_model) * 0.02)
+        self.q_proj = nn.Linear(d_model, d_model, bias=False)
+        self.kv_proj = nn.Linear(d_model, 2 * d_model, bias=False)
+        self.out_proj = nn.Linear(d_model, d_model, bias=False)
+        self.norm = nn.RMSNorm(d_model, eps=1e-6)
+
+    def forward(self, x: torch.Tensor, key_valid_mask: torch.Tensor) -> torch.Tensor:
+        # x: (B, S, d), key_valid_mask: (B, 1, 1, S) bool
+        B, S, C = x.shape
+        q = self.q_proj(self.queries).expand(B, -1, -1).view(B, self.n_queries, self.n_heads, self.head_dim).transpose(1, 2)
+        kv = self.kv_proj(x).view(B, S, 2, self.n_heads, self.head_dim)
+        k, v = kv.unbind(dim=2)
+        k = k.transpose(1, 2)
+        v = v.transpose(1, 2)
+        y = F.scaled_dot_product_attention(q, k, v, attn_mask=key_valid_mask)
+        y = y.transpose(1, 2).contiguous().view(B, self.n_queries, C)
+        return self.norm(self.queries + self.out_proj(y))
+
+
+class PointerScorerMLP(nn.Module):
+    def __init__(self, in_dim: int, d_hidden: int) -> None:
+        super().__init__()
+        self.fc1 = nn.Linear(in_dim, d_hidden)
+        self.norm1 = nn.RMSNorm(d_hidden, eps=1e-6)
+        self.fc2 = nn.Linear(d_hidden, d_hidden // 2)
+        self.out = nn.Linear(d_hidden // 2, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = F.silu(self.norm1(self.fc1(x)))
+        h = F.silu(self.fc2(h))
+        return self.out(h).squeeze(-1)
+
+    def forward_factored(
+        self,
+        g_pol: torch.Tensor,
+        x_seq: torch.Tensor,
+        src_idx: torch.Tensor,
+        dst_idx: torch.Tensor,
+        tail: torch.Tensor,
+    ) -> torch.Tensor:
+        """
+        Mathematically identical to `forward(cat([g_pol_exp, h_src, h_dst, tail], -1))`
+        using the exact same `fc1.weight`, but projects `g_pol` once (1 vs M=64) and
+        projects `x_seq` before gather (S=48 vs 2*M=128), eliminating the large
+        (B, M, 3*d + d_sem + cand_f) intermediate concat tensor and ~48% of fc1 FLOPs.
+        """
+        d = g_pol.shape[-1]
+        w = self.fc1.weight
+        w_g = w[:, :d]
+        w_s = w[:, d : 2 * d]
+        w_d = w[:, 2 * d : 3 * d]
+        w_t = w[:, 3 * d :]
+
+        h_g = F.linear(g_pol, w_g, self.fc1.bias).unsqueeze(1)  # (B, 1, d_h)
+        h_s = F.linear(x_seq, w_s).gather(1, src_idx)           # (B, M, d_h)
+        h_d = F.linear(x_seq, w_d).gather(1, dst_idx)           # (B, M, d_h)
+        h_t = F.linear(tail, w_t)                               # (B, M, d_h)
+        h = F.silu(self.norm1(h_g + h_s + h_d + h_t))
+        h = F.silu(self.fc2(h))
+        return self.out(h).squeeze(-1)
+
+
+
+def update_ema(ema_model: nn.Module, online_model: nn.Module, decay: float = 0.995) -> None:
+    src = online_model.module if hasattr(online_model, "module") else online_model
+    src = src._orig_mod if hasattr(src, "_orig_mod") else src
+    ema_params = [p.data for p in ema_model.parameters()]
+    src_params = [p.data for p in src.parameters()]
+    if ema_params and ema_params[0].device.type == "cuda":
+        torch._foreach_lerp_(ema_params, src_params, 1.0 - decay)
+    else:
+        for p_ema, p_on in zip(ema_params, src_params):
+            p_ema.lerp_(p_on, 1.0 - decay)

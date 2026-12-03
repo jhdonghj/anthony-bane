@@ -1,0 +1,814 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Godot;
+using MegaCrit.Sts2.Core.CardSelection;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Entities.CardRewardAlternatives;
+using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Potions;
+using MegaCrit.Sts2.Core.Models.Relics;
+using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
+
+namespace Sts2CombatAI;
+
+public sealed record RankedOption(
+    string Label,
+    float Score,
+    float Prob,
+    CardModel? Card = null,
+    Creature? Target = null,
+    int BundleIndex = -1,
+    int EnvActId = -1,
+    bool IsSkipOrDone = false,
+    bool IsReroll = false);
+
+public sealed record AdviceResult(
+    string ScreenTag,
+    float VWin,
+    string Summary,
+    List<RankedOption> Options);
+
+/// <summary>
+/// Full-coverage Windows Steam MOD advisor for STS2 E2E v3.1 (STSN v25).
+/// Covers ALL live UI screens including:
+///   - In-combat hand selects (Armaments, TrueGrit+, BurningPact, Purity, GamblingChip, ToastyMittens, Warcry, ThinkingAhead, DualWield)
+///   - In-combat pile/discover selects (Headbutt, Toolbox, ChoicesParadox 5-pick-1, Discovery, Potions, Exhume, LiquidMemories, SecretTechnique/Weapon, SeekerStrike, DropletOfPrecognition)
+///   - Out-of-combat card rewards &amp; multi-card events (3/4-pick-1 + Driftwood Reroll, BrainLeech 5-pick-1, RoomFullOfCheese 8-pick-2)
+///   - ScrollBoxes 2-pick-1 bundles (NChooseABundleSelectionScreen)
+///   - All deck selects (Smith, Remove, Transform, Astrolabe, DollysMirror, Claws + Cancel, Enchant)
+///   - Normal Shop FoulPotion auto-throw recommendation (+100g rule)
+/// </summary>
+public static unsafe partial class E2Ev3ModAdvisor
+{
+    static IntPtr _net = IntPtr.Zero;
+    static IntPtr _rsPtr = IntPtr.Zero;
+    static readonly int[] _candActs = new int[64];
+    static readonly int[] _candSem = new int[64];
+    static readonly float[] _candProbs = new float[64];
+    static readonly float[] _candLogits = new float[64];
+    static readonly List<CardModel> _handList = new(16);
+    static readonly List<Creature> _enemyList = new(8);
+
+    // Cached reflection for sts2.dll selection screens (zero per-frame lookup)
+    static readonly BindingFlags BF = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+    static readonly FieldInfo? FGridCards = typeof(NCardGridSelectionScreen).GetField("_cards", BF);
+    static readonly FieldInfo? FChooseCards = typeof(NChooseACardSelectionScreen).GetField("_cards", BF);
+    static readonly FieldInfo? FChooseCanSkip = typeof(NChooseACardSelectionScreen).GetField("_canSkip", BF);
+    static readonly FieldInfo? FBundleList = typeof(NChooseABundleSelectionScreen).GetField("_bundles", BF);
+    static readonly FieldInfo? FBundleCanSkip = typeof(NChooseABundleSelectionScreen).GetField("_canSkip", BF);
+    static readonly FieldInfo? FRewardOpts = typeof(NCardRewardSelectionScreen).GetField("_options", BF);
+    static readonly FieldInfo? FRewardExtra = typeof(NCardRewardSelectionScreen).GetField("_extraOptions", BF);
+    static readonly FieldInfo? FPilePile = typeof(NCombatPileCardSelectScreen).GetField("_pile", BF);
+    static readonly FieldInfo? FPileSelected = typeof(NCombatPileCardSelectScreen).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FPilePrefs = typeof(NCombatPileCardSelectScreen).GetField("_prefs", BF);
+    static readonly FieldInfo? FSimpleSelected = typeof(NSimpleCardSelectScreen).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FSimplePrefs = typeof(NSimpleCardSelectScreen).GetField("_prefs", BF);
+    static readonly FieldInfo? FDeckSelected = typeof(NDeckCardSelectScreen).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FDeckPrefs = typeof(NDeckCardSelectScreen).GetField("_prefs", BF);
+    static readonly FieldInfo? FDeckUpgSelected = typeof(NDeckUpgradeSelectScreen).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FDeckUpgPrefs = typeof(NDeckUpgradeSelectScreen).GetField("_prefs", BF);
+    static readonly FieldInfo? FDeckTrSelected = typeof(NDeckTransformSelectScreen).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FDeckTrPrefs = typeof(NDeckTransformSelectScreen).GetField("_prefs", BF);
+    static readonly FieldInfo? FDeckEnchSelected = typeof(NDeckEnchantSelectScreen).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FDeckEnchPrefs = typeof(NDeckEnchantSelectScreen).GetField("_prefs", BF);
+    static readonly FieldInfo? FDeckEnchModel = typeof(NDeckEnchantSelectScreen).GetField("_enchantment", BF);
+    static readonly FieldInfo? FDeckEnchAmt = typeof(NDeckEnchantSelectScreen).GetField("_enchantmentAmount", BF);
+    static readonly FieldInfo? FHandSelected = typeof(NPlayerHand).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FHandPrefs = typeof(NPlayerHand).GetField("_prefs", BF);
+    static readonly FieldInfo? FHandFilter = typeof(NPlayerHand).GetField("_currentSelectionFilter", BF);
+    static readonly FieldInfo? FHandCombatState = typeof(NPlayerHand).GetField("_combatState", BF);
+
+    public static bool IsReady => _net != IntPtr.Zero && _rsPtr != IntPtr.Zero;
+
+    public static void Init(string binPath, int useInt8 = 0)
+    {
+        if (sizeof(LiveSyncState) != mcts_live_sync_size())
+            throw new Exception($"LiveSyncState ABI mismatch: C#={sizeof(LiveSyncState)} C++={mcts_live_sync_size()}");
+        if (sizeof(LiveSyncStateExt) != mcts_live_sync_ext_size())
+            throw new Exception($"LiveSyncStateExt ABI mismatch: C#={sizeof(LiveSyncStateExt)} C++={mcts_live_sync_ext_size()}");
+        if (sizeof(LiveRunSyncState) != e2e_v2_live_run_sync_size())
+            throw new Exception($"LiveRunSyncState ABI mismatch: C#={sizeof(LiveRunSyncState)} C++={e2e_v2_live_run_sync_size()}");
+        if (sizeof(LiveCombatChoiceSync) != e2e_v2_live_choice_sync_size())
+            throw new Exception($"LiveCombatChoiceSync ABI mismatch: C#={sizeof(LiveCombatChoiceSync)} C++={e2e_v2_live_choice_sync_size()}");
+        if (sizeof(LiveRunV31Extra) != e2e_v3_live_v31_extra_size())
+            throw new Exception($"LiveRunV31Extra ABI mismatch: C#={sizeof(LiveRunV31Extra)} C++={e2e_v3_live_v31_extra_size()}");
+
+        Dispose();
+        _net = e2e_v3_net_load(binPath, useInt8);
+        if (_net == IntPtr.Zero) throw new Exception($"e2e_v3_net_load failed for {binPath}");
+        _rsPtr = e2e_v2_run_state_create();
+    }
+
+    public static void Dispose()
+    {
+        if (_rsPtr != IntPtr.Zero) { e2e_v2_run_state_destroy(_rsPtr); _rsPtr = IntPtr.Zero; }
+        if (_net != IntPtr.Zero) { mcts_net_destroy(_net); _net = IntPtr.Zero; }
+    }
+
+    static string CardLabel(CardModel c)
+    {
+        string nm = c.Id.Entry + (c.IsUpgraded ? "+" : "");
+        if (c.Enchantment != null) nm += $"[{c.Enchantment.Id.Entry}]";
+        return nm;
+    }
+
+    static void SyncCombatIntoRun(RunState s, Player me, CombatState cs)
+    {
+        LiveSyncState cb = default;
+        LiveSyncStateExt ext = default;
+        FillCombat(s, me, cs, ref cb, ref ext, _handList, _enemyList);
+        LiveRunSyncState r = default;
+        FillRunBase(s, me, ref r, 0); // PHASE_COMBAT = 0
+        SyncLiveRun(_rsPtr, s, me, ref r, (IntPtr)(&cb), (IntPtr)(&ext));
+    }
+
+    /// <summary>
+    /// Unified auto-dispatch for ALL live card-selection overlays and in-hand combat selections!
+    /// Pass the top visible screen from NOverlayStack (if any) and the active NPlayerHand (if in combat).
+    /// Returns null if no card-selection screen is currently open (caller proceeds to normal Combat/Map/Shop/Event/Rest eval).
+    /// </summary>
+    public static AdviceResult? TryEvaluateActiveSelection(RunState s, Player me, Control? topOverlay, NPlayerHand? hand)
+    {
+        if (!IsReady) return null;
+        var ctx = E2Ev3ScreenHooks.CurrentSelect;
+        CombatState? activeCs = CombatManager.Instance.IsInProgress
+            ? ((s.CurrentRoom as CombatRoom)?.CombatState ?? CombatManager.Instance.DebugOnlyGetState())
+            : null;
+        bool inCombat = activeCs != null;
+
+        // 1. In-combat hand selection (Armaments, TrueGrit+, BurningPact, Purity, GamblingChip, ToastyMittens, Warcry, ThinkingAhead, DualWield)
+        if (inCombat && hand != null && hand.IsInCardSelection && topOverlay == null)
+        {
+            var cs = (FHandCombatState?.GetValue(hand) as CombatState) ?? activeCs;
+            if (cs != null)
+            {
+                var prefs = FHandPrefs?.GetValue(hand) is CardSelectorPrefs hp ? hp : default;
+                var selected = (FHandSelected?.GetValue(hand) as IReadOnlyList<CardModel>) ?? Array.Empty<CardModel>();
+                var filter = FHandFilter?.GetValue(hand) as Func<CardModel, bool>;
+                bool forceUpgrade = hand.CurrentMode == NPlayerHand.Mode.UpgradeSelect;
+                return EvaluateCombatHandSelect(s, me, cs, selected, filter, prefs, ctx, forceUpgrade);
+            }
+        }
+
+        if (topOverlay == null) return null;
+
+        // 2. Combat pile selection (Headbutt, LiquidMemories, SecretTechnique, SecretWeapon, SeekerStrike, DropletOfPrecognition, Stratagem)
+        if (inCombat && topOverlay is NCombatPileCardSelectScreen pileScr)
+        {
+            var cs = activeCs!;
+            var cards = (FGridCards?.GetValue(pileScr) as IReadOnlyList<CardModel>) ?? Array.Empty<CardModel>();
+            var pile = FPilePile?.GetValue(pileScr) as CardPile;
+            var selected = (FPileSelected?.GetValue(pileScr) as IEnumerable<CardModel>) ?? Array.Empty<CardModel>();
+            var prefs = FPilePrefs?.GetValue(pileScr) is CardSelectorPrefs pp ? pp : default;
+            return EvaluateCombatPileSelect(s, me, cs, cards, pile, selected, prefs, ctx);
+        }
+
+        // 3. In-combat Discover / Grid selection (Toolbox, ChoicesParadox 5-pick-1, Discovery, Potions, Exhume)
+        if (inCombat && topOverlay is NChooseACardSelectionScreen chooseScr)
+        {
+            var cs = activeCs!;
+            var cards = (FChooseCards?.GetValue(chooseScr) as IReadOnlyList<CardModel>) ?? Array.Empty<CardModel>();
+            bool canSkip = FChooseCanSkip?.GetValue(chooseScr) is true;
+            return EvaluateCombatDiscover(s, me, cs, cards, Array.Empty<CardModel>(), canSkip, ctx);
+        }
+        if (inCombat && topOverlay is NSimpleCardSelectScreen simpleCombatScr)
+        {
+            var cs = activeCs!;
+            var cards = (FGridCards?.GetValue(simpleCombatScr) as IReadOnlyList<CardModel>) ?? Array.Empty<CardModel>();
+            var selected = (FSimpleSelected?.GetValue(simpleCombatScr) as IEnumerable<CardModel>) ?? Array.Empty<CardModel>();
+            var prefs = FSimplePrefs?.GetValue(simpleCombatScr) is CardSelectorPrefs sp ? sp : default;
+            return EvaluateCombatDiscover(s, me, cs, cards, selected, prefs.Cancelable || prefs.MinSelect == 0, ctx);
+        }
+
+        // 4. Out-of-combat CardReward (3/4-pick-1 + Driftwood Reroll + PaelsWing / SingingBowl)
+        if (topOverlay is NCardRewardSelectionScreen rewScr)
+        {
+            var opts = (FRewardOpts?.GetValue(rewScr) as IReadOnlyList<CardCreationResult>) ?? Array.Empty<CardCreationResult>();
+            var extra = (FRewardExtra?.GetValue(rewScr) as IReadOnlyList<CardRewardAlternative>) ?? Array.Empty<CardRewardAlternative>();
+            var cards = opts.Select(o => o.Card).Where(c => c != null).ToList();
+            bool canReroll = extra.Any(a => (a.OptionId ?? "").ToUpperInvariant().Contains("REROLL"));
+            bool canSkip = extra.Count > 0;
+            return EvaluateCardOffersAnyCount(s, me, cards, Array.Empty<CardModel>(), canSkip, canReroll, 1, "CARD_REWARD");
+        }
+
+        // 5. Out-of-combat ChooseACard / SimpleCardSelect (BrainLeech 5-pick-1, RoomFullOfCheese 8-pick-2, etc.)
+        if (!inCombat && topOverlay is NChooseACardSelectionScreen oocChoose)
+        {
+            var cards = (FChooseCards?.GetValue(oocChoose) as IReadOnlyList<CardModel>) ?? Array.Empty<CardModel>();
+            bool canSkip = FChooseCanSkip?.GetValue(oocChoose) is true;
+            return EvaluateCardOffersAnyCount(s, me, cards, Array.Empty<CardModel>(), canSkip, false, 1, $"EVENT_CHOOSE({cards.Count}选1)");
+        }
+        if (!inCombat && topOverlay is NSimpleCardSelectScreen oocSimple)
+        {
+            var cards = (FGridCards?.GetValue(oocSimple) as IReadOnlyList<CardModel>) ?? Array.Empty<CardModel>();
+            var selected = (FSimpleSelected?.GetValue(oocSimple) as IEnumerable<CardModel>) ?? Array.Empty<CardModel>();
+            var prefs = FSimplePrefs?.GetValue(oocSimple) is CardSelectorPrefs sp ? sp : default;
+            int selCnt = selected.Count();
+            int rem = Math.Max(1, prefs.MaxSelect - selCnt);
+            bool canSkip = prefs.Cancelable || selCnt >= prefs.MinSelect;
+            return EvaluateCardOffersAnyCount(s, me, cards, selected, canSkip, false, rem, $"EVENT_PICK({cards.Count}选{prefs.MaxSelect},剩{rem})");
+        }
+
+        // 6. ScrollBoxes 2-pick-1 Bundle Selection
+        if (topOverlay is NChooseABundleSelectionScreen bundleScr)
+        {
+            var bundles = (FBundleList?.GetValue(bundleScr) as IReadOnlyList<IReadOnlyList<CardModel>>) ?? Array.Empty<IReadOnlyList<CardModel>>();
+            bool canSkip = FBundleCanSkip?.GetValue(bundleScr) is true;
+            return EvaluateBundles(s, me, bundles, canSkip);
+        }
+
+        // 7. Out-of-combat Deck Selection (Smith, Remove, Transform, Astrolabe, DollysMirror, Claws, PaelsTooth, Enchant)
+        if (topOverlay is NDeckUpgradeSelectScreen upgScr)
+        {
+            var cards = (FGridCards?.GetValue(upgScr) as IReadOnlyList<CardModel>) ?? Array.Empty<CardModel>();
+            var sel = (FDeckUpgSelected?.GetValue(upgScr) as IEnumerable<CardModel>) ?? Array.Empty<CardModel>();
+            var prefs = FDeckUpgPrefs?.GetValue(upgScr) is CardSelectorPrefs p ? p : default;
+            return EvaluateDeckSelect(s, me, cards, sel, purposeOverride: 1, enchant: null, enchantAmt: 0, prefs, ctx);
+        }
+        if (topOverlay is NDeckTransformSelectScreen trScr)
+        {
+            var cards = (FGridCards?.GetValue(trScr) as IReadOnlyList<CardModel>) ?? Array.Empty<CardModel>();
+            var sel = (FDeckTrSelected?.GetValue(trScr) as IEnumerable<CardModel>) ?? Array.Empty<CardModel>();
+            var prefs = FDeckTrPrefs?.GetValue(trScr) is CardSelectorPrefs p ? p : default;
+            int purp = E2Ev3ScreenHooks.ActiveRelic is Astrolabe ? 6 : (E2Ev3ScreenHooks.ActiveRelic is Claws ? 7 : 3);
+            return EvaluateDeckSelect(s, me, cards, sel, purposeOverride: purp, enchant: null, enchantAmt: 0, prefs, ctx);
+        }
+        if (topOverlay is NDeckEnchantSelectScreen enchScr)
+        {
+            var cards = (FGridCards?.GetValue(enchScr) as IReadOnlyList<CardModel>) ?? Array.Empty<CardModel>();
+            var sel = (FDeckEnchSelected?.GetValue(enchScr) as IEnumerable<CardModel>) ?? Array.Empty<CardModel>();
+            var prefs = FDeckEnchPrefs?.GetValue(enchScr) is CardSelectorPrefs p ? p : default;
+            var ench = FDeckEnchModel?.GetValue(enchScr) as EnchantmentModel;
+            int eAmt = FDeckEnchAmt?.GetValue(enchScr) is int ea ? ea : 1;
+            return EvaluateDeckSelect(s, me, cards, sel, purposeOverride: 5, enchant: ench, enchantAmt: eAmt, prefs, ctx);
+        }
+        if (topOverlay is NDeckCardSelectScreen deckScr)
+        {
+            var cards = (FGridCards?.GetValue(deckScr) as IReadOnlyList<CardModel>) ?? Array.Empty<CardModel>();
+            var sel = (FDeckSelected?.GetValue(deckScr) as IEnumerable<CardModel>) ?? Array.Empty<CardModel>();
+            var prefs = FDeckPrefs?.GetValue(deckScr) is CardSelectorPrefs p ? p : default;
+            return EvaluateDeckSelect(s, me, cards, sel, purposeOverride: 0, enchant: null, enchantAmt: 0, prefs, ctx);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Intentional rule alignment: in regular MerchantRoom, always throw FoulPotion (+100g) before shopping.
+    /// </summary>
+    public static AdviceResult? TryCheckShopFoulPotion(RunState s, Player me)
+    {
+        if (s.CurrentRoom is not MerchantRoom) return null;
+        for (int sl = 0; sl < me.PotionSlots.Count; sl++)
+        {
+            if (me.PotionSlots[sl] is FoulPotion)
+            {
+                return new AdviceResult(
+                    "SHOP_FOUL_POTION",
+                    -1f,
+                    $"优先向商人扔掉 槽位 {sl + 1} 的 FoulPotion (+100g)",
+                    new List<RankedOption> { new($"扔 FoulPotion (槽{sl + 1}, +100g)", 100f, 1.0f, EnvActId: 400 + sl) });
+            }
+        }
+        return null;
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. In-Combat Hand Select (Armaments, TrueGrit+, BurningPact, Purity, GamblingChip, ToastyMittens, Warcry, ThinkingAhead)
+    // -------------------------------------------------------------------------
+    public static AdviceResult EvaluateCombatHandSelect(
+        RunState s, Player me, CombatState cs,
+        IReadOnlyList<CardModel> alreadySelected,
+        Func<CardModel, bool>? filter,
+        CardSelectorPrefs prefs,
+        ActiveSelectContext? ctx,
+        bool forceUpgrade = false)
+    {
+        LiveSyncState cb = default;
+        LiveSyncStateExt ext = default;
+        FillCombat(s, me, cs, ref cb, ref ext, _handList, _enemyList);
+        var selSet = new HashSet<CardModel>(alreadySelected, ReferenceEqualityComparer.Instance);
+        // Multi-select in-combat hand choices (GamblingChip/GamblersBrew/Ashwater/Purity):
+        // remove already-selected hand cards on picks 2..K so the net sees the updated remaining hand!
+        if (selSet.Count > 0 && _handList.Any(c => selSet.Contains(c)))
+        {
+            var newHandList = new List<CardModel>(_handList.Count);
+            int w = 0;
+            for (int h0 = 0; h0 < _handList.Count && h0 < 10; h0++)
+            {
+                if (selSet.Contains(_handList[h0])) continue;
+                newHandList.Add(_handList[h0]);
+                cb.hand_ids[w] = cb.hand_ids[h0];
+                cb.hand_flags[w] = cb.hand_flags[h0];
+                cb.hand_cost_override[w] = cb.hand_cost_override[h0];
+                ext.hand_cost_delta[w] = ext.hand_cost_delta[h0];
+                cb.hand_misc[w] = cb.hand_misc[h0];
+                cb.hand_afflictions[w] = cb.hand_afflictions[h0];
+                cb.hand_enchant[w] = cb.hand_enchant[h0];
+                w++;
+            }
+            _handList.Clear();
+            _handList.AddRange(newHandList);
+            cb.hand_count = (byte)w;
+        }
+        LiveRunSyncState r = default;
+        FillRunBase(s, me, ref r, 0); // PHASE_COMBAT = 0
+        SyncLiveRun(_rsPtr, s, me, ref r, (IntPtr)(&cb), (IntPtr)(&ext));
+
+        string src = (ctx?.Source?.Id.Entry ?? "").ToUpperInvariant();
+        string pk = (ctx?.PromptKey ?? prefs.Prompt?.LocEntryKey ?? "").ToUpperInvariant();
+        string pm = (ctx?.Method ?? "").ToUpperInvariant();
+
+        // Exact C++ enum ChoiceMode (state.hpp):
+        // 1=EXHAUST_HAND, 2=UPGRADE_HAND, 5=ASHWATER_EXHAUST, 6=GAMBLERS_BREW, 8=TOUCH_OF_INSANITY
+        int mode;
+        if (forceUpgrade || pk == "TO_UPGRADE" || pm.Contains("UPGRADE") || src.Contains("ARMAMENTS") ||
+            src.Contains("DUAL_WIELD") || src.Contains("THINKING_AHEAD") || src.Contains("WARCRY") ||
+            src.Contains("FORETHOUGHT") || src.Contains("SETUP") || src.Contains("NIGHTMARE"))
+            mode = 2; // CHOICE_UPGRADE_HAND
+        else if (pk == "TO_DISCARD" || pm.Contains("DISCARD") || src.Contains("GAMBL"))
+            mode = 6; // CHOICE_GAMBLERS_BREW (GamblersBrew & GamblingChip)
+        else if (src.Contains("TOUCH_OF_INSANITY"))
+            mode = 8; // CHOICE_TOUCH_OF_INSANITY
+        else if (src.Contains("ASHWATER") || src.Contains("PURITY") || prefs.MaxSelect > 1)
+            mode = 5; // CHOICE_ASHWATER_EXHAUST
+        else
+            mode = 1; // CHOICE_EXHAUST_HAND (ToastyMittens, TrueGrit+, BurningPact, etc.)
+
+        LiveCombatChoiceSync chs = default;
+        chs.mode = mode;
+        int nCand = 0;
+        var candByHandIdx = new Dictionary<int, CardModel>();
+        for (int hi = 0; hi < _handList.Count && hi < 10 && nCand < 47; hi++)
+        {
+            var hc = _handList[hi];
+            if (selSet.Contains(hc)) continue;
+            if (filter != null && !filter(hc)) continue;
+            chs.candidates[nCand++] = (byte)hi;
+            candByHandIdx[hi] = hc;
+        }
+        bool canFinish = prefs.Cancelable || alreadySelected.Count >= prefs.MinSelect;
+        if (canFinish && (mode == 5 || mode == 6 || prefs.MaxSelect > 1 || prefs.MinSelect == 0))
+            chs.candidates[nCand++] = 0xFF;
+        chs.num_candidates = nCand;
+        e2e_v2_sync_live_choice(_rsPtr, ref chs);
+        e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int nc, _candActs, _candSem, _candProbs, _candLogits, out float vWin, out _, out _);
+
+        var ranked = new List<RankedOption>();
+        for (int k = 0; k < Math.Min(nc, 64); k++)
+        {
+            int act = _candActs[k];
+            if (act == 310)
+            {
+                ranked.Add(new RankedOption("完成确认 / 停止选择", _candLogits[k], _candProbs[k], EnvActId: act, IsSkipOrDone: true));
+            }
+            else if (act >= 300 && act < 310 && candByHandIdx.TryGetValue(act - 300, out var hc))
+            {
+                ranked.Add(new RankedOption(CardLabel(hc), _candLogits[k], _candProbs[k], Card: hc, EnvActId: act));
+            }
+        }
+        ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
+        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "无候选";
+        return new AdviceResult($"COMBAT_HAND_CHOICE(m={mode})", vWin, $"推荐: {topDesc} | V_win={vWin:P1}", ranked);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. In-Combat Pile Select (Headbutt, LiquidMemories, SecretTechnique/Weapon, SeekerStrike, DropletOfPrecognition)
+    // -------------------------------------------------------------------------
+    public static AdviceResult EvaluateCombatPileSelect(
+        RunState s, Player me, CombatState cs,
+        IReadOnlyList<CardModel> cards, CardPile? pile,
+        IEnumerable<CardModel> alreadySelected, CardSelectorPrefs prefs, ActiveSelectContext? ctx)
+    {
+        SyncCombatIntoRun(s, me, cs);
+        string src = (ctx?.Source?.Id.Entry ?? "").ToUpperInvariant();
+        var pcs = me.PlayerCombatState!;
+        var selSet = new HashSet<CardModel>(alreadySelected, ReferenceEqualityComparer.Instance);
+        var avail = cards.Where(c => !selSet.Contains(c)).ToList();
+
+        bool isDraw = pile?.Type == PileType.Draw || src.Contains("DROPLET") || src.Contains("SECRET") || src.Contains("SEEKER") || src.Contains("STRATAGEM");
+        bool isLiquidMem = src.Contains("LIQUID_MEMORIES");
+        // Exact C++ enum ChoiceMode (state.hpp): 3=HEADBUTT_DISCARD, 7=LIQUID_MEMORIES, 9=DROPLET_PRECOG
+        int mode = isDraw ? 9 : (isLiquidMem ? 7 : 3);
+
+        var refPile = isDraw ? pcs.DrawPile.Cards : pcs.DiscardPile.Cards;
+        LiveCombatChoiceSync chs = default;
+        chs.mode = mode;
+        int nCand = 0;
+        var matched = new List<CardModel>();
+        foreach (var c in avail)
+        {
+            if (nCand >= 48) break;
+            int pi = -1;
+            for (int j = 0; j < refPile.Count; j++)
+                if (ReferenceEquals(refPile[j], c)) { pi = j; break; }
+            if (pi >= 0 && pi < 255)
+            {
+                chs.candidates[nCand++] = (byte)pi;
+                matched.Add(c);
+            }
+        }
+        chs.num_candidates = nCand;
+        e2e_v2_sync_live_choice(_rsPtr, ref chs);
+        e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int nc, _candActs, _candSem, _candProbs, _candLogits, out float vWin, out _, out _);
+
+        var ranked = new List<RankedOption>();
+        for (int k = 0; k < Math.Min(nc, 64); k++)
+        {
+            int act = _candActs[k];
+            if (act >= 300 && act < 300 + matched.Count)
+            {
+                var c = matched[act - 300];
+                ranked.Add(new RankedOption(CardLabel(c), _candLogits[k], _candProbs[k], Card: c, EnvActId: act));
+            }
+        }
+        ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
+        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "无候选";
+        return new AdviceResult($"COMBAT_PILE_CHOICE(m={mode})", vWin, $"推荐: {topDesc} | V_win={vWin:P1}", ranked);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. In-Combat Discover / Grid Select (Toolbox, ChoicesParadox 5-pick-1, Discovery, Potions, Exhume)
+    // -------------------------------------------------------------------------
+    public static AdviceResult EvaluateCombatDiscover(
+        RunState s, Player me, CombatState cs,
+        IReadOnlyList<CardModel> cards, IEnumerable<CardModel> alreadySelected,
+        bool canSkip, ActiveSelectContext? ctx)
+    {
+        SyncCombatIntoRun(s, me, cs);
+        string src = (ctx?.Source?.Id.Entry ?? "").ToUpperInvariant();
+        string pk = (ctx?.PromptKey ?? "").ToUpperInvariant();
+        var selSet = new HashSet<CardModel>(alreadySelected, ReferenceEqualityComparer.Instance);
+        var avail = cards.Where(c => !selSet.Contains(c)).ToList();
+
+        // Knowledge Demon curse choice (CHOICE_KNOWLEDGE_CURSE = 4): DISINTEGRATION vs MIND_ROT/SLOTH/WASTE_AWAY
+        if (src.Contains("KNOWLEDGE") || avail.Any(c => c.Id.Entry == "DISINTEGRATION"))
+        {
+            LiveCombatChoiceSync chsK = default;
+            chsK.mode = 4; // CHOICE_KNOWLEDGE_CURSE
+            int kdRank = -1;
+            foreach (var cm0 in avail)
+            {
+                if (cm0.Id.Entry == "MIND_ROT") { kdRank = 0; break; }
+                if (cm0.Id.Entry == "SLOTH") { kdRank = 1; break; }
+                if (cm0.Id.Entry == "WASTE_AWAY") { kdRank = 2; break; }
+            }
+            if (kdRank < 0)
+            {
+                kdRank = 0;
+                foreach (var pw in me.Creature.Powers)
+                    if (pw.Id.Entry == "DISINTEGRATION_POWER" || pw.Id.Entry == "MIND_ROT_POWER" || pw.Id.Entry == "SLOTH_POWER" || pw.Id.Entry == "WASTE_AWAY_POWER")
+                        kdRank++;
+            }
+            chsK.pending_curse_rank = Math.Clamp(kdRank, 0, 2);
+            chsK.num_candidates = 2;
+            chsK.candidates[0] = 0;
+            chsK.candidates[1] = 1;
+            e2e_v2_sync_live_choice(_rsPtr, ref chsK);
+            e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int ncK, _candActs, _candSem, _candProbs, _candLogits, out float vWinK, out _, out _);
+            var rankedK = new List<RankedOption>();
+            var disintCard = avail.FirstOrDefault(c => c.Id.Entry == "DISINTEGRATION");
+            var otherCard = avail.FirstOrDefault(c => c.Id.Entry != "DISINTEGRATION");
+            for (int k = 0; k < Math.Min(ncK, 64); k++)
+            {
+                int act = _candActs[k];
+                var c = act == 300 ? disintCard : otherCard;
+                if (c != null)
+                    rankedK.Add(new RankedOption(CardLabel(c), _candLogits[k], _candProbs[k], Card: c, EnvActId: act));
+            }
+            rankedK.Sort((a, b) => b.Score.CompareTo(a.Score));
+            string topK = rankedK.Count > 0 ? $"{rankedK[0].Label} ({rankedK[0].Prob:P0})" : "无候选";
+            return new AdviceResult("KNOWLEDGE_CURSE", vWinK, $"推荐: {topK} | V_win={vWinK:P1}", rankedK);
+        }
+
+        var exhPile = me.PlayerCombatState!.ExhaustPile.Cards;
+        bool isExhume = src.Contains("EXHUME") || avail.Any(c => exhPile.Contains(c));
+        bool isToolbox = src.Contains("TOOLBOX") || E2Ev3ScreenHooks.ActiveRelic is Toolbox ||
+            (cs.RoundNumber == 1 && avail.Count == 3 && me.Relics.Any(r => !r.IsMelted && r is Toolbox));
+        bool isParadox = src.Contains("CHOICES_PARADOX") || pk.Contains("CHOICES_PARADOX") || E2Ev3ScreenHooks.ActiveRelic is ChoicesParadox ||
+            (cs.RoundNumber == 1 && avail.Count == 5 && me.Relics.Any(r => !r.IsMelted && r is ChoicesParadox));
+        bool normalCost = isToolbox || isParadox || isExhume;
+
+        var upgGrp = avail.Where(c => c.IsUpgraded).ToList();
+        var baseGrp = avail.Where(c => !c.IsUpgraded).ToList();
+        var ranked = new List<RankedOption>();
+        float vWinOut = 0.5f;
+
+        if ((upgGrp.Count == 0 && baseGrp.Count <= 3) || (baseGrp.Count == 0 && upgGrp.Count <= 3))
+        {
+            var grp = upgGrp.Count > 0 ? upgGrp : baseGrp;
+            bool isUpg = upgGrp.Count > 0;
+            LiveCombatChoiceSync chs = default;
+            chs.mode = 10;
+            if (normalCost) chs.pending_draw = 1;
+            if (isUpg) chs.pending_exhaust = 1;
+            for (int j = 0; j < grp.Count; j++) { chs.discover_ids[j] = CardIdOf(grp[j]); chs.candidates[j] = (byte)j; }
+            chs.num_candidates = grp.Count;
+            e2e_v2_sync_live_choice(_rsPtr, ref chs);
+            e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int nc, _candActs, _candSem, _candProbs, _candLogits, out vWinOut, out _, out _);
+            for (int k = 0; k < Math.Min(nc, 64); k++)
+            {
+                int act = _candActs[k];
+                if (act >= 300 && act < 300 + grp.Count)
+                    ranked.Add(new RankedOption(CardLabel(grp[act - 300]), _candLogits[k], _candProbs[k], Card: grp[act - 300], EnvActId: act));
+            }
+        }
+        else
+        {
+            // >3 cards (e.g. ChoicesParadox 5-pick-1, multi-Exhume) or mixed upgrade state:
+            // Anchor-calibrate every card against STRIKE_IRONCLAD (id=599) in slot 0 so all N cards share ONE logit scale!
+            const int AnchorCid = 599;
+            foreach (var (grp, isUpg) in new[] { (upgGrp, true), (baseGrp, false) })
+            {
+                for (int off = 0; off < grp.Count; off += 2)
+                {
+                    int cnt = Math.Min(2, grp.Count - off);
+                    LiveCombatChoiceSync chs = default;
+                    chs.mode = 10;
+                    if (normalCost) chs.pending_draw = 1;
+                    if (isUpg) chs.pending_exhaust = 1;
+                    chs.discover_ids[0] = AnchorCid;
+                    chs.candidates[0] = 0;
+                    for (int j = 0; j < cnt; j++)
+                    {
+                        chs.discover_ids[1 + j] = CardIdOf(grp[off + j]);
+                        chs.candidates[1 + j] = (byte)(1 + j);
+                    }
+                    chs.num_candidates = 1 + cnt;
+                    e2e_v2_sync_live_choice(_rsPtr, ref chs);
+                    e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int nc, _candActs, _candSem, _candProbs, _candLogits, out float vwB, out _, out _);
+                    vWinOut = vwB;
+                    float anchorL = 0f;
+                    for (int k = 0; k < Math.Min(nc, 64); k++) if (_candActs[k] == 300) anchorL = _candLogits[k];
+                    for (int k = 0; k < Math.Min(nc, 64); k++)
+                    {
+                        int act = _candActs[k];
+                        if (act >= 301 && act <= 300 + cnt)
+                        {
+                            var c = grp[off + (act - 301)];
+                            ranked.Add(new RankedOption(CardLabel(c), _candLogits[k] - anchorL + (isUpg ? 0.25f : 0f), 0f, Card: c, EnvActId: act));
+                        }
+                    }
+                }
+            }
+            NormalizeSoftmax(ranked);
+        }
+
+        ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
+        string tag = isToolbox ? "TOOLBOX(3选1)" : (isParadox ? "CHOICES_PARADOX(5选1)" : (isExhume ? "EXHUME" : "COMBAT_DISCOVER"));
+        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "无候选";
+        return new AdviceResult(tag, vWinOut, $"推荐: {topDesc} | V_win={vWinOut:P1}", ranked);
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Out-of-Combat Card Rewards & Multi-Card Event Picks (3/4-pick-1 + Driftwood, BrainLeech 5-pick-1, RoomFullOfCheese 8-pick-2)
+    // -------------------------------------------------------------------------
+    public static AdviceResult EvaluateCardOffersAnyCount(
+        RunState s, Player me,
+        IReadOnlyList<CardModel> offers, IEnumerable<CardModel> alreadySelected,
+        bool canSkip, bool canReroll, int remainingPicks, string tag)
+    {
+        var selSet = new HashSet<CardModel>(alreadySelected, ReferenceEqualityComparer.Instance);
+        var avail = offers.Where(c => !selSet.Contains(c)).ToList();
+        var ranked = new List<RankedOption>();
+        float vWinOut = 0.5f;
+
+        if (avail.Count <= 4)
+        {
+            LiveRunSyncState r = default;
+            FillRunBase(s, me, ref r, 3);
+            r.num_card_offers = avail.Count;
+            for (int j = 0; j < avail.Count; j++)
+            {
+                var cm = avail[j];
+                r.offer_card_ids[j] = CardIdOf(cm);
+                r.offer_card_upg[j] = (byte)(cm.IsUpgraded ? 1 : 0);
+                r.offer_card_ench_id[j] = EnchantIdOf(cm);
+                r.offer_card_ench_amt[j] = EnchantAmtOf(cm);
+                r.offer_card_rarity[j] = CardRarityByte(cm);
+            }
+            SyncLiveRun(_rsPtr, s, me, ref r, IntPtr.Zero, IntPtr.Zero, cardRewardCanReroll: canReroll ? 1 : 0);
+            e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int nc, _candActs, _candSem, _candProbs, _candLogits, out vWinOut, out _, out _);
+            for (int k = 0; k < Math.Min(nc, 64); k++)
+            {
+                int act = _candActs[k];
+                if (act >= 119 && act < 119 + avail.Count)
+                    ranked.Add(new RankedOption(CardLabel(avail[act - 119]), _candLogits[k], _candProbs[k], Card: avail[act - 119], EnvActId: act));
+                else if (act == 411 && canReroll)
+                    ranked.Add(new RankedOption("重随选牌 (Driftwood)", _candLogits[k], _candProbs[k], EnvActId: act, IsReroll: true));
+                else if (act == 123 && canSkip)
+                    ranked.Add(new RankedOption("跳过 / 献祭 / 歌颂碗", _candLogits[k], _candProbs[k], EnvActId: act, IsSkipOrDone: true));
+            }
+        }
+        else
+        {
+            // >4 offers (e.g. BrainLeech 5-pick-1, RoomFullOfCheese 8-pick-2):
+            // Score every 4-card slice relative to Skip (act==123) so ALL N cards share one exact logit scale!
+            for (int off = 0; off < avail.Count; off += 4)
+            {
+                LiveRunSyncState rB = default;
+                FillRunBase(s, me, ref rB, 3);
+                int cnt = Math.Min(4, avail.Count - off);
+                rB.num_card_offers = cnt;
+                for (int j = 0; j < cnt; j++)
+                {
+                    var cm = avail[off + j];
+                    rB.offer_card_ids[j] = CardIdOf(cm);
+                    rB.offer_card_upg[j] = (byte)(cm.IsUpgraded ? 1 : 0);
+                    rB.offer_card_ench_id[j] = EnchantIdOf(cm);
+                    rB.offer_card_ench_amt[j] = EnchantAmtOf(cm);
+                    rB.offer_card_rarity[j] = CardRarityByte(cm);
+                }
+                SyncLiveRun(_rsPtr, s, me, ref rB, IntPtr.Zero, IntPtr.Zero, cardRewardCanReroll: canReroll ? 1 : 0);
+                e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int ncB, _candActs, _candSem, _candProbs, _candLogits, out float vwB, out _, out _);
+                vWinOut = vwB;
+                float skipL = 0f;
+                for (int k = 0; k < Math.Min(ncB, 64); k++) if (_candActs[k] == 123) skipL = _candLogits[k];
+                for (int k = 0; k < Math.Min(ncB, 64); k++)
+                {
+                    int act = _candActs[k];
+                    if (act >= 119 && act < 119 + cnt)
+                    {
+                        var c = avail[off + (act - 119)];
+                        ranked.Add(new RankedOption(CardLabel(c), _candLogits[k] - skipL, 0f, Card: c, EnvActId: act));
+                    }
+                }
+            }
+            if (canSkip)
+                ranked.Add(new RankedOption("跳过 / 完成", 0f, 0f, EnvActId: 123, IsSkipOrDone: true));
+            NormalizeSoftmax(ranked);
+        }
+
+        ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
+        string topDesc = string.Join(" > ", ranked.Take(Math.Max(1, remainingPicks)).Select(o => $"{o.Label}({o.Prob:P0})"));
+        return new AdviceResult(tag, vWinOut, $"推荐(选{remainingPicks}): {topDesc} | V_win={vWinOut:P1}", ranked);
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. ScrollBoxes 2-Pick-1 Bundle Selection
+    // -------------------------------------------------------------------------
+    public static AdviceResult EvaluateBundles(
+        RunState s, Player me,
+        IReadOnlyList<IReadOnlyList<CardModel>> bundles, bool canSkip)
+    {
+        var ranked = new List<RankedOption>();
+        float vWinOut = 0.5f;
+        for (int bi = 0; bi < bundles.Count; bi++)
+        {
+            var b = bundles[bi];
+            LiveRunSyncState r = default;
+            FillRunBase(s, me, ref r, 3);
+            int cnt = Math.Min(4, b.Count);
+            r.num_card_offers = cnt;
+            for (int j = 0; j < cnt; j++)
+            {
+                var cm = b[j];
+                r.offer_card_ids[j] = CardIdOf(cm);
+                r.offer_card_upg[j] = (byte)(cm.IsUpgraded ? 1 : 0);
+                r.offer_card_ench_id[j] = EnchantIdOf(cm);
+                r.offer_card_ench_amt[j] = EnchantAmtOf(cm);
+                r.offer_card_rarity[j] = CardRarityByte(cm);
+            }
+            SyncLiveRun(_rsPtr, s, me, ref r, IntPtr.Zero, IntPtr.Zero);
+            e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int nc, _candActs, _candSem, _candProbs, _candLogits, out float vwB, out _, out _);
+            vWinOut = vwB;
+            float skipL = 0f;
+            for (int k = 0; k < Math.Min(nc, 64); k++) if (_candActs[k] == 123) skipL = _candLogits[k];
+            float sumMargin = 0f;
+            for (int k = 0; k < Math.Min(nc, 64); k++)
+            {
+                int act = _candActs[k];
+                if (act >= 119 && act < 119 + cnt) sumMargin += (_candLogits[k] - skipL);
+            }
+            string lbl = $"组合 {bi + 1}: [{string.Join(", ", b.Select(CardLabel))}]";
+            ranked.Add(new RankedOption(lbl, sumMargin, 0f, BundleIndex: bi));
+        }
+        if (canSkip) ranked.Add(new RankedOption("跳过组合", 0f, 0f, IsSkipOrDone: true));
+        NormalizeSoftmax(ranked);
+        ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
+        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "无组合";
+        return new AdviceResult("SCROLL_BOXES_BUNDLE", vWinOut, $"推荐: {topDesc} | V_win={vWinOut:P1}", ranked);
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Out-of-Combat Deck Select (Smith, Remove, Transform, Astrolabe, DollysMirror, Claws, Enchant)
+    // -------------------------------------------------------------------------
+    public static AdviceResult EvaluateDeckSelect(
+        RunState s, Player me,
+        IReadOnlyList<CardModel> candidates, IEnumerable<CardModel> alreadySelected,
+        int purposeOverride, EnchantmentModel? enchant, int enchantAmt,
+        CardSelectorPrefs prefs, ActiveSelectContext? ctx)
+    {
+        var selSet = new HashSet<CardModel>(alreadySelected, ReferenceEqualityComparer.Instance);
+        var avail = candidates.Where(c => !selSet.Contains(c)).ToList();
+
+        LiveRunSyncState r = default;
+        FillRunBase(s, me, ref r, 9);
+        string evRoomKey = ((s.CurrentRoom as EventRoom)?.CanonicalEvent?.Id.Entry ?? "").ToUpperInvariant();
+        if (evRoomKey.Length > 0 && EventIds.TryGetValue(evRoomKey, out int evDeckId))
+            r.cur_event_id = evDeckId;
+
+        if (selSet.Count > 0)
+        {
+            int nd2 = 0;
+            foreach (var c in me.Deck.Cards)
+            {
+                if (nd2 >= 64) break;
+                if (selSet.Contains(c)) continue;
+                r.deck_ids[nd2] = CardIdOf(c);
+                r.deck_upg[nd2] = (byte)(c.IsUpgraded ? 1 : 0);
+                r.deck_ench_id[nd2] = EnchantIdOf(c);
+                r.deck_ench_amt[nd2] = EnchantAmtOf(c);
+                nd2++;
+            }
+            if (nd2 > 0) r.deck_count = nd2;
+        }
+
+        string src = (ctx?.Source?.Id.Entry ?? "").ToUpperInvariant();
+        string pk = (ctx?.PromptKey ?? prefs.Prompt?.LocEntryKey ?? "").ToUpperInvariant();
+        string pm = (ctx?.Method ?? "").ToUpperInvariant();
+        int purpose = purposeOverride;
+        if (purpose <= 0)
+        {
+            if (src.Contains("CLAWS") || E2Ev3ScreenHooks.ActiveRelic is Claws) purpose = 7;
+            else if (src.Contains("DOLLY") || src.Contains("MIRROR") || E2Ev3ScreenHooks.ActiveRelic is DollysMirror || pk.Contains("DUP") || pm.Contains("DUP")) purpose = 4;
+            else if (pk == "TO_REMOVE" || pm.Contains("REMOV")) purpose = 2;
+            else if (pk == "TO_TRANSFORM" || pm.Contains("TRANSFORM")) purpose = (src.Contains("ASTROLABE") || E2Ev3ScreenHooks.ActiveRelic is Astrolabe) ? 6 : 3;
+            else if (pk == "TO_ENCHANT" || pm.Contains("ENCHANT") || enchant != null || ctx?.Enchantment != null) purpose = 5;
+            else if (pk == "TO_UPGRADE" || pm.Contains("UPGRADE")) purpose = 1;
+            else if (evRoomKey == "WOOD_CARVINGS" || evRoomKey == "MORPHIC_GROVE") purpose = 3;
+            else if (s.CurrentRoom is MerchantRoom || evRoomKey == "SPIRIT_GRAFTER" || evRoomKey == "ZEN_WEAVER" || evRoomKey == "WHISPERING_HOLLOW") purpose = 2;
+            else purpose = 1;
+        }
+        var effEnch = enchant ?? ctx?.Enchantment;
+        if (purpose == 5)
+        {
+            if (effEnch != null && E2Ev3Ids.Enchants.TryGetValue(effEnch.Id.Entry, out int eid))
+            {
+                r.deck_sel_ench_id = eid;
+                int rawAmt = enchantAmt > 0 ? enchantAmt : (ctx?.EnchantmentAmount > 0 ? ctx.EnchantmentAmount : effEnch.Amount);
+                r.deck_sel_ench_amt = Math.Clamp(Math.Max(1, rawAmt), 1, 255);
+            }
+            else if (evRoomKey == "SPIRALING_WHIRLPOOL" && E2Ev3Ids.Enchants.TryGetValue("SPIRAL", out int spId))
+            {
+                r.deck_sel_ench_id = spId;
+                r.deck_sel_ench_amt = 1;
+            }
+            else if (evRoomKey == "SELF_HELP_BOOK")
+            {
+                var firstType = avail.FirstOrDefault()?.Type;
+                string shEnch = firstType == CardType.Attack ? "SHARP" : (firstType == CardType.Power ? "SWIFT" : "NIMBLE");
+                if (E2Ev3Ids.Enchants.TryGetValue(shEnch, out int shId))
+                {
+                    r.deck_sel_ench_id = shId;
+                    r.deck_sel_ench_amt = 2;
+                }
+            }
+        }
+        r.deck_sel_purpose = purpose;
+        r.deck_sel_remaining = Math.Clamp(prefs.MaxSelect - selSet.Count, 1, 16);
+
+        SyncLiveRun(_rsPtr, s, me, ref r, IntPtr.Zero, IntPtr.Zero);
+        e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int nc, _candActs, _candSem, _candProbs, _candLogits, out float vWin, out _, out _);
+
+        var ranked = new List<RankedOption>();
+        for (int k = 0; k < Math.Min(nc, 64); k++)
+        {
+            int act = _candActs[k];
+            if (act == 412)
+            {
+                ranked.Add(new RankedOption("完成 / 停止变化 (Claws)", _candLogits[k], _candProbs[k], EnvActId: act, IsSkipOrDone: true));
+            }
+            else if (act >= 200 && act <= 259 &&
+                     e2e_v2_get_deck_group(_rsPtr, act - 200, out int cid, out int upg, out int geid, out _, out _, out _) != 0)
+            {
+                var match = avail.FirstOrDefault(c => CardIdOf(c) == cid && (c.IsUpgraded ? 1 : 0) == upg && EnchantIdOf(c) == geid)
+                    ?? avail.FirstOrDefault(c => CardIdOf(c) == cid && (c.IsUpgraded ? 1 : 0) == upg);
+                if (match != null)
+                    ranked.Add(new RankedOption(CardLabel(match), _candLogits[k], _candProbs[k], Card: match, EnvActId: act));
+            }
+        }
+        ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
+        string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : "无候选";
+        return new AdviceResult($"DECK_SELECT(p={purpose},剩{r.deck_sel_remaining})", vWin, $"推荐: {topDesc} | V_win={vWin:P1}", ranked);
+    }
+
+    static void NormalizeSoftmax(List<RankedOption> items)
+    {
+        if (items.Count == 0) return;
+        float maxS = items.Max(x => x.Score);
+        double sum = 0.0;
+        var exps = new double[items.Count];
+        for (int i = 0; i < items.Count; i++) { exps[i] = Math.Exp(items[i].Score - maxS); sum += exps[i]; }
+        for (int i = 0; i < items.Count; i++)
+            items[i] = items[i] with { Prob = (float)(exps[i] / Math.Max(1e-12, sum)) };
+    }
+}

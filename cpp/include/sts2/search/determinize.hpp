@@ -1,0 +1,590 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include "sts2/obs/obs_encoder.hpp"
+
+namespace sts2::search {
+
+inline bool card_instance_less(const CardInstance& a, const CardInstance& b) noexcept {
+    if (a.id != b.id) return static_cast<uint16_t>(a.id) < static_cast<uint16_t>(b.id);
+    if (a.sort_key != b.sort_key) return a.sort_key < b.sort_key;
+    if (a.flags != b.flags) return a.flags < b.flags;
+    if (a.cost_override != b.cost_override) return a.cost_override < b.cost_override;
+    if (a.cost_override_base_cnt != b.cost_override_base_cnt) return a.cost_override_base_cnt < b.cost_override_base_cnt;
+    if (a.cost_delta_turn != b.cost_delta_turn) return a.cost_delta_turn < b.cost_delta_turn;
+    if (a.cost_delta_until_played != b.cost_delta_until_played) return a.cost_delta_until_played < b.cost_delta_until_played;
+    if (a.enchant_id != b.enchant_id) return a.enchant_id < b.enchant_id;
+    if (a.enchant_amt != b.enchant_amt) return a.enchant_amt < b.enchant_amt;
+    if (a.enchant_flags != b.enchant_flags) return a.enchant_flags < b.enchant_flags;
+    if (a.afflictions != b.afflictions) return a.afflictions < b.afflictions;
+    if (a.misc != b.misc) return a.misc < b.misc;
+    return a.enchant_extra < b.enchant_extra;
+}
+
+// ============================================================================
+// Strict No-S/L Determinized RunState Clone
+//   - Copies full RunState via POD memcpy
+//   - Replaces ALL 17 RNG streams (6 macro + 5 combat + MAX_ENEMIES=6 enemy ai_rng)
+//   - Canonical-sorts draw pile BEFORE shuffling with determinized shuffle_rng so
+//     output is BIT-EXACTLY invariant to any hidden draw order or hidden RNG state!
+//   - Safely remaps CHOICE_DROPLET_PRECOG draw-pile candidate indices if active
+// ============================================================================
+inline void run_clone_determinized_strict_v3(const RunState& src, RunState& dst, uint64_t new_seed) noexcept {
+    std::memcpy(&dst, &src, sizeof(RunState));
+    uint64_t s = new_seed;
+    dst.map_rng.seed(Rng::splitmix64(s));
+    dst.encounter_rng.seed(Rng::splitmix64(s));
+    dst.reward_rng.seed(Rng::splitmix64(s));
+    dst.shop_rng.seed(Rng::splitmix64(s));
+    dst.event_rng.seed(Rng::splitmix64(s));
+    dst.combat_seed_rng.seed(Rng::splitmix64(s));
+
+    if (dst.phase == PHASE_COMBAT) {
+        const uint64_t cs = Rng::splitmix64(s);
+        dst.combat.shuffle_rng.seed(cs);
+        dst.combat.combat_rng.seed(cs ^ 0x9E3779B97F4A7C15ULL);
+        dst.combat.monster_ai_rng.seed(cs ^ 0xBF58476D1CE4E5B9ULL);
+        dst.combat.target_rng.seed(cs ^ 0x94D049BB133111EBULL);
+        dst.combat.card_select_rng.seed(cs ^ 0xD6E8FEB86659FD93ULL);
+        for (int e = 0; e < MAX_ENEMIES; ++e) {
+            dst.combat.enemies[e].ai_rng.seed(Rng::splitmix64(s));
+        }
+
+        auto& draw = dst.combat.player.draw;
+        const int n = static_cast<int>(draw.count);
+        if (n > 1) {
+            if (dst.combat.choice.mode == CHOICE_DROPLET_PRECOG) {
+                uint8_t order[MAX_PILE];
+                uint8_t inv_perm[MAX_PILE];
+                for (int i = 0; i < n; ++i) order[i] = static_cast<uint8_t>(i);
+                std::sort(order, order + n, [&](uint8_t a, uint8_t b) {
+                    return card_instance_less(draw.cards[a], draw.cards[b]);
+                });
+                dst.combat.shuffle_rng.unstable_shuffle(order, n);
+                CardInstance tmp[MAX_PILE];
+                for (int i = 0; i < n; ++i) {
+                    tmp[i] = draw.cards[order[i]];
+                    inv_perm[order[i]] = static_cast<uint8_t>(i);
+                }
+                std::memcpy(draw.cards, tmp, static_cast<size_t>(n) * sizeof(CardInstance));
+                for (int k = 0; k < dst.combat.choice.num_candidates && k < MAX_CHOICE_CANDS; ++k) {
+                    uint8_t old_idx = dst.combat.choice.candidates[k];
+                    if (old_idx < n) {
+                        dst.combat.choice.candidates[k] = inv_perm[old_idx];
+                    }
+                }
+            } else {
+                std::sort(draw.cards, draw.cards + n, card_instance_less);
+                dst.combat.shuffle_rng.unstable_shuffle(draw.cards, n);
+            }
+        }
+        // Zero unused tail slots so memcmp / determinized state never depends on stale tail bytes
+        if (n < MAX_PILE) {
+            std::memset(draw.cards + n, 0, static_cast<size_t>(MAX_PILE - n) * sizeof(CardInstance));
+        }
+    }
+}
+
+inline float state_hp_frac(const RunState& r) noexcept {
+    const int16_t hp = (r.phase == PHASE_COMBAT && !r.done) ? r.combat.player.hp : r.hp;
+    const int16_t mhp = std::max<int16_t>(1, (r.phase == PHASE_COMBAT && !r.done) ? r.combat.player.max_hp : r.max_hp);
+    return std::clamp(static_cast<float>(hp) / static_cast<float>(mhp), 0.0f, 1.0f);
+}
+
+inline uint8_t room_kind_of(const RunState& r) noexcept {
+    if (r.current_room_type == MPT_BOSS) return 2;
+    if (r.current_room_type == MPT_ELITE) return 1;
+    return 0;
+}
+
+struct FailedCombatSnapV3 {
+    RunState state;          // Exact RunState at Turn 1 of the failed combat
+    int32_t  orig_env_idx = 0;
+    uint8_t  act = 1;
+    uint8_t  room_kind = 0;  // 0=Monster, 1=Elite, 2=Boss
+    uint8_t  boss_stage = 0; // 0=Boss 1 (or non-boss), 1=Act 3 Boss 2
+    uint8_t  enc_idx = 0;
+    uint8_t  floor = 0;
+    uint8_t  _pad[3] = {};
+};
+
+// ============================================================================
+// Canonical 64-bit Zobrist / SplitMix64 Hashing (Within-World TT, Lethal, Loop FF)
+// ============================================================================
+inline uint64_t smix64(uint64_t x) noexcept {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+inline void hash_combine(uint64_t& h, uint64_t v) noexcept {
+    h = smix64(h ^ smix64(v));
+}
+
+// Canonical card hash ignoring `sort_key` (which only breaks StableShuffle ties).
+inline uint64_t hash_card_canonical(const CardInstance& c) noexcept {
+    const uint64_t w0 =
+        (static_cast<uint64_t>(static_cast<uint16_t>(c.id))) |
+        (static_cast<uint64_t>(static_cast<uint8_t>(c.cost_override)) << 16) |
+        (static_cast<uint64_t>(static_cast<uint8_t>(c.cost_delta_turn)) << 24) |
+        (static_cast<uint64_t>(static_cast<uint8_t>(c.cost_delta_until_played)) << 32) |
+        (static_cast<uint64_t>(c.flags) << 40) |
+        (static_cast<uint64_t>(c.enchant_id) << 48) |
+        (static_cast<uint64_t>(c.enchant_amt) << 56);
+    const uint64_t w1 =
+        (static_cast<uint64_t>(c.enchant_flags)) |
+        (static_cast<uint64_t>(c.afflictions) << 8) |
+        (static_cast<uint64_t>(static_cast<uint16_t>(c.misc)) << 16) |
+        (static_cast<uint64_t>(static_cast<uint16_t>(c.enchant_extra)) << 32) |
+        (static_cast<uint64_t>(c.cost_override_base_cnt) << 48);
+    return smix64(w0 ^ smix64(w1 ^ 0x517CC1B727220A95ULL));
+}
+
+inline bool card_canonical_eq(const CardInstance& a, const CardInstance& b) noexcept {
+    return a.id == b.id &&
+           a.cost_override == b.cost_override &&
+           a.cost_override_base_cnt == b.cost_override_base_cnt &&
+           a.cost_delta_turn == b.cost_delta_turn &&
+           a.cost_delta_until_played == b.cost_delta_until_played &&
+           a.flags == b.flags &&
+           a.enchant_id == b.enchant_id &&
+           a.enchant_amt == b.enchant_amt &&
+           a.enchant_flags == b.enchant_flags &&
+           a.afflictions == b.afflictions &&
+           a.misc == b.misc &&
+           a.enchant_extra == b.enchant_extra;
+}
+
+// Order-independent multiset hash (both sum and xor of mixed item hashes -> duplicate-safe!).
+inline uint64_t hash_pile_multiset(const CardInstance* cards, uint8_t count) noexcept {
+    uint64_t sum_acc = 0;
+    uint64_t xor_acc = 0;
+    for (int i = 0; i < count; ++i) {
+        const uint64_t ch = hash_card_canonical(cards[i]);
+        sum_acc += ch;
+        xor_acc ^= smix64(ch ^ 0xD6E8FEB86659FD93ULL);
+    }
+    return smix64((static_cast<uint64_t>(count) << 48) ^ sum_acc ^ smix64(xor_acc));
+}
+
+// Order-sensitive sequence hash (used for `draw` pile within a determinized world).
+inline uint64_t hash_pile_ordered(const CardInstance* cards, uint8_t count) noexcept {
+    uint64_t h = smix64(static_cast<uint64_t>(count) ^ 0xA0761D6478BD642FULL);
+    for (int i = 0; i < count; ++i) {
+        h = smix64(h ^ hash_card_canonical(cards[i]) ^ (static_cast<uint64_t>(i + 1) * 0x9E3779B97F4A7C15ULL));
+    }
+    return h;
+}
+
+// Order-independent hash of PowerMap (PowerMap::slots order can differ between equivalent paths).
+inline uint64_t hash_power_map(const PowerMap& pm) noexcept {
+    uint64_t sum_acc = 0;
+    uint64_t xor_acc = 0;
+    uint32_t nz = 0;
+    for (int i = 0; i < pm.count; ++i) {
+        const PowerSlot& ps = pm.slots[i];
+        if (ps.id == PowerId::NONE || ps.amount == 0) continue;
+        nz++;
+        const uint64_t w =
+            static_cast<uint64_t>(static_cast<uint16_t>(ps.id)) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(ps.amount)) << 16) |
+            (static_cast<uint64_t>(ps.skip_next_tick) << 32);
+        const uint64_t ph = smix64(w ^ 0xE7037ED1A0B428DBULL);
+        sum_acc += ph;
+        xor_acc ^= smix64(ph ^ 0x8EBC6AF09C88C6E3ULL);
+    }
+    return smix64((static_cast<uint64_t>(nz) << 48) ^ sum_acc ^ smix64(xor_acc));
+}
+
+inline int32_t sum_alive_enemy_hp(const CombatState& s) noexcept {
+    int32_t tot = 0;
+    for (int i = 0; i < s.num_enemies && i < MAX_ENEMIES; ++i) {
+        if (s.enemies[i].alive) tot += static_cast<int32_t>(s.enemies[i].hp);
+    }
+    return tot;
+}
+
+inline int32_t sum_alive_enemy_hp_and_block(const CombatState& s) noexcept {
+    int32_t tot = 0;
+    for (int i = 0; i < s.num_enemies && i < MAX_ENEMIES; ++i) {
+        if (s.enemies[i].alive) {
+            tot += static_cast<int32_t>(s.enemies[i].hp) + static_cast<int32_t>(s.enemies[i].block);
+        }
+    }
+    return tot;
+}
+
+inline int count_targetable_alive_enemies(const CombatState& s) noexcept {
+    int c = 0;
+    for (int i = 0; i < s.num_enemies && i < MAX_ENEMIES; ++i) {
+        if (s.enemies[i].alive && !(s.enemies[i].flags & EF_REVIVING)) c++;
+    }
+    return c;
+}
+
+inline uint64_t hash_combat_enemies(const CombatState& s) noexcept {
+    uint64_t h = smix64(static_cast<uint64_t>(s.num_enemies) ^ 0x589965CC75374CC3ULL);
+    for (int i = 0; i < s.num_enemies && i < MAX_ENEMIES; ++i) {
+        const EnemyState& e = s.enemies[i];
+        const uint64_t e0 =
+            static_cast<uint64_t>(static_cast<uint16_t>(e.id)) |
+            (static_cast<uint64_t>(e.alive) << 16) |
+            (static_cast<uint64_t>(e.move_state) << 24) |
+            (static_cast<uint64_t>(e.intent_type) << 32) |
+            (static_cast<uint64_t>(e.stunned) << 40) |
+            (static_cast<uint64_t>(e.hit_this_turn) << 48) |
+            (static_cast<uint64_t>(e.phase) << 56);
+        const uint64_t e1 =
+            static_cast<uint64_t>(static_cast<uint16_t>(e.hp)) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(e.max_hp)) << 16) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(e.block)) << 32) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(e.intent_dmg)) << 48);
+        const uint64_t e2 =
+            static_cast<uint64_t>(e.flags) |
+            (static_cast<uint64_t>(e.flags2) << 8) |
+            (static_cast<uint64_t>(e.counter) << 16) |
+            (static_cast<uint64_t>(e.revive_timer) << 24) |
+            (static_cast<uint64_t>(e.intent_hits) << 32) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(e.hp_lost_this_turn)) << 40) |
+            (static_cast<uint64_t>(e.turn_order) << 56);
+        const uint64_t e3 =
+            static_cast<uint64_t>(static_cast<uint16_t>(e.saved_steam_dmg)) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(e.stolen_stat)) << 16) |
+            (static_cast<uint64_t>(e.slot_idx) << 32);
+        hash_combine(h, e0);
+        hash_combine(h, e1);
+        hash_combine(h, e2);
+        hash_combine(h, e3);
+        if (e.alive || (e.flags & (EF_REVIVING | EF_ABOUT_TO_BLOW))) {
+            hash_combine(h, hash_power_map(e.powers));
+            if (e.stolen_card.id != CardId::NONE) {
+                hash_combine(h, hash_card_canonical(e.stolen_card));
+            }
+        }
+    }
+    return h;
+}
+
+// Full canonical within-world combat state hash (for Zobrist DAG TT & TurnBeam).
+// Includes round_num, cards_played_turn, potions_used_combat -> monotone DAG rank!
+inline uint64_t hash_combat_state_full(const RunState& r) noexcept {
+    const CombatState& s = r.combat;
+    const PlayerState& p = s.player;
+    uint64_t h = 0x243F6A8885A308D3ULL;
+
+    const uint64_t meta_w =
+        static_cast<uint64_t>(r.phase) |
+        (static_cast<uint64_t>(r.done) << 8) |
+        (static_cast<uint64_t>(r.won) << 16) |
+        (static_cast<uint64_t>(r.act) << 24) |
+        (static_cast<uint64_t>(r.boss_stage) << 32) |
+        (static_cast<uint64_t>(s.round_num) << 40) |
+        (static_cast<uint64_t>(static_cast<uint16_t>(r.gold)) << 48);
+    hash_combine(h, meta_w);
+
+    const uint64_t p0 =
+        static_cast<uint64_t>(static_cast<uint16_t>(p.hp)) |
+        (static_cast<uint64_t>(static_cast<uint16_t>(p.max_hp)) << 16) |
+        (static_cast<uint64_t>(static_cast<uint16_t>(p.block)) << 32) |
+        (static_cast<uint64_t>(static_cast<uint8_t>(p.energy)) << 48) |
+        (static_cast<uint64_t>(static_cast<uint8_t>(p.max_energy)) << 56);
+    const uint64_t p1 =
+        static_cast<uint64_t>(p.cards_played_turn) |
+        (static_cast<uint64_t>(p.attacks_played_turn) << 16) |
+        (static_cast<uint64_t>(p.times_damaged_combat) << 32) |
+        (static_cast<uint64_t>(p.hp_lost_dmg_turn) << 48);
+    const uint64_t p2 =
+        static_cast<uint64_t>(p.exhausted_this_turn) |
+        (static_cast<uint64_t>(p.lost_hp_this_turn) << 8) |
+        (static_cast<uint64_t>(p.block_cards_this_turn) << 16) |
+        (static_cast<uint64_t>(p.juggling_attacks) << 24) |
+        (static_cast<uint64_t>(p.bound_played_turn) << 32) |
+        (static_cast<uint64_t>(p.bound_cards_remaining) << 40) |
+        (static_cast<uint64_t>(p.skills_played_turn) << 48) |
+        (static_cast<uint64_t>(p.withering_counter) << 56);
+    const uint64_t p3 =
+        static_cast<uint64_t>(p.relic_flags) |
+        (static_cast<uint64_t>(p.relic_flags2) << 16) |
+        (static_cast<uint64_t>(p.nunchaku_ctr) << 24) |
+        (static_cast<uint64_t>(p.pen_nib_ctr) << 32) |
+        (static_cast<uint64_t>(p.happy_flower_ctr) << 40) |
+        (static_cast<uint64_t>(p.tuning_fork_ctr) << 48) |
+        (static_cast<uint64_t>(p.iron_club_ctr) << 56);
+    const uint64_t p4 =
+        static_cast<uint64_t>(p.kusarigama_ctr) |
+        (static_cast<uint64_t>(p.rainbow_mask_turn) << 8) |
+        (static_cast<uint64_t>(p.joss_paper_ctr) << 16) |
+        (static_cast<uint64_t>(p.potions_used_combat) << 24) |
+        (static_cast<uint64_t>(p.potions_held_count) << 32) |
+        (static_cast<uint64_t>(p.soldiers_stew_stacks) << 40) |
+        (static_cast<uint64_t>(p.next_turn_block) << 48) |
+        (static_cast<uint64_t>(static_cast<uint8_t>(p.facing_enemy)) << 56);
+    const uint64_t p5 =
+        static_cast<uint64_t>(p.art_of_war_ready) |
+        (static_cast<uint64_t>(p.pocketwatch_ready) << 8) |
+        (static_cast<uint64_t>(p.pendulum_ctr) << 16) |
+        (static_cast<uint64_t>(static_cast<uint8_t>(p.tender_lost_turn)) << 24) |
+        (static_cast<uint64_t>(p.aeonglass_intensity) << 32) |
+        (static_cast<uint64_t>(p.stars) << 40) |
+        (static_cast<uint64_t>(s.seal_gold_spent) << 48) |
+        (static_cast<uint64_t>(s.choice.mode) << 56);
+    const uint64_t p6 =
+        static_cast<uint64_t>(p.paels_legion_cd) |
+        (static_cast<uint64_t>(p.pollinous_core_ctr) << 8) |
+        (static_cast<uint64_t>(s.debt_gold_lost) << 16) |
+        (static_cast<uint64_t>(p.fake_happy_flower_ctr) << 32) |
+        (static_cast<uint64_t>(p.manual_cards_played_turn) << 40) |
+        (static_cast<uint64_t>(p.cards_played_combat) << 48) |
+        (static_cast<uint64_t>(s.turn_start_stage) << 56);
+    const uint64_t p7 =
+        static_cast<uint64_t>(p.history_last_atk_packed) |
+        (static_cast<uint64_t>(s.hand_of_greed_gold) << 16) |
+        (static_cast<uint64_t>(p.crimson_self_dmg) << 32) |
+        (static_cast<uint64_t>(p.inferno_self_dmg) << 40) |
+        (static_cast<uint64_t>(s.turn_start_extra_turn) << 48) |
+        (static_cast<uint64_t>(s.turn_start_tot_draw) << 56);
+    hash_combine(h, p0);
+    hash_combine(h, p1);
+    hash_combine(h, p6);
+    hash_combine(h, p7);
+    hash_combine(h, p2);
+    hash_combine(h, p3);
+    hash_combine(h, p4);
+    hash_combine(h, p5);
+
+    uint64_t pot_w = 0;
+    for (int i = 0; i < MAX_POTIONS; ++i) {
+        pot_w = smix64(pot_w ^ (static_cast<uint64_t>(static_cast<uint16_t>(p.potions[i])) + static_cast<uint64_t>(i) * 131ULL));
+    }
+    hash_combine(h, pot_w);
+    hash_combine(h, hash_power_map(p.powers));
+    hash_combine(h, hash_pile_multiset(p.hand.cards, p.hand.count));
+    hash_combine(h, hash_pile_ordered(p.draw.cards, p.draw.count));
+    hash_combine(h, hash_pile_multiset(p.discard.cards, p.discard.count));
+    hash_combine(h, hash_pile_multiset(p.exhaust.cards, p.exhaust.count));
+    hash_combine(h, hash_combat_enemies(s));
+    if (p.character == CHAR_SILENT || p.nightmare_count > 0) {
+        const uint64_t psil =
+            static_cast<uint64_t>(p.silent_relic_mask) |
+            (static_cast<uint64_t>(p.cards_drawn_combat) << 16) |
+            (static_cast<uint64_t>(p.shivs_played_turn) << 32) |
+            (static_cast<uint64_t>(p.discards_this_turn) << 40) |
+            (static_cast<uint64_t>(p.sly_triggered_turn) << 48) |
+            (static_cast<uint64_t>(p.nightmare_count) << 56);
+        hash_combine(h, psil);
+        for (int ni = 0; ni < p.nightmare_count && ni < MAX_NIGHTMARE_SLOTS; ++ni) {
+            hash_combine(h, hash_card_canonical(p.nightmare_slots[ni].card) ^ (static_cast<uint64_t>(p.nightmare_slots[ni].copies) << 56));
+        }
+    }
+    return h;
+}
+
+// Canonical (hand_multiset, ordered_draw, discard_multiset) hash for Infinite-Loop Detector.
+// Draw pile MUST be ordered so a cycle that relies on a specific top-of-draw order is genuinely repeatable!
+inline uint64_t hash_loop_piles(const CombatState& s) noexcept {
+    uint64_t h = hash_pile_multiset(s.player.hand.cards, s.player.hand.count);
+    hash_combine(h, hash_pile_ordered(s.player.draw.cards, s.player.draw.count));
+    hash_combine(h, hash_pile_multiset(s.player.discard.cards, s.player.discard.count));
+    return h;
+}
+
+// Fast canonical hash for 1-Turn Deterministic Lethal Solver (draw never changes in lethal DFS).
+inline uint64_t hash_lethal_state(const CombatState& s) noexcept {
+    const PlayerState& p = s.player;
+    uint64_t h = 0x13198A2E03707344ULL;
+    const uint64_t p0 =
+        static_cast<uint64_t>(static_cast<uint16_t>(p.hp)) |
+        (static_cast<uint64_t>(static_cast<uint16_t>(p.max_hp)) << 16) |
+        (static_cast<uint64_t>(static_cast<uint16_t>(p.block)) << 32) |
+        (static_cast<uint64_t>(static_cast<uint8_t>(p.energy)) << 48) |
+        (static_cast<uint64_t>(p.cards_played_turn & 0xFFu) << 56);
+    const uint64_t p1 =
+        static_cast<uint64_t>(p.attacks_played_turn & 0xFFu) |
+        (static_cast<uint64_t>(p.skills_played_turn) << 8) |
+        (static_cast<uint64_t>(p.bound_played_turn) << 16) |
+        (static_cast<uint64_t>(p.juggling_attacks) << 24) |
+        (static_cast<uint64_t>(p.lost_hp_this_turn) << 32) |
+        (static_cast<uint64_t>(p.exhausted_this_turn) << 40) |
+        (static_cast<uint64_t>(p.nunchaku_ctr) << 48) |
+        (static_cast<uint64_t>(p.pen_nib_ctr) << 56);
+    const uint64_t p2 =
+        static_cast<uint64_t>(p.relic_flags) |
+        (static_cast<uint64_t>(p.relic_flags2) << 16) |
+        (static_cast<uint64_t>(p.tuning_fork_ctr) << 24) |
+        (static_cast<uint64_t>(p.iron_club_ctr) << 32) |
+        (static_cast<uint64_t>(p.kusarigama_ctr) << 40) |
+        (static_cast<uint64_t>(p.rainbow_mask_turn) << 48) |
+        (static_cast<uint64_t>(p.withering_counter) << 56);
+    const uint64_t p3 =
+        static_cast<uint64_t>(p.paels_legion_cd) |
+        (static_cast<uint64_t>(p.manual_cards_played_turn) << 8) |
+        (static_cast<uint64_t>(static_cast<uint8_t>(p.facing_enemy)) << 16) |
+        (static_cast<uint64_t>(p.draw.count) << 24);
+    hash_combine(h, p0);
+    hash_combine(h, p1);
+    hash_combine(h, p2);
+    hash_combine(h, p3);
+    hash_combine(h, hash_power_map(p.powers));
+    hash_combine(h, hash_pile_multiset(p.hand.cards, p.hand.count));
+    hash_combine(h, hash_pile_multiset(p.discard.cards, p.discard.count));
+    hash_combine(h, hash_pile_multiset(p.exhaust.cards, p.exhaust.count));
+    hash_combine(h, hash_combat_enemies(s));
+    if (p.character == CHAR_SILENT || p.nightmare_count > 0) {
+        const uint64_t psil =
+            static_cast<uint64_t>(p.silent_relic_mask) |
+            (static_cast<uint64_t>(p.cards_drawn_combat) << 16) |
+            (static_cast<uint64_t>(p.shivs_played_turn) << 32) |
+            (static_cast<uint64_t>(p.discards_this_turn) << 40) |
+            (static_cast<uint64_t>(p.sly_triggered_turn) << 48) |
+            (static_cast<uint64_t>(p.nightmare_count) << 56);
+        hash_combine(h, psil);
+        for (int ni = 0; ni < p.nightmare_count && ni < MAX_NIGHTMARE_SLOTS; ++ni) {
+            hash_combine(h, hash_card_canonical(p.nightmare_slots[ni].card) ^ (static_cast<uint64_t>(p.nightmare_slots[ni].copies) << 56));
+        }
+    }
+    return h;
+}
+
+// ============================================================================
+// Anti-Infinite Mechanic Detector (STS2 v0.114.0 exact powers & relics)
+// ============================================================================
+inline bool has_anti_infinite_mechanic(const CombatState& s) noexcept {
+    const PlayerState& p = s.player;
+    // Card-play caps / draw blocks / random costs on player
+    if (p.relic_mask2 & (RF2_VELVET_CHOKER | RF2_FIDDLE)) return true;
+
+    for (int pi = 0; pi < p.powers.count; ++pi) {
+        const PowerSlot& ps = p.powers.slots[pi];
+        if (ps.amount <= 0) continue;
+        switch (ps.id) {
+            case PowerId::RINGING_POWER:
+            case PowerId::SLOTH_POWER:
+            case PowerId::SMOGGY_POWER:
+            case PowerId::CHAINS_OF_BINDING_POWER:
+            case PowerId::TENDER_POWER:
+            case PowerId::CONFUSED_POWER:
+            case PowerId::NO_DRAW_POWER:
+            case PowerId::HEX_POWER:
+            case PowerId::TANGLED_POWER:
+                return true;
+            default:
+                break;
+        }
+    }
+
+    // Normality curse or Slither enchantment in hand/draw/discard blocks safe infinite
+    auto pile_has_blocker = [](const CardInstance* cards, uint8_t n) noexcept -> bool {
+        for (int i = 0; i < n; ++i) {
+            if (cards[i].id == CardId::NORMALITY ||
+                cards[i].id == CardId::ENTHRALLED ||
+                cards[i].enchant_id == static_cast<uint8_t>(EnchantId::SLITHER)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (pile_has_blocker(p.hand.cards, p.hand.count) ||
+        pile_has_blocker(p.draw.cards, p.draw.count) ||
+        pile_has_blocker(p.discard.cards, p.discard.count)) {
+        return true;
+    }
+
+    // Enemy thorns, per-turn damage cap, card-play punishments, or multi-phase revives
+    for (int i = 0; i < s.num_enemies && i < MAX_ENEMIES; ++i) {
+        const EnemyState& e = s.enemies[i];
+        if (e.flags & (EF_REVIVING | EF_ABOUT_TO_BLOW)) return true;
+        if (!e.alive) continue;
+        for (int pi = 0; pi < e.powers.count; ++pi) {
+            const PowerSlot& ps = e.powers.slots[pi];
+            if (ps.amount <= 0) continue;
+            switch (ps.id) {
+                case PowerId::THORNS_POWER:
+                case PowerId::WITHERING_PRESENCE_POWER:
+                case PowerId::HARDENED_SHELL_POWER:
+                case PowerId::PAINFUL_STABS_POWER:
+                case PowerId::PERSONAL_HIVE_POWER:
+                case PowerId::VITAL_SPARK_POWER:
+                case PowerId::GALVANIC_POWER:
+                case PowerId::ADAPTABLE_POWER:
+                case PowerId::REATTACH_POWER:
+                case PowerId::ILLUSION_POWER:
+                case PowerId::STEAM_ERUPTION_POWER:
+                case PowerId::SLIPPERY_POWER:
+                case PowerId::STOCK_POWER:
+                case PowerId::INFESTED_POWER:
+                case PowerId::SURPRISE_POWER:
+                    return true;
+                default:
+                    break;
+            }
+        }
+    }
+    return false;
+}
+
+// ============================================================================
+// Exact Strict No-S/L Deterministic Non-Draw / Non-Random Step Verification
+// ============================================================================
+inline bool draw_pile_untouched(const CardPile<MAX_PILE>& prev, const CardPile<MAX_PILE>& next) noexcept {
+    if (next.count < prev.count) return false;
+    if (prev.count == 0) return true;
+    const size_t bytes = static_cast<size_t>(prev.count) * sizeof(CardInstance);
+    if (next.count == prev.count) {
+        return std::memcmp(prev.cards, next.cards, bytes) == 0;
+    }
+    const int delta = static_cast<int>(next.count) - static_cast<int>(prev.count);
+    return (std::memcmp(prev.cards, next.cards + delta, bytes) == 0) ||
+           (std::memcmp(prev.cards, next.cards, bytes) == 0);
+}
+
+inline bool step_used_nondet_rng(const CombatState& prev, const CombatState& next, int alive_before) noexcept {
+    if (prev.shuffle_rng.counter != next.shuffle_rng.counter) return true;
+    if (prev.combat_rng.counter != next.combat_rng.counter) return true;
+    if (prev.monster_ai_rng.counter != next.monster_ai_rng.counter) return true;
+    if (prev.card_select_rng.counter != next.card_select_rng.counter) return true;
+    if (prev.target_rng.counter != next.target_rng.counter) {
+        const int alive_after = count_targetable_alive_enemies(next);
+        if (alive_before > 1 || alive_after > 1 || next.num_enemies != prev.num_enemies) return true;
+    }
+    for (int e = 0; e < MAX_ENEMIES; ++e) {
+        if (prev.enemies[e].ai_rng.counter != next.enemies[e].ai_rng.counter) return true;
+    }
+    return false;
+}
+
+inline void sanitize_combat_for_strict_det(CombatState& s) noexcept {
+    // Destroy ALL hidden RNG state and hidden draw-pile ordering before any deterministic solver runs!
+    s.shuffle_rng.seed(0x5A5A5A5A5A5A5A5AULL);
+    s.combat_rng.seed(0x5A5A5A5A5A5A5A5BULL);
+    s.monster_ai_rng.seed(0x5A5A5A5A5A5A5A5CULL);
+    s.target_rng.seed(0x5A5A5A5A5A5A5A5DULL);
+    s.card_select_rng.seed(0x5A5A5A5A5A5A5A5EULL);
+    for (int e = 0; e < MAX_ENEMIES; ++e) {
+        s.enemies[e].ai_rng.seed(0x5A5A5A5A5A5A5A60ULL + static_cast<uint64_t>(e));
+    }
+    auto& draw = s.player.draw;
+    if (draw.count > 1) {
+        std::sort(draw.cards, draw.cards + draw.count, card_instance_less);
+    }
+    if (draw.count < MAX_PILE) {
+        std::memset(draw.cards + draw.count, 0, static_cast<size_t>(MAX_PILE - draw.count) * sizeof(CardInstance));
+    }
+}
+
+inline bool has_usable_combat_potion(const CombatState& s) noexcept {
+    if (!s.potions_enabled || s.done || s.choice.mode != CHOICE_NONE) return false;
+    const int lim = std::min<int>(s.player.potion_slots, MAX_POTIONS);
+    for (int sl = 0; sl < lim; ++sl) {
+        const PotionId pid = s.player.potions[sl];
+        if (pid == PotionId::NONE) continue;
+        const PotionMeta pm = get_potion_meta(pid);
+        if (pm.usable_in_combat) return true;
+    }
+    return false;
+}
+
+
+} // namespace sts2::search

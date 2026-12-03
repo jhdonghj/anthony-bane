@@ -1,0 +1,226 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#include "sts2/obs/obs_encoder.hpp"
+#include "sts2/core/thread_pool.hpp"
+
+namespace sts2 {
+
+struct PracticeSnapshotV3 {
+    RunState state;
+    uint8_t  room_kind = 0;
+    uint8_t  enc_idx = 0;
+    uint8_t  is_failure = 0;
+    uint8_t  event_combat_mode = 0;
+};
+
+struct SnapshotPoolV3 {
+    static constexpr int kCap = 1024;
+    std::vector<PracticeSnapshotV3> items;
+    int cursor = 0;
+    int count = 0;
+    int fail_count = 0;
+
+    SnapshotPoolV3() { items.resize(kCap); }
+
+    void clear() {
+        cursor = 0;
+        count = 0;
+        fail_count = 0;
+    }
+
+    void push(const RunState& st, uint8_t rk, uint8_t enc, uint8_t is_fail, uint8_t ev_mode = 0) {
+        if (count < kCap) {
+            items[count] = {st, rk, enc, is_fail, ev_mode};
+            if (is_fail) fail_count++;
+            count++;
+            cursor = count % kCap;
+            return;
+        }
+        int target = cursor;
+        if (is_fail && fail_count < kCap) {
+            for (int tries = 0; tries < 16; ++tries) {
+                int cand = (cursor + tries) % kCap;
+                if (!items[cand].is_failure) { target = cand; break; }
+            }
+        } else if (!is_fail && fail_count >= kCap / 2) {
+            return;
+        }
+        if (items[target].is_failure) fail_count--;
+        items[target] = {st, rk, enc, is_fail, ev_mode};
+        if (is_fail) fail_count++;
+        cursor = (target + 1) % kCap;
+    }
+};
+
+struct E2Ev3VectorEnv {
+    std::vector<RunState> envs;
+    std::vector<RunState> post_combat_states;
+    std::vector<RunState> pre_combat_snaps;
+    std::vector<uint8_t>  pre_combat_valid;
+    std::vector<uint8_t>  pre_combat_act;
+    std::vector<uint8_t>  pre_combat_rk;
+    std::vector<uint8_t>  pre_combat_enc;
+    std::vector<uint8_t>  pre_combat_ev_mode;
+
+    std::vector<int32_t>  cur_cand_env_acts;
+    std::vector<uint8_t>  cur_cand_masks;
+
+    std::vector<int8_t>   practice_pool_id;
+    std::vector<uint8_t>  practice_from_event;
+    std::vector<int16_t>  practice_start_hp;
+    std::vector<int16_t>  practice_start_max_hp;
+
+    std::vector<int8_t>   harvest_pool;
+    std::vector<uint8_t>  harvest_is_fail;
+
+    std::vector<uint8_t>  combat_lethal_active;
+    std::vector<uint8_t>  last_lethal_overridden;
+    std::vector<uint8_t>  last_lethal_found;
+
+    std::vector<uint64_t> seeds;
+    uint8_t ascension = 10;
+    uint8_t auto_reset = 1;
+    uint8_t emit_priv = 1;
+    uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed
+    float   warmup_inject_prob = 0.0f;
+    float   combat_practice_prob = 0.50f;
+    float   lethal_assist_prob = 0.0f;
+    int32_t lethal_max_expansions = 128;
+
+    static constexpr double kPoolWeights[4] = {0.10, 0.25, 0.25, 0.40};
+    SnapshotPoolV3 pools[4];
+    int passive_cursor = 0;
+};
+
+static inline uint8_t draw_lethal_active_bit(uint64_t seed_val, uint64_t salt, float prob) noexcept {
+    if (prob <= 0.0f) return 0;
+    if (prob >= 1.0f) return 1;
+    uint64_t h = seed_val ^ (salt * 0x9E3779B97F4A7C15ULL);
+    h = Rng::splitmix64(h);
+    double u = static_cast<double>(h >> 11) * (1.0 / 9007199254740992.0);
+    return (u < static_cast<double>(prob)) ? 1 : 0;
+}
+
+static inline uint8_t resolve_env_character(uint8_t mode, uint64_t sd) noexcept {
+    if (mode == 1) return CHAR_SILENT;
+    if (mode == 2) return (sd & 1ULL) ? CHAR_SILENT : CHAR_IRONCLAD;
+    return CHAR_IRONCLAD;
+}
+
+static inline void advance_post_combat_map_node_v3(RunState& pc, uint8_t from_event) noexcept {
+    if (!from_event) {
+        pc.floor++;
+    }
+    if (pc.current_room_type == MPT_BOSS && pc.act < 3) {
+        enter_act(pc, static_cast<uint8_t>(pc.act + 1));
+        return;
+    }
+    if (!from_event && pc.map.cur_row >= 0 && pc.map.cur_row + 1 < pc.map.boss_row()) {
+        const int old_row = static_cast<int>(pc.map.cur_row);
+        const int old_col = std::clamp(static_cast<int>(pc.map.cur_col), 0, MAP_WIDTH - 1);
+        const int next_row = old_row + 1;
+        const uint8_t cm = pc.map.child_mask[old_row][old_col];
+        int chosen_col = -1;
+        if (cm != 0) {
+            int best_dist = 99;
+            for (int c = 0; c < MAP_WIDTH; ++c) {
+                if (!(cm & (1u << c))) continue;
+                if (pc.map.point_type[next_row][c] == pc.current_room_type) {
+                    int d = std::abs(c - old_col);
+                    if (d < best_dist) { best_dist = d; chosen_col = c; }
+                }
+            }
+            if (chosen_col < 0) {
+                best_dist = 99;
+                for (int c = 0; c < MAP_WIDTH; ++c) {
+                    if (!(cm & (1u << c))) continue;
+                    int d = std::abs(c - old_col);
+                    if (d < best_dist) { best_dist = d; chosen_col = c; }
+                }
+            }
+        }
+        if (chosen_col < 0) {
+            int best_dist = 99;
+            for (int c = 0; c < MAP_WIDTH; ++c) {
+                if (!pc.map.exists[next_row][c]) continue;
+                int d = std::abs(c - old_col);
+                if (d < best_dist) { best_dist = d; chosen_col = c; }
+            }
+        }
+        pc.map.cur_row = static_cast<int8_t>(next_row);
+        if (chosen_col >= 0) {
+            pc.map.cur_col = static_cast<int8_t>(chosen_col);
+        }
+    }
+    pc.phase = PHASE_MAP;
+}
+
+static inline void spawn_from_pool_v3(
+    E2Ev3VectorEnv& v,
+    int env_idx,
+    int pool_id,
+    uint64_t sd) noexcept
+{
+    const auto& pool = v.pools[pool_id];
+    if (pool.count <= 0) {
+        run_reset(v.envs[env_idx], sd, v.ascension, v.warmup_inject_prob, resolve_env_character(v.character_mode, sd));
+        v.practice_pool_id[env_idx] = -1;
+        v.practice_from_event[env_idx] = 0;
+        v.pre_combat_valid[env_idx] = 0;
+        return;
+    }
+    const int sidx = static_cast<int>((sd ^ 0x9E3779B97F4A7C15ULL) % static_cast<uint64_t>(pool.count));
+    const PracticeSnapshotV3& ps = pool.items[sidx];
+    RunState& r = v.envs[env_idx];
+
+    run_clone_reseed(ps.state, r, Rng::splitmix64(v.seeds[env_idx]));
+    r.done = 0;
+    r.won = 0;
+    r.practice_started = 1;
+
+    v.practice_pool_id[env_idx] = static_cast<int8_t>(pool_id);
+    v.practice_from_event[env_idx] = (ps.state.phase == PHASE_EVENT) ? 1 : 0;
+    v.practice_start_hp[env_idx] = r.hp;
+    v.practice_start_max_hp[env_idx] = std::max<int16_t>(1, r.max_hp);
+    v.pre_combat_valid[env_idx] = 0;
+
+    if (pool_id == 3) {
+        r.is_combat_practice = r.map.has_second_boss ? 2 : 1;
+        r.boss_stage = 0;
+        r.map.cur_row = static_cast<int8_t>(r.map.boss_row());
+        r.map.cur_col = MAP_WIDTH / 2;
+        r.current_room_type = MPT_BOSS;
+        int enc = pick_act_encounter(r, 2);
+        start_run_combat(r, enc, 2);
+    } else {
+        r.is_combat_practice = 1;
+        uint8_t rk = ps.room_kind;
+        int enc = static_cast<int>(ps.enc_idx);
+        uint8_t ev_mode = ps.is_failure ? ps.event_combat_mode : 0;
+        if (!ps.is_failure) {
+            if (pool_id == 1) {
+                const bool boss_ready = (r.map.cur_row >= r.map.boss_row() - 2);
+                if (rk == 2 && !boss_ready) rk = 1;
+                else if (rk != 2 && boss_ready) rk = ((sd >> 7) & 1u) ? 2 : 1;
+            } else if (pool_id == 2) {
+                rk = (r.map.cur_row >= 5 && ((sd >> 7) & 1u)) ? 1 : 0;
+            }
+            enc = pick_act_encounter(r, rk);
+        }
+        if (ev_mode == 0) r.event_combat_tag = 0;
+        r.current_room_type = (ev_mode > 0) ? MPT_UNKNOWN
+            : ((rk == 2) ? MPT_BOSS : ((rk == 1) ? MPT_ELITE : MPT_MONSTER));
+        start_run_combat(r, enc, rk, ev_mode);
+    }
+    if (v.lethal_assist_prob > 0.0f && env_idx >= 0 && static_cast<size_t>(env_idx) < v.combat_lethal_active.size()) {
+        v.combat_lethal_active[static_cast<size_t>(env_idx)] =
+            draw_lethal_active_bit(sd, static_cast<uint64_t>(r.floor * 131 + pool_id * 17 + 7), v.lethal_assist_prob);
+    }
+}
+
+
+} // namespace sts2

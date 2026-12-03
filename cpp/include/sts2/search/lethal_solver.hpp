@@ -1,0 +1,260 @@
+#pragma once
+#include "sts2/search/determinize.hpp"
+
+namespace sts2::search {
+
+// ============================================================================
+// Heal-Preserving Deterministic 1-Turn Exact Lethal Solver (Strict No-S/L!)
+//   - Card plays only (env_act 1..60); NEVER peeks at draw pile or random rolls;
+//     NEVER uses potions; NEVER triggers Fairy in a Bottle or Lizard Tail!
+//   - Maximizes (final_hp + 3 * max_hp_gain, max_hp_gain, final_hp, -self_dmg, -depth)
+//     so FEED (+MaxHP/+HP) and NOT_YET (+10/+13 HP) are ALWAYS preserved!
+// ============================================================================
+struct LethalScoreV3 {
+    int32_t value = -1000000;      // final_hp + 3 * max_hp_gain + 15 * the_hunt_gain
+    int32_t max_hp_gain = 0;       // FEED fatal max HP gained
+    int32_t the_hunt_gain = 0;     // THE_HUNT fatal extra Rare card rewards earned
+    int32_t final_hp = -1000000;   // Exact post-combat player HP (incl. NOT_YET, FEED, BurningBlood, MeatOnTheBone)
+    int32_t neg_self_dmg = 0;      // -(raw self damage cards / HP lost)
+    int32_t neg_depth = 0;         // Prefer shorter clean lethal sequence on exact tie
+
+    inline bool better_than(const LethalScoreV3& o) const noexcept {
+        if (value != o.value) return value > o.value;
+        if (the_hunt_gain != o.the_hunt_gain) return the_hunt_gain > o.the_hunt_gain;
+        if (max_hp_gain != o.max_hp_gain) return max_hp_gain > o.max_hp_gain;
+        if (final_hp != o.final_hp) return final_hp > o.final_hp;
+        if (neg_self_dmg != o.neg_self_dmg) return neg_self_dmg > o.neg_self_dmg;
+        return neg_depth > o.neg_depth;
+    }
+};
+
+inline bool is_self_dmg_card(CardId cid) noexcept {
+    return cid == CardId::HEMOKINESIS || cid == CardId::BLOODLETTING ||
+           cid == CardId::BREAKTHROUGH || cid == CardId::BLOOD_WALL ||
+           cid == CardId::BRAND || cid == CardId::OFFERING || cid == CardId::BRIGHTEST_FLAME;
+}
+
+inline bool is_vuln_card(CardId cid) noexcept {
+    return cid == CardId::BASH || cid == CardId::SHOCKWAVE || cid == CardId::UPPERCUT ||
+           cid == CardId::THUNDERCLAP || cid == CardId::TREMBLE || cid == CardId::DOMINATE ||
+           cid == CardId::BREAK_ID || cid == CardId::ASSASSINATE || cid == CardId::EXPOSE;
+}
+
+inline int lethal_move_priority(const CombatState& s, int hand_idx) noexcept {
+    const CardInstance& c = s.player.hand.cards[hand_idx];
+    const CardMeta m = get_card_meta(c.id);
+    const CardType ct = get_effective_card_type(c, m);
+    if (c.id == CardId::NOT_YET && s.player.hp < s.player.max_hp) return 100;
+    if (c.id == CardId::BLOODLETTING || c.id == CardId::LUMINESCE || c.id == CardId::PRODUCTION || c.id == CardId::FORGOTTEN_RITUAL ||
+        c.id == CardId::ADRENALINE || c.id == CardId::TACTICIAN) return 90;
+    if (c.id == CardId::FEED || c.id == CardId::THE_HUNT) return 85;
+    if (is_vuln_card(c.id)) return 80;
+    if (ct == CT_POWER) return 75;
+    if (c.id == CardId::ONE_TWO_PUNCH || c.id == CardId::RAGE || c.id == CardId::APOTHEOSIS ||
+        c.id == CardId::BURST || c.id == CardId::BLADE_DANCE || c.id == CardId::KNIFE_TRAP ||
+        c.id == CardId::OUTBREAK || c.id == CardId::CLOAK_AND_DAGGER || c.id == CardId::STORM_OF_STEEL) return 72;
+    if (ct == CT_ATTACK) return 65;
+    if (m.base_blk > 0 || m.upg_blk > 0) return 45;
+    return 30;
+}
+
+inline int32_t solve_deterministic_lethal_1turn(
+    const RunState& r,
+    int32_t max_expansions = 384,
+    int32_t max_depth = 12) noexcept
+{
+    if (r.done || r.phase != PHASE_COMBAT) return -1;
+    if (r.combat.done || r.combat.choice.mode != CHOICE_NONE) return -1;
+    if (r.combat.player.hand.count == 0) return -1;
+
+    CombatState root = r.combat;
+    sanitize_combat_for_strict_det(root);
+
+    // Quick feasibility check: must have at least 1 playable card in hand
+    bool any_playable = false;
+    bool has_feed_in_hand = false;
+    bool has_hunt_in_hand = false;
+    bool has_heal_in_hand = false;
+    for (int h = 0; h < root.player.hand.count; ++h) {
+        const CardInstance& hc = root.player.hand.cards[h];
+        if (hc.id == CardId::FEED) has_feed_in_hand = true;
+        if (hc.id == CardId::THE_HUNT) has_hunt_in_hand = true;
+        if (hc.id == CardId::NOT_YET && root.player.hp < root.player.max_hp) has_heal_in_hand = true;
+        if (can_play_card_untargeted(root, h)) any_playable = true;
+    }
+    if (!any_playable) return -1;
+
+    // Upper bound on post-combat HP without playing NOT_YET or FEED (for fast optimal early-exit)
+    int32_t post_heal_ub = 0;
+    if (root.player.has_relic(RelicId::BURNING_BLOOD)) post_heal_ub += 6;
+    if (root.player.relic_mask & RF_BLACK_BLOOD) post_heal_ub += 12;
+    if ((root.player.relic_mask & RF_MEAT_ON_THE_BONE) && root.player.hp <= (root.player.max_hp / 2)) post_heal_ub += 12;
+    const int32_t clean_hp_target = std::min<int32_t>(root.player.max_hp, static_cast<int32_t>(root.player.hp) + post_heal_ub);
+    const uint8_t root_potions_used = root.player.potions_used_combat;
+    const uint16_t root_lt_flag = root.player.relic_flags & RRF_LIZARD_TAIL_USD;
+    const int32_t root_max_hp = root.player.max_hp;
+    const int32_t root_hunt = root.player.powers.get(PowerId::THE_HUNT_POWER);
+
+    // Fixed-size stack open-addressing visited table (1024 slots -> zero heap allocation!)
+    static constexpr int VIS_CAP = 1024;
+    static constexpr int VIS_MASK = VIS_CAP - 1;
+    uint64_t vis_keys[VIS_CAP];
+    int16_t  vis_best_hp[VIS_CAP];
+    std::memset(vis_keys, 0, sizeof(vis_keys));
+
+    auto mark_visited = [&](uint64_t key, int16_t hp) -> bool {
+        if (key == 0) key = 1;
+        uint32_t idx = static_cast<uint32_t>(key) & VIS_MASK;
+        for (int p = 0; p < 16; ++p) {
+            uint32_t sl = (idx + static_cast<uint32_t>(p)) & VIS_MASK;
+            if (vis_keys[sl] == 0) {
+                vis_keys[sl] = key;
+                vis_best_hp[sl] = hp;
+                return true;
+            }
+            if (vis_keys[sl] == key) {
+                if (hp > vis_best_hp[sl]) {
+                    vis_best_hp[sl] = hp;
+                    return true;
+                }
+                return false;
+            }
+        }
+        return true;
+    };
+
+    bool found = false;
+    int32_t best_first_act = -1;
+    LethalScoreV3 best_score{};
+    int32_t expansions = 0;
+    bool early_stop = false;
+
+    auto dfs = [&](auto& self, const CombatState& cur, int depth, int32_t first_act, int32_t self_dmg_cnt) -> void {
+        if (early_stop || expansions >= max_expansions || depth >= max_depth) return;
+        expansions++;
+
+        const int alive_before = count_targetable_alive_enemies(cur);
+        if (alive_before == 0) return;
+
+        struct CandMove {
+            int32_t act;
+            int     prio;
+            int     hand_idx;
+        };
+        CandMove moves[MAX_HAND * MAX_ENEMIES];
+        int n_moves = 0;
+
+        for (int h = 0; h < cur.player.hand.count; ++h) {
+            if (!can_play_card_untargeted(cur, h)) continue;
+            // Deduplicate identical cards in hand at this node
+            bool dup = false;
+            for (int j = 0; j < h; ++j) {
+                if (card_canonical_eq(cur.player.hand.cards[j], cur.player.hand.cards[h])) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) continue;
+
+            const CardInstance& hc = cur.player.hand.cards[h];
+            const TargetType tt = get_combat_card_target(cur, hc, get_card_meta(hc.id));
+            const int prio = lethal_move_priority(cur, h);
+            if (tt == TT_ANY_ENEMY) {
+                for (int t = 0; t < cur.num_enemies && t < MAX_ENEMIES; ++t) {
+                    if (cur.enemies[t].alive && !(cur.enemies[t].flags & EF_REVIVING)) {
+                        // Prefer finishing lower-HP enemies with FEED/attacks
+                        int tp = prio + ((cur.enemies[t].hp <= 15) ? 5 : 0);
+                        moves[n_moves++] = {1 + h * 6 + t, tp, h};
+                    }
+                }
+            } else {
+                moves[n_moves++] = {1 + h * 6 + 0, prio, h};
+            }
+        }
+        if (n_moves == 0) return;
+
+        std::sort(moves, moves + n_moves, [](const CandMove& a, const CandMove& b) {
+            if (a.prio != b.prio) return a.prio > b.prio;
+            return a.act < b.act;
+        });
+
+        for (int mi = 0; mi < n_moves && !early_stop && expansions < max_expansions; ++mi) {
+            const int32_t act = moves[mi].act;
+            const CardInstance played_card = cur.player.hand.cards[moves[mi].hand_idx];
+            CombatState nxt = cur;
+            if (!step_action(nxt, act)) continue;
+
+            // Never accept player death or Fairy/Lizard Tail consumption
+            if (nxt.player.hp <= 0) continue;
+            if (nxt.player.potions_used_combat != root_potions_used) continue;
+            if ((nxt.player.relic_flags & RRF_LIZARD_TAIL_USD) != root_lt_flag) continue;
+
+            const bool rng_bad = step_used_nondet_rng(cur, nxt, alive_before);
+            if (rng_bad) continue;
+
+            const bool draw_ok = draw_pile_untouched(cur.player.draw, nxt.player.draw);
+
+            if (nxt.done) {
+                if (!nxt.won) continue;
+                // If draw pile was touched (e.g. POMMEL_STRIKE or FEED+DARK_EMBRACE on final killing blow),
+                // PROVE via NO_DRAW_POWER that the kill happened strictly BEFORE any card draw!
+                if (!draw_ok) {
+                    CombatState nodraw = cur;
+                    nodraw.player.powers.add(PowerId::NO_DRAW_POWER, 1);
+                    if (!step_action(nodraw, act)) continue;
+                    if (!nodraw.done || !nodraw.won || nodraw.player.hp <= 0) continue;
+                    if (nodraw.player.potions_used_combat != root_potions_used) continue;
+                    if ((nodraw.player.relic_flags & RRF_LIZARD_TAIL_USD) != root_lt_flag) continue;
+                    if (step_used_nondet_rng(cur, nodraw, alive_before)) continue;
+                    if (!draw_pile_untouched(cur.player.draw, nodraw.player.draw)) continue;
+                    nxt = nodraw;
+                }
+
+                const int32_t sd = self_dmg_cnt + (is_self_dmg_card(played_card.id) ? 1 : 0);
+                const int32_t mhp_gain = static_cast<int32_t>(nxt.player.max_hp) - root_max_hp;
+                const int32_t hunt_gain = std::max<int32_t>(0, static_cast<int32_t>(nxt.player.powers.get(PowerId::THE_HUNT_POWER)) - root_hunt);
+                const int32_t fhp = static_cast<int32_t>(nxt.player.hp);
+                LethalScoreV3 sc{};
+                sc.value = fhp + 3 * mhp_gain + 15 * hunt_gain;
+                sc.max_hp_gain = mhp_gain;
+                sc.the_hunt_gain = hunt_gain;
+                sc.final_hp = fhp;
+                sc.neg_self_dmg = -sd;
+                sc.neg_depth = -(depth + 1);
+
+                const int32_t fa = (depth == 0) ? act : first_act;
+                if (!found || sc.better_than(best_score)) {
+                    found = true;
+                    best_score = sc;
+                    best_first_act = fa;
+                    // Fast optimal early exit when no FEED/THE_HUNT/NOT_YET reward can improve further and 0 HP lost
+                    if ((!has_feed_in_hand || mhp_gain > 0) &&
+                        (!has_hunt_in_hand || hunt_gain > 0) &&
+                        (!has_heal_in_hand || fhp >= nxt.player.max_hp) &&
+                        fhp >= clean_hp_target && sd == 0) {
+                        early_stop = true;
+                        return;
+                    }
+                }
+                continue;
+            }
+
+            // Non-killing step MUST NOT touch draw pile or enter a choice (Strict No-S/L!)
+            if (!draw_ok) continue;
+            if (nxt.choice.mode != CHOICE_NONE) continue;
+
+            const uint64_t hk = hash_lethal_state(nxt);
+            if (!mark_visited(hk, nxt.player.hp)) continue;
+
+            const int32_t sd = self_dmg_cnt + (is_self_dmg_card(played_card.id) ? 1 : 0);
+            self(self, nxt, depth + 1, (depth == 0) ? act : first_act, sd);
+        }
+    };
+
+    mark_visited(hash_lethal_state(root), root.player.hp);
+    dfs(dfs, root, 0, -1, 0);
+    return found ? best_first_act : -1;
+}
+
+
+} // namespace sts2::search

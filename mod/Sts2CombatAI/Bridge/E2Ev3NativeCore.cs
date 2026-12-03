@@ -1,0 +1,1569 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.Merchant;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Potions;
+using MegaCrit.Sts2.Core.Entities.RestSite;
+using MegaCrit.Sts2.Core.Events;
+using MegaCrit.Sts2.Core.Map;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.MonsterMoves.Intents;
+using MegaCrit.Sts2.Core.Rewards;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
+
+namespace Sts2CombatAI;
+
+public static unsafe partial class E2Ev3ModAdvisor
+{
+    const string LibPath = "sts2_mcts.dll";
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct LiveSyncState
+    {
+        public short player_hp, player_max_hp, player_block;
+        public sbyte player_energy, player_max_energy;
+        public byte round_num, has_burning_blood, exhausted_this_turn, lost_hp_this_turn;
+        public ushort cards_played_turn, attacks_played_turn, times_damaged_combat;
+
+        public short p_str, p_dex, p_vuln, p_weak, p_frail, p_art;
+        public short p_barricade, p_corruption, p_demon_form, p_feel_no_pain, p_dark_embrace;
+        public short p_juggernaut, p_rage, p_one_two_punch, p_flame_barrier, p_plating;
+        public short p_rupture, p_cruelty, p_colossus, p_no_draw, p_free_attack;
+        public short p_vicious, p_unmovable, p_pyre, p_crimson, p_inferno;
+        public short p_aggression, p_hellraiser, p_juggling, p_stampede, p_setup_str;
+
+        public byte hand_count;
+        public fixed ushort hand_ids[10];
+        public fixed byte hand_flags[10];
+        public fixed sbyte hand_cost_override[10];
+        public fixed short hand_misc[10];
+
+        public byte draw_count;
+        public fixed ushort draw_ids[80];
+        public fixed byte draw_flags[80];
+
+        public byte discard_count;
+        public fixed ushort discard_ids[80];
+        public fixed byte discard_flags[80];
+
+        public byte exhaust_count;
+        public fixed ushort exhaust_ids[80];
+        public fixed byte exhaust_flags[80];
+
+        public byte num_enemies;
+        public fixed byte enemy_alive[6];
+        public fixed ushort enemy_ids[6];
+        public fixed short enemy_hp[6];
+        public fixed short enemy_max_hp[6];
+        public fixed short enemy_block[6];
+        public fixed byte enemy_intent_type[6];
+        public fixed short enemy_intent_dmg[6];
+        public fixed byte enemy_intent_hits[6];
+        public fixed short enemy_str[6];
+        public fixed short enemy_vuln[6];
+        public fixed short enemy_weak[6];
+        public fixed short enemy_art[6];
+        public fixed short enemy_ritual[6];
+        public fixed short enemy_thorns[6];
+        public fixed short enemy_plating[6];
+        public fixed short enemy_mangle[6];
+        public fixed short enemy_intangible[6];
+
+        public fixed ushort extra_p_pow_ids[8];
+        public fixed short extra_p_pow_amts[8];
+        public fixed ushort extra_e_pow_ids[24];
+        public fixed short extra_e_pow_amts[24];
+
+        public byte aeonglass_intensity, skills_played_turn, bound_played_turn;
+        public fixed byte hand_afflictions[10];
+        public fixed byte enemy_special_flags[6];
+        public byte nunchaku_ctr, pen_nib_ctr, happy_flower_ctr;
+        public uint relic_mask;
+
+        public fixed sbyte draw_cost[80];
+        public fixed sbyte discard_cost[80];
+        public fixed short draw_misc[80];
+        public fixed short discard_misc[80];
+        public sbyte facing_enemy;
+        public byte block_cards_this_turn, juggling_attacks, withering_counter;
+        public fixed byte enemy_counter[6];
+        public fixed byte enemy_hit_this_turn[6];
+        public fixed short enemy_hp_lost_this_turn[6];
+        public fixed short enemy_stolen_stat[6];
+
+        public ushort relic_flags, hp_lost_dmg_turn;
+        public uint relic_mask_mid, relic_mask2_lo, relic_mask2_hi;
+        public byte pendulum_ctr, tuning_fork_ctr, iron_club_ctr, kusarigama_ctr;
+        public byte rainbow_mask_turn, potions_held_count, art_of_war_ready, pocketwatch_ready;
+
+        public fixed ushort hand_enchant[10];
+        public fixed ushort draw_enchant[80];
+        public fixed ushort discard_enchant[80];
+
+        public fixed ushort potions[5];
+        public byte potion_slots, potions_enabled;
+        public fixed float potion_costs[5];
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct LiveSyncStateExt
+    {
+        public fixed byte draw_afflictions[80];
+        public fixed byte discard_afflictions[80];
+        public fixed sbyte hand_cost_delta[10];
+        public fixed sbyte draw_cost_delta[80];
+        public fixed sbyte discard_cost_delta[80];
+        public byte soldiers_stew_stacks, bound_cards_remaining;
+        public sbyte tender_lost_turn;
+        public byte next_turn_block, crimson_self_dmg, inferno_self_dmg, relic_flags2, joss_paper_ctr;
+        public fixed byte enemy_move_state[6];
+        public fixed byte enemy_move_log_len[6];
+        public fixed byte enemy_move_log[96];
+        public fixed ushort enemy_stolen_card_id[6];
+        public fixed byte enemy_stolen_card_flags[6];
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct LiveRunSyncState
+    {
+        public int phase, return_phase, act, biome, ascension, floor, current_room_type;
+        public int hp, max_hp, gold, base_max_energy, removals_used, potion_slots;
+        public fixed int potions[5];
+
+        public ulong combat_relic_lo, combat_relic_hi, macro_relic_mask;
+        public int has_burning_blood, has_lizard_tail_used, girya_lifts, winged_boots_charges;
+        public int silver_crucible_left, maw_bank_active, tea_set_ready, elites_killed, combats_won_act;
+        public int num_relics;
+        public fixed int relic_ids[48];
+
+        public fixed int act_boss_idx[2];
+        public int boss_stage;
+
+        public int deck_count;
+        public fixed int deck_ids[64];
+        public fixed byte deck_upg[64];
+        public fixed byte deck_ench_id[64];
+        public fixed byte deck_ench_amt[64];
+
+        public int num_card_offers;
+        public fixed int offer_card_ids[4];
+        public fixed byte offer_card_upg[4];
+        public fixed byte offer_card_ench_id[4];
+        public fixed byte offer_card_ench_amt[4];
+        public fixed byte offer_card_rarity[4];
+
+        public fixed int shop_card_ids[7];
+        public fixed byte shop_card_upg[7];
+        public fixed byte shop_card_ench_id[7];
+        public fixed byte shop_card_ench_amt[7];
+        public fixed byte shop_card_rarity[7];
+        public fixed byte shop_card_colorless[7];
+        public fixed byte shop_card_on_sale[7];
+        public fixed byte shop_card_sold[7];
+        public fixed int shop_card_price[7];
+
+        public fixed int shop_relic_ids[3];
+        public fixed byte shop_relic_sold[3];
+        public fixed int shop_relic_price[3];
+
+        public fixed int shop_potion_ids[3];
+        public fixed byte shop_potion_rarity[3];
+        public fixed byte shop_potion_sold[3];
+        public fixed int shop_potion_price[3];
+
+        public int shop_remove_price, shop_remove_used_here;
+        public int rest_used_mask;
+
+        public int cur_event_id, num_event_opts;
+        public fixed byte ev_enabled[6];
+        public fixed byte ev_effect_kind[6];
+        public fixed int ev_hp_delta[6];
+        public fixed int ev_max_hp_delta[6];
+        public fixed int ev_gold_delta[6];
+        public fixed int ev_relic_ids[6];
+        public fixed int ev_card_ids[6];
+        public fixed int ev_curse_ids[6];
+        public fixed byte ev_ench_id[6];
+        public fixed byte ev_ench_amt[6];
+        public fixed byte ev_param[6];
+
+        public int offered_relic_id, offered_potion_id;
+        public int deck_sel_purpose, deck_sel_remaining, deck_sel_ench_id, deck_sel_ench_amt;
+
+        public int map_num_rooms, map_length, map_has_second_boss, map_cur_row, map_cur_col;
+        public fixed byte map_exists[133];
+        public fixed byte map_point_type[133];
+        public fixed byte map_child_mask[133];
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct LiveCombatChoiceSync
+    {
+        public int mode, pending_draw, pending_str, pending_exhaust, pending_rupture_str, pending_enemy_idx, pending_curse_rank, num_candidates;
+        public fixed byte candidates[48];
+        public fixed int discover_ids[3];
+    }
+
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern IntPtr e2e_v3_net_load([MarshalAs(UnmanagedType.LPUTF8Str)] string binPath, int useInt8);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int mcts_net_version(IntPtr netHandle);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void mcts_net_destroy(IntPtr netHandle);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int mcts_live_sync_size();
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int mcts_live_sync_ext_size();
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v2_live_run_sync_size();
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v2_live_choice_sync_size();
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern IntPtr e2e_v2_run_state_create();
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v2_run_state_destroy(IntPtr runState);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v2_sync_live_run(IntPtr runState, ref LiveRunSyncState sync, IntPtr combatSyncOrZero, IntPtr combatExtSyncOrZero);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v2_sync_live_choice(IntPtr runState, ref LiveCombatChoiceSync choice);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v2_set_run_odds(IntPtr runState, float cardRareOffset, float unkMonsterOdds, float unkTreasureOdds, float unkShopOdds, float potionDropOdds, int jossPaperCtr);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v2_set_future_pot_opts(IntPtr runState, [In] int[] potSlots, [In] int[] cardTypes, int n);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v2_set_fake_shop(IntPtr runState, int inFakeShop, [In] int[] relicIds6, [In] int[] prices6, [In] byte[] sold6);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v2_set_combat_extra(
+        IntPtr runState, ushort historyLastAtkPacked, int manualCardsPlayedTurn, int paelsLegionCd,
+        int fakeHappyFlowerCtr, int fakeTeaSetReady, int pollinousCoreCtr,
+        uint dampenedHandMask, ulong dampenedDrawMask, ulong dampenedDiscMask);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct LiveRunV31Extra
+    {
+        public int bone_tea_left;
+        public int ember_tea_left;
+        public int tea_discourtesy_left;
+        public int fur_coat_act;
+        public fixed byte fur_coat_marked[19];
+        public byte _pad0;
+        public int sword_of_stone_elites;
+        public int paels_wing_sacrifices;
+        public int glass_eye_left;
+        public int paels_tooth_count;
+        public int wongo_ticket_combats_left;
+        public int toy_box_wax_count;
+        public int toy_box_wax_melted;
+        public int toy_box_combats_seen;
+        public int golden_compass_act;
+        public int event_page_step;
+        public int endless_conveyor_grabs;
+        public int event_combat_tag;
+        public int fake_tea_set_ready;
+        public int pollinous_core_ctr;
+        public int fake_happy_flower_ctr;
+        public int card_reward_can_reroll;
+        public fixed int event_give_relic_ids[3];
+        public int debt_gold_lost;
+        public int pending_spec_relic_cnt;
+        public int pending_spec_pot_cnt;
+        public int pending_spec_card_cnt;
+        public uint extra_rrf2;
+    }
+
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v3_live_v31_extra_size();
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v3_set_v31_extra(IntPtr runState, ref LiveRunV31Extra extra);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v2_get_deck_group(IntPtr runState, int groupIdx, out int outCardId, out int outUpgraded, out int outEnchId, out int outEnchAmt, out int outCount, out int outFirstDeckIdx);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v2_eval_run_state(
+        IntPtr runState, IntPtr netHandle,
+        out int outBestEnvAct, out int outBestSemType, out int outNumCands,
+        [Out] int[] outCandEnvActs64, [Out] int[] outCandSemTypes64, [Out] float[] outCandProbs64, [Out] float[] outCandLogits64,
+        out float outVWin, out float outVMile, out float outVCombat);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern IntPtr mcts_create(int numWorlds, float cPuct, float gamma, int unused);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void mcts_destroy(IntPtr pool);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v2_combat_search_mcts(
+        IntPtr mctsPool, IntPtr runState, IntPtr netHandle,
+        int simsPerWorld, ulong seed, int enableEarlyStop,
+        [Out] float[] outVisits112, [Out] float[] outQ112,
+        out int outSimsRun, out float outRootVWin, out float outRootVCombat);
+    [StructLayout(LayoutKind.Sequential)]
+    struct LockStepCombatOut
+    {
+        public int ok, done, choice_mode;
+        public int p_hp, p_blk, p_en;
+        public int p_str, p_dex, p_vuln, p_weak, p_frail;
+        public int hand_cnt, draw_cnt, disc_cnt, exh_cnt;
+        public int num_enemies;
+        public fixed int e_hp[6];
+        public fixed int e_blk[6];
+        public fixed int e_alive[6];
+        public fixed int e_str[6];
+        public fixed int e_vuln[6];
+        public fixed int e_weak[6];
+    }
+
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v2_lockstep_combat_step(
+        IntPtr runState, int envAct,
+        out int outPlayerHp, out int outPlayerBlock, out int outPlayerEnergy, out int outDone,
+        out int outNumEnemies, [Out] int[] outEnemyHp6, [Out] int[] outEnemyBlock6, [Out] int[] outEnemyAlive6,
+        out int outPStr, out int outPVuln, out int outPWeak);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v2_lockstep_combat_step_v2(IntPtr runState, int envAct, out LockStepCombatOut outRes);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v2_sim_rollout_combat(
+        IntPtr runState, IntPtr netHandle, int numTrials, ulong seed,
+        out float outWr, out float outAvgHpLoss, out float outAvgTurns, out float outVWin, out float outVCombat);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v2_compare_obs_pair(
+        IntPtr simR, IntPtr liveR, IntPtr netHandle,
+        out int outGlobDiffs, out int outRelDiffs, out int outActSame,
+        out int outFirstGlobIdx, out float outFirstGlobSim, out float outFirstGlobLive,
+        out int outFirstRelIdx, out float outMaxLogitDiff);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v2_sim_replay_combat_exact(
+        IntPtr runState, IntPtr netHandle, ulong seed, out int outEndHp, out int outTurns);
+
+    static readonly HashSet<string> DedicatedPlayerPowers = new()
+    {
+        "STRENGTH_POWER", "DEXTERITY_POWER", "VULNERABLE_POWER", "WEAK_POWER", "FRAIL_POWER", "ARTIFACT_POWER",
+        "BARRICADE_POWER", "CORRUPTION_POWER", "DEMON_FORM_POWER", "FEEL_NO_PAIN_POWER", "DARK_EMBRACE_POWER",
+        "JUGGERNAUT_POWER", "RAGE_POWER", "ONE_TWO_PUNCH_POWER", "FLAME_BARRIER_POWER", "PLATING_POWER",
+        "RUPTURE_POWER", "CRUELTY_POWER", "COLOSSUS_POWER", "NO_DRAW_POWER", "FREE_ATTACK_POWER",
+        "VICIOUS_POWER", "UNMOVABLE_POWER", "PYRE_POWER", "CRIMSON_MANTLE_POWER", "INFERNO_POWER",
+        "AGGRESSION_POWER", "HELLRAISER_POWER", "JUGGLING_POWER", "STAMPEDE_POWER", "SETUP_STRIKE_POWER",
+    };
+
+    static readonly HashSet<string> DedicatedEnemyPowers = new()
+    {
+        "STRENGTH_POWER", "VULNERABLE_POWER", "WEAK_POWER", "ARTIFACT_POWER",
+        "RITUAL_POWER", "THORNS_POWER", "PLATING_POWER", "MANGLE_POWER", "INTANGIBLE_POWER",
+    };
+
+    static readonly Dictionary<string, int> EventIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["AROMA_OF_CHAOS"] = 0, ["BYRDONIS_NEST"] = 1, ["DENSE_VEGETATION"] = 2, ["JUNGLE_MAZE_ADVENTURE"] = 3,
+        ["LUMINOUS_CHOIR"] = 4, ["MORPHIC_GROVE"] = 5, ["SAPPHIRE_SEED"] = 6, ["SUNKEN_STATUE"] = 7,
+        ["TABLET_OF_TRUTH"] = 8, ["UNREST_SITE"] = 9, ["WELLSPRING"] = 10, ["WHISPERING_HOLLOW"] = 11,
+        ["WOOD_CARVINGS"] = 12, ["ABYSSAL_BATHS"] = 13, ["DROWNING_BEACON"] = 14, ["ENDLESS_CONVEYOR"] = 15,
+        ["SPIRALING_WHIRLPOOL"] = 16, ["SUNKEN_TREASURY"] = 17, ["DOORS_OF_LIGHT_AND_DARK"] = 18, ["TRASH_HEAP"] = 19,
+        ["WATERLOGGED_SCRIPTORIUM"] = 20, ["WUPPY_IN_TROUBLE"] = 21, ["AMALGAMATOR"] = 22, ["BUGSLAYER"] = 23,
+        ["COLOSSAL_FLOWER"] = 24, ["FIELD_OF_MAN_SIZED_HOLES"] = 25, ["INFESTED_AUTOMATON"] = 26, ["LOST_WISP"] = 27,
+        ["SPIRIT_GRAFTER"] = 28, ["ZEN_WEAVER"] = 29, ["GRAVE_OF_THE_FORGOTTEN"] = 30, ["REFLECTIONS"] = 31,
+        ["ROUND_TEA_PARTY"] = 32, ["SHRINE_OF_THE_WARLORD"] = 33, ["TINKER_TIME"] = 34, ["TRIAL"] = 35,
+        ["BRAIN_LEECH"] = 36, ["DOLL_ROOM"] = 37, ["MUSEUM_OF_TORTURE"] = 38, ["RANWID_THE_ELDER"] = 39,
+        ["ROOM_FULL_OF_CHEESE"] = 40, ["SELF_HELP_BOOK"] = 41, ["SLIPPERY_BRIDGE"] = 42, ["STONE_OF_ALL_TIME"] = 43,
+        ["SYMBIOTE"] = 44, ["TEA_MASTER"] = 45, ["THE_LEGENDS_WERE_TRUE"] = 46, ["THIS_OR_THAT"] = 47,
+        ["WELCOME_TO_WONGOS"] = 48, ["RELIC_TRADER"] = 49, ["HUNGRY_FOR_MUSHROOMS"] = 50,
+        ["POTION_COURIER"] = 51, ["PUNCH_OFF"] = 52, ["WATERFALL_OF_OBVIOUS_SECRETS"] = 53,
+        ["THE_FUTURE_OF_POTIONS"] = 54, ["BATTLEWORN_DUMMY"] = 55, ["CRYSTAL_SPHERE"] = 56,
+        ["FAKE_MERCHANT"] = 57, ["THE_LANTERN_KEY"] = 58, ["WAR_HISTORIAN_REPY"] = 59,
+        ["THERMAE_NONUPEIPE"] = 60,
+        ["NEOW"] = 100, ["OROBAS"] = 101, ["PAEL"] = 102, ["TEZCATARA"] = 103,
+        ["NONUPEIPE"] = 104, ["TANX"] = 105, ["VAKUU"] = 106, ["DARV"] = 107,
+    };
+
+    static short CardMiscOf(CardModel c, int totalCardsPlayedCombat = 0)
+    {
+        try
+        {
+            if (c is MegaCrit.Sts2.Core.Models.Cards.MadScience ms)
+            {
+                int mtype = ms.TinkerTimeType switch
+                {
+                    CardType.Attack => 1,
+                    CardType.Skill => 2,
+                    CardType.Power => 3,
+                    _ => 1,
+                };
+                int rider = ms.TinkerTimeRider switch
+                {
+                    MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Sapping => 1,
+                    MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Violence => 2,
+                    MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Choking => 3,
+                    MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Energized => 4,
+                    MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Wisdom => 5,
+                    MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Chaos => 6,
+                    MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Expertise => 7,
+                    MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Curious => 8,
+                    MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Improvement => 9,
+                    _ => 0,
+                };
+                int val = 0;
+                if (mtype == 1 && c.DynamicVars.TryGetValue("Damage", out var md)) val = (int)Math.Round(md.BaseValue);
+                else if (mtype == 2 && c.DynamicVars.TryGetValue("Block", out var mb)) val = (int)Math.Round(mb.BaseValue);
+                val = Math.Clamp(val, 0, 255);
+                return (short)(0x4000 | ((rider & 0xF) << 10) | ((mtype & 0x3) << 8) | val);
+            }
+            string entry = c.Id.Entry;
+            if (entry == "DINGY_DAGGER")
+            {
+                return (short)Math.Clamp(c.CurrentUpgradeLevel, 0, 100);
+            }
+            if (entry == "RAMPAGE" && c.DynamicVars.TryGetValue("Damage", out var rd))
+            {
+                return (short)Math.Clamp((int)Math.Round(rd.BaseValue) - 10, 0, 30000);
+            }
+            if (entry == "THRASH" && c.DynamicVars.TryGetValue("Damage", out var td))
+            {
+                int baseD = c.IsUpgraded ? 6 : 4;
+                return (short)Math.Clamp((int)Math.Round(td.BaseValue) - baseD, 0, 30000);
+            }
+            if (entry == "MAUL" && c.DynamicVars.TryGetValue("Damage", out var mauld))
+            {
+                int baseD = c.IsUpgraded ? 6 : 5;
+                return (short)Math.Clamp((int)Math.Round(mauld.BaseValue) - baseD, 0, 30000);
+            }
+            if (entry == "SEARING_BLOW" && c.DynamicVars.TryGetValue("Damage", out var sd))
+            {
+                int baseD = c.IsUpgraded ? 16 : 12;
+                return (short)Math.Clamp((int)Math.Round(sd.BaseValue) - baseD, 0, 30000);
+            }
+            if (entry == "FRANTIC_ESCAPE")
+            {
+                int cost = c.EnergyCost.GetWithModifiers(CostModifiers.Local);
+                return (short)Math.Clamp(cost - 1, 0, 20);
+            }
+            if (entry == "GOLD_AXE")
+            {
+                return (short)Math.Clamp(totalCardsPlayedCombat, 0, 30000);
+            }
+        }
+        catch { }
+        return 0;
+    }
+
+    static byte AfflictionFlagsOf(CardModel c)
+    {
+        try
+        {
+            string? a = c.Affliction?.Id.Entry?.ToUpperInvariant();
+            if (string.IsNullOrEmpty(a)) return 0;
+            if (a.Contains("BOUND")) return 1 << 0;
+            if (a.Contains("ENTANGLED")) return 1 << 1;
+            if (a.Contains("SMOG")) return 1 << 2;
+            if (a.Contains("HEX")) return 1 << 3;
+            if (a.Contains("RING")) return 1 << 4;
+            if (a.Contains("TAINT")) return 1 << 5;
+            if (a.Contains("GALVAN")) return 1 << 6;
+        }
+        catch { }
+        return 0;
+    }
+
+    static int CardIdOf(CardModel? c) => c != null && E2Ev3Ids.Cards.TryGetValue(c.Id.Entry, out int id) ? id : 0;
+    static int MonsterIdOf(Creature? cr) => cr?.Monster != null && E2Ev3Ids.Monsters.TryGetValue(cr.Monster.Id.Entry, out int id) ? id : 0;
+    static int PowerIdOf(PowerModel? p) => p != null && E2Ev3Ids.Powers.TryGetValue(p.Id.Entry, out int id) ? id : 0;
+    static int RelicIdOf(RelicModel? r) => r != null && E2Ev3Ids.Relics.TryGetValue(r.Id.Entry, out int id) ? id : 0;
+    static int PotionIdOf(PotionModel? p) => p != null && E2Ev3Ids.Potions.TryGetValue(p.Id.Entry, out int id) ? id : 0;
+    static byte EnchantIdOf(CardModel? c)
+    {
+        try
+        {
+            var e = c?.Enchantment;
+            if (e != null && E2Ev3Ids.Enchants.TryGetValue(e.Id.Entry, out int id)) return (byte)id;
+        }
+        catch { }
+        return 0;
+    }
+    static byte EnchantAmtOf(CardModel? c)
+    {
+        try { return c?.Enchantment != null ? (byte)Math.Clamp(c.Enchantment.Amount, 0, 255) : (byte)0; }
+        catch { return 0; }
+    }
+    static byte CardRarityByte(CardModel? c) => c?.Rarity switch
+    {
+        CardRarity.Common => 2,
+        CardRarity.Uncommon => 3,
+        CardRarity.Rare => 4,
+        _ => 2,
+    };
+    static byte PotionRarityByte(PotionModel? p) => p?.Rarity switch
+    {
+        PotionRarity.Common => 2,
+        PotionRarity.Uncommon => 3,
+        PotionRarity.Rare => 4,
+        _ => 2,
+    };
+
+    static readonly FieldInfo? MomentumExtraDamageField =
+        typeof(MegaCrit.Sts2.Core.Models.Enchantments.Momentum).GetField("_extraDamage", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? LocalCostModsField =
+        typeof(CardEnergyCost).GetField("_localModifiers", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? PaelsLegionCooldownField =
+        typeof(MegaCrit.Sts2.Core.Models.Relics.PaelsLegion).GetField("_cooldown", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? KnowledgeDemonCurseCounterField =
+        typeof(MegaCrit.Sts2.Core.Models.Monsters.KnowledgeDemon).GetField("_curseOfKnowledgeCounter", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? PowerInternalDataField =
+        typeof(MegaCrit.Sts2.Core.Models.PowerModel).GetField("_internalData", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    static HashSet<CardModel>? GetDampenedCards(Player me)
+    {
+        try
+        {
+            var dp = me.Creature.GetPower<MegaCrit.Sts2.Core.Models.Powers.DampenPower>();
+            if (dp == null) return null;
+            object? data = PowerInternalDataField?.GetValue(dp);
+            if (data == null) return null;
+            HashSet<CardModel>? set = null;
+            foreach (var f in data.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                object? val = f.GetValue(data);
+                if (val == null) continue;
+                if (val is IEnumerable<CardModel> cards)
+                {
+                    foreach (var c in cards) (set ??= new HashSet<CardModel>(ReferenceEqualityComparer.Instance)).Add(c);
+                }
+                else if (val is System.Collections.IDictionary dict)
+                {
+                    foreach (object? k in dict.Keys)
+                        if (k is CardModel ck) (set ??= new HashSet<CardModel>(ReferenceEqualityComparer.Instance)).Add(ck);
+                    foreach (object? v in dict.Values)
+                    {
+                        if (v is CardModel cv) (set ??= new HashSet<CardModel>(ReferenceEqualityComparer.Instance)).Add(cv);
+                        else if (v is IEnumerable<CardModel> cvs)
+                            foreach (var c in cvs) (set ??= new HashSet<CardModel>(ReferenceEqualityComparer.Instance)).Add(c);
+                    }
+                }
+            }
+            return set;
+        }
+        catch { return null; }
+    }
+
+    static ushort PackCardEnchant(CardModel c)
+    {
+        byte eid = EnchantIdOf(c);
+        if (eid == 0) return 0;
+        byte eamt = EnchantAmtOf(c);
+        ushort packed = (ushort)(((eid & 0x1F) << 8) | eamt);
+        try
+        {
+            var en = c.Enchantment;
+            if (en is MegaCrit.Sts2.Core.Models.Enchantments.Momentum mom)
+            {
+                int extra = MomentumExtraDamageField?.GetValue(mom) is int ex ? ex : 0;
+                int stacks = Math.Clamp(extra / Math.Max(1, (int)eamt), 0, 7);
+                packed |= (ushort)(stacks << 13);
+            }
+            else if (en is { Status: MegaCrit.Sts2.Core.Entities.Enchantments.EnchantmentStatus.Disabled })
+            {
+                packed |= 0x8000;
+            }
+        }
+        catch { }
+        return packed;
+    }
+
+    static byte CardFlagsOf(CardModel c)
+    {
+        byte fl = 0;
+        if (c.IsUpgraded) fl |= 1;
+        try
+        {
+            if (c.Keywords.Contains(CardKeyword.Ethereal)) fl |= 2;
+            if (c.Keywords.Contains(CardKeyword.Exhaust)) fl |= 4;
+            if (c.Keywords.Contains(CardKeyword.Retain)) fl |= 8;
+            if (c.Keywords.Contains(CardKeyword.Innate)) fl |= 16;
+        }
+        catch { }
+        return fl;
+    }
+
+    // Split local card energy cost modifiers cleanly into CF_FREE_TURN / CF_FREE_COMBAT / cost_override / cost_delta_until_played,
+    // leaving cost_override = -1 for unmodified cards so global modifiers (Corruption/FreeAttack/BrilliantScarf/Stomp/FranticEscape/Tangled/SpikedGauntlets)
+    // are computed natively in cards_ironclad.hpp:get_card_cost_fast with ZERO double-counting!
+    static void FillCardCostAndFlags(CardModel c, ref byte flags, out sbyte costOverride, out sbyte costDelta, bool isConfused = false, int attacksPlayedTurn = 0)
+    {
+        costOverride = -1;
+        costDelta = 0;
+        try
+        {
+            if (c.EnergyCost.CostsX || !c.EnergyCost.HasLocalModifiers) return;
+            int baseC = c.EnergyCost.GetWithModifiers(CostModifiers.None);
+            int localC = c.EnergyCost.GetWithModifiers(CostModifiers.Local);
+            if (baseC < 0 || localC < 0) return;
+            if (c.Id.Entry == "FRANTIC_ESCAPE")
+            {
+                // FRANTIC_ESCAPE's permanent +1/play ramp is encoded in misc; only forward free-turn/free-combat flags.
+                if (localC == 0 && baseC > 0) flags |= (1 << 5);
+                return;
+            }
+            if (c.Id.Entry == "STOMP")
+            {
+                // STOMP implements -attacks_played_turn as an EndOfTurn local modifier, while cards_ironclad.hpp:548
+                // ALREADY subtracts attacks_played_turn! Strip Stomp's own discount so we NEVER double-discount!
+                if (LocalCostModsField?.GetValue(c.EnergyCost) is List<LocalCostModifier> smods && smods.Count > 0)
+                {
+                    int EvalStompDrop(LocalCostModifierExpiration drop)
+                    {
+                        int v = baseC;
+                        foreach (var m in smods)
+                            if ((m.Expiration & drop) == 0) v = m.Modify(v);
+                        return Math.Max(0, v);
+                    }
+                    int permC = EvalStompDrop(LocalCostModifierExpiration.EndOfTurn | LocalCostModifierExpiration.WhenPlayed);
+                    int nextTurn = EvalStompDrop(LocalCostModifierExpiration.EndOfTurn);
+                    int afterPlay = EvalStompDrop(LocalCostModifierExpiration.WhenPlayed);
+                    int expectedStompC = Math.Max(0, nextTurn - attacksPlayedTurn);
+                    if (localC == 0 && expectedStompC > 0) { flags |= (1 << 5); }
+                    else if (permC == 0 && nextTurn == 0 && afterPlay == 0 && baseC > 0)
+                    {
+                        if (isConfused || c.Enchantment?.Id.Entry is "SLITHER" or "TEZCATARAS_EMBER") costOverride = 0;
+                        else flags |= (1 << 6);
+                        return;
+                    }
+                    if (permC != baseC) costOverride = (sbyte)Math.Clamp(permC, 0, 10);
+                    int remDelta = nextTurn - permC;
+                    if (remDelta != 0) costDelta = (sbyte)Math.Clamp(remDelta, -10, 10);
+                }
+                return;
+            }
+            if (LocalCostModsField?.GetValue(c.EnergyCost) is List<LocalCostModifier> mods && mods.Count > 0)
+            {
+                int EvalDrop(LocalCostModifierExpiration drop)
+                {
+                    int v = baseC;
+                    foreach (var m in mods)
+                        if ((m.Expiration & drop) == 0) v = m.Modify(v);
+                    return Math.Max(0, v);
+                }
+                int nextTurn = EvalDrop(LocalCostModifierExpiration.EndOfTurn);
+                int afterPlay = EvalDrop(LocalCostModifierExpiration.WhenPlayed);
+                int permC = EvalDrop(LocalCostModifierExpiration.EndOfTurn | LocalCostModifierExpiration.WhenPlayed);
+
+                if (localC == 0 && nextTurn != 0)
+                {
+                    // Free this turn (e.g. LiquidMemories, Discovery, MummifiedHand, InfernalBlade, Attack/Skill/Power/Colorless Potion)
+                    flags |= (1 << 5); // CF_FREE_TURN
+                    if (permC != baseC) costOverride = (sbyte)Math.Clamp(permC, 0, 10);
+                    int remDelta = nextTurn - permC;
+                    if (remDelta != 0) costDelta = (sbyte)Math.Clamp(remDelta, -10, 10);
+                    return;
+                }
+                if (localC == 0 && nextTurn == 0 && afterPlay == 0 && baseC > 0)
+                {
+                    // Permanent 0-cost this combat (Madness, TouchOfInsanity, Enlightenment+): set CF_FREE_COMBAT for obs f[1],
+                    // except Snecko/Confused, Slither, & TezcatarasEmber which use costOverride = 0 (respecting Tangled/SpikedGauntlets!).
+                    if (isConfused || c.Enchantment?.Id.Entry is "SLITHER" or "TEZCATARAS_EMBER") costOverride = 0;
+                    else flags |= (1 << 6); // CF_FREE_COMBAT
+                    return;
+                }
+                if (afterPlay != localC)
+                {
+                    // Until-played modifier (e.g. Forethought, Setup, Enlightenment)
+                    if (permC != baseC) costOverride = (sbyte)Math.Clamp(permC, 0, 10);
+                    costDelta = (sbyte)Math.Clamp(localC - permC, -10, 10);
+                    return;
+                }
+                if (localC != baseC)
+                {
+                    costOverride = (sbyte)Math.Clamp(localC, 0, 10);
+                }
+                return;
+            }
+            if (localC != baseC)
+                costOverride = (sbyte)Math.Clamp(localC, 0, 10);
+        }
+        catch { }
+    }
+
+    static readonly FieldInfo? TeaDiscCombatsField = typeof(MegaCrit.Sts2.Core.Models.Relics.TeaOfDiscourtesy).GetField("_combatsLeft", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly PropertyInfo? FurCoatCoordsSetProp = typeof(MegaCrit.Sts2.Core.Models.Relics.FurCoat).GetProperty("FurCoatCoordsSet", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    static readonly PropertyInfo? FurCoatRowsProp = typeof(MegaCrit.Sts2.Core.Models.Relics.FurCoat).GetProperty("FurCoatCoordRows", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    static readonly PropertyInfo? FurCoatColsProp = typeof(MegaCrit.Sts2.Core.Models.Relics.FurCoat).GetProperty("FurCoatCoordCols", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    static readonly FieldInfo? MusicBoxUsedField = typeof(MegaCrit.Sts2.Core.Models.Relics.MusicBox).GetField("_wasUsedThisTurn", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? PaelsEyeUsedField = typeof(MegaCrit.Sts2.Core.Models.Relics.PaelsEye).GetField("_usedThisCombat", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? EndlessConveyorGrabsField = typeof(MegaCrit.Sts2.Core.Models.Events.EndlessConveyor).GetField("_numOfGrabs", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? SlipperyBridgeHoldOnsField = typeof(MegaCrit.Sts2.Core.Models.Events.SlipperyBridge).GetField("_numberOfHoldOns", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? TinkerTimeTypeField = typeof(MegaCrit.Sts2.Core.Models.Events.TinkerTime).GetField("_chosenCardType", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? RelicTraderOwnedField = typeof(MegaCrit.Sts2.Core.Models.Events.RelicTrader).GetField("_ownedRelics", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    static void SyncLiveRun(IntPtr rsPtr, RunState s, Player me, ref LiveRunSyncState r, IntPtr cb, IntPtr ext,
+        int cardRewardCanReroll = 0, int[]? evGiveRelicIds = null)
+    {
+        e2e_v2_sync_live_run(rsPtr, ref r, cb, ext);
+        try
+        {
+            float rareOff = (float)me.PlayerOdds.CardRarity.CurrentValue;
+            var unk = s.Odds.UnknownMapPoint;
+            float unkMon = (float)unk.MonsterOdds;
+            float unkTreas = (float)unk.TreasureOdds;
+            float unkShop = (float)unk.ShopOdds;
+            float potOdds = (float)me.PlayerOdds.PotionReward.CurrentValue;
+            int jossCtr = -1;
+            foreach (var rel in me.Relics)
+            {
+                if (!rel.IsMelted && rel.Id.Entry == "JOSS_PAPER")
+                {
+                    jossCtr = Math.Clamp(rel.DisplayAmount, 0, 4);
+                    break;
+                }
+            }
+            e2e_v2_set_run_odds(rsPtr, rareOff, unkMon, unkTreas, unkShop, potOdds, jossCtr);
+
+            // Populate full v3.1 LiveRunV31Extra (all globals[129..159], relic_bits[192..207], FurCoat map bits, RelicTrader/Ranwid dst, Driftwood)
+            LiveRunV31Extra vx = default;
+            vx.fur_coat_act = -1;
+            vx.golden_compass_act = -1;
+            vx.fake_tea_set_ready = -1;
+            vx.pollinous_core_ctr = -1;
+            vx.fake_happy_flower_ctr = -1;
+            vx.card_reward_can_reroll = cardRewardCanReroll;
+            if (evGiveRelicIds != null)
+            {
+                for (int gi = 0; gi < 3 && gi < evGiveRelicIds.Length; gi++)
+                    vx.event_give_relic_ids[gi] = evGiveRelicIds[gi];
+            }
+            int waxCount = 0, waxMelted = 0;
+            foreach (var rel in me.Relics)
+            {
+                if (rel.IsWax)
+                {
+                    waxCount++;
+                    if (rel.IsMelted) waxMelted++;
+                }
+                if (rel.IsMelted) continue;
+                switch (rel)
+                {
+                    case MegaCrit.Sts2.Core.Models.Relics.BoneTea bt:
+                        vx.bone_tea_left = Math.Max(0, bt.CombatsLeft); break;
+                    case MegaCrit.Sts2.Core.Models.Relics.EmberTea et:
+                        vx.ember_tea_left = Math.Max(0, et.CombatsLeft); break;
+                    case MegaCrit.Sts2.Core.Models.Relics.TeaOfDiscourtesy td:
+                        vx.tea_discourtesy_left = Math.Max(0, TeaDiscCombatsField?.GetValue(td) is int tdc ? tdc : td.DisplayAmount); break;
+                    case MegaCrit.Sts2.Core.Models.Relics.FurCoat fc:
+                        vx.fur_coat_act = fc.FurCoatActIndex;
+                        if (FurCoatCoordsSetProp?.GetValue(fc) is true &&
+                            FurCoatRowsProp?.GetValue(fc) is int[] fcRows &&
+                            FurCoatColsProp?.GetValue(fc) is int[] fcCols)
+                        {
+                            int nfc = Math.Min(fcRows.Length, fcCols.Length);
+                            for (int fi = 0; fi < nfc; fi++)
+                            {
+                                int row = fcRows[fi];
+                                int col = fcCols[fi];
+                                if (row >= 0 && row < 19 && col >= 0 && col < 7)
+                                    vx.fur_coat_marked[row] |= (byte)(1 << col);
+                            }
+                        }
+                        break;
+                    case MegaCrit.Sts2.Core.Models.Relics.SwordOfStone sos:
+                        vx.sword_of_stone_elites = Math.Max(0, sos.ElitesDefeated); break;
+                    case MegaCrit.Sts2.Core.Models.Relics.PaelsWing pw:
+                        vx.paels_wing_sacrifices = Math.Max(0, pw.RewardsSacrificed); break;
+                    case MegaCrit.Sts2.Core.Models.Relics.PaelsTooth pt:
+                        vx.paels_tooth_count = Math.Max(0, pt.DisplayAmount); break;
+                    case MegaCrit.Sts2.Core.Models.Relics.WongosMysteryTicket wt:
+                        vx.wongo_ticket_combats_left = wt.GaveRelic ? 0 : Math.Max(0, 5 - wt.CombatsFinished); break;
+                    case MegaCrit.Sts2.Core.Models.Relics.ToyBox tb:
+                        vx.toy_box_combats_seen = Math.Max(0, tb.CombatsSeen); break;
+                    case MegaCrit.Sts2.Core.Models.Relics.GoldenCompass gc:
+                        vx.golden_compass_act = gc.GoldenPathAct; break;
+                    case MegaCrit.Sts2.Core.Models.Relics.FakeVenerableTeaSet fts:
+                        vx.fake_tea_set_ready = fts.GainEnergyInNextCombat ? 1 : 0; break;
+                    case MegaCrit.Sts2.Core.Models.Relics.PollinousCore pc:
+                        vx.pollinous_core_ctr = Math.Clamp(pc.TurnsSeen, 0, 3); break;
+                    case MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower fhf:
+                        vx.fake_happy_flower_ctr = Math.Clamp(fhf.TurnsSeen, 0, 4); break;
+                    case MegaCrit.Sts2.Core.Models.Relics.LavaLamp ll:
+                        if (ll.TookDamageThisCombat) vx.extra_rrf2 |= (1u << 4); break;
+                    case MegaCrit.Sts2.Core.Models.Relics.MusicBox mb:
+                        if (MusicBoxUsedField?.GetValue(mb) is true) vx.extra_rrf2 |= (1u << 5); break;
+                    case MegaCrit.Sts2.Core.Models.Relics.PaelsEye pe:
+                        if (PaelsEyeUsedField?.GetValue(pe) is true) vx.extra_rrf2 |= (1u << 6); break;
+                }
+            }
+            vx.toy_box_wax_count = waxCount;
+            vx.toy_box_wax_melted = waxMelted;
+            if (s.CurrentRoom is EventRoom evRmTag)
+            {
+                var localEv = RunManager.Instance.EventSynchronizer?.GetLocalEvent();
+                if (localEv is MegaCrit.Sts2.Core.Models.Events.EndlessConveyor ec && EndlessConveyorGrabsField?.GetValue(ec) is int nGrabs)
+                    vx.endless_conveyor_grabs = Math.Max(0, nGrabs);
+                else if (localEv is MegaCrit.Sts2.Core.Models.Events.SlipperyBridge sb && SlipperyBridgeHoldOnsField?.GetValue(sb) is int nHold)
+                    vx.event_page_step = Math.Max(0, nHold);
+                else if (localEv is MegaCrit.Sts2.Core.Models.Events.TinkerTime tt && TinkerTimeTypeField?.GetValue(tt) is CardType ct && ct != CardType.None)
+                    vx.event_page_step = 1;
+                if (CombatManager.Instance.IsInProgress)
+                {
+                    string evEncKey = (CombatManager.Instance.DebugOnlyGetState()?.Encounter?.Id.Entry ?? evRmTag.CanonicalEvent?.Id.Entry ?? "").ToUpperInvariant();
+                    if (evEncKey.Contains("FAKE_MERCHANT")) vx.event_combat_tag = 6;
+                    else if (evEncKey.Contains("MYSTERIOUS_KNIGHT")) vx.event_combat_tag = 7;
+                    else if (evEncKey.Contains("BATTLEWORN_DUMMY")) vx.event_combat_tag = 4;
+                }
+            }
+            else if (s.CurrentRoom is CombatRoom crTag)
+            {
+                string encKey = (crTag.Encounter?.Id.Entry ?? "").ToUpperInvariant();
+                if (encKey.Contains("FAKE_MERCHANT")) vx.event_combat_tag = 6;
+                else if (encKey.Contains("MYSTERIOUS_KNIGHT")) vx.event_combat_tag = 7;
+                else if (encKey.Contains("BATTLEWORN_DUMMY")) vx.event_combat_tag = 4;
+            }
+            e2e_v3_set_v31_extra(rsPtr, ref vx);
+            CombatState? liveCs = (s.CurrentRoom as CombatRoom)?.CombatState
+                ?? (CombatManager.Instance.IsInProgress ? CombatManager.Instance.DebugOnlyGetState() : null);
+            if (cb != IntPtr.Zero && liveCs != null && me.PlayerCombatState is { } pcs)
+            {
+                var cs = liveCs;
+                ushort histLastAtk = 0;
+                int manualCp = 0;
+                foreach (var h in CombatManager.Instance.History.Entries)
+                {
+                    if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayStartedEntry cps &&
+                        cps.CardPlay.Card.Owner == me && cps.HappenedThisTurn(cs))
+                    {
+                        if (!cps.CardPlay.IsAutoPlay) manualCp++;
+                        var cc = cps.CardPlay.Card;
+                        if (cc.Type == CardType.Attack && !cc.IsDupe)
+                        {
+                            int cid = CardIdOf(cc);
+                            if (cid > 0) histLastAtk = (ushort)((cid & 0x7FFF) | (cc.IsUpgraded ? 0x8000 : 0));
+                        }
+                    }
+                }
+                int paelsCd = -1, fakeFlower = -1, fakeTea = -1, pollCore = -1;
+                foreach (var rel in me.Relics)
+                {
+                    if (rel.IsMelted) continue;
+                    string re = rel.Id.Entry;
+                    if (re == "PAELS_LEGION" && PaelsLegionCooldownField?.GetValue(rel) is int cd)
+                        paelsCd = Math.Clamp(cd, 0, 2);
+                    else if (re == "FAKE_HAPPY_FLOWER")
+                        fakeFlower = Math.Clamp(rel.DisplayAmount, 0, 4);
+                    else if (re == "FAKE_VENERABLE_TEA_SET")
+                        fakeTea = rel.Status == MegaCrit.Sts2.Core.Entities.Relics.RelicStatus.Active ? 1 : 0;
+                    else if (re == "POLLINOUS_CORE")
+                        pollCore = Math.Clamp(rel.DisplayAmount, 0, 3);
+                }
+                uint dHand = 0;
+                ulong dDraw = 0, dDisc = 0;
+                var dampSet = GetDampenedCards(me);
+                if (dampSet != null && dampSet.Count > 0)
+                {
+                    int idx = 0;
+                    foreach (var c in pcs.Hand.Cards) { if (idx >= 10) break; if (dampSet.Contains(c)) dHand |= (1u << idx); idx++; }
+                    idx = 0;
+                    foreach (var c in pcs.DrawPile.Cards) { if (idx >= 64) break; if (dampSet.Contains(c)) dDraw |= (1UL << idx); idx++; }
+                    idx = 0;
+                    foreach (var c in pcs.DiscardPile.Cards) { if (idx >= 64) break; if (dampSet.Contains(c)) dDisc |= (1UL << idx); idx++; }
+                }
+                e2e_v2_set_combat_extra(rsPtr, histLastAtk, manualCp, paelsCd, fakeFlower, fakeTea, pollCore, dHand, dDraw, dDisc);
+            }
+        }
+        catch { }
+    }
+
+    static int BossIdxOf(EncounterModel? enc) => (enc?.Id.Entry ?? "") switch
+    {
+        "CEREMONIAL_BEAST_BOSS" or "LAGAVULIN_MATRIARCH_BOSS" or "KAISER_CRAB_BOSS" or "AEONGLASS_BOSS" => 0,
+        "THE_KIN_BOSS" or "SOUL_FYSH_BOSS" or "KNOWLEDGE_DEMON_BOSS" or "QUEEN_BOSS" => 1,
+        "VANTOM_BOSS" or "WATERFALL_GIANT_BOSS" or "THE_INSATIABLE_BOSS" or "TEST_SUBJECT_BOSS" => 2,
+        _ => 0,
+    };
+
+    static byte MapPointTypeByte(MapPointType t) => t switch
+    {
+        MapPointType.Unknown => 1,
+        MapPointType.Shop => 2,
+        MapPointType.Treasure => 3,
+        MapPointType.RestSite => 4,
+        MapPointType.Monster => 5,
+        MapPointType.Elite => 6,
+        MapPointType.Boss => 7,
+        MapPointType.Ancient => 8,
+        _ => 0,
+    };
+
+    static int BiomeOf(RunState s)
+    {
+        string actId = s.Act?.Id.Entry ?? "";
+        if (actId.Contains("UNDERDOCK", StringComparison.OrdinalIgnoreCase)) return 1;
+        if (actId.Contains("HIVE", StringComparison.OrdinalIgnoreCase)) return 2;
+        if (actId.Contains("GLORY", StringComparison.OrdinalIgnoreCase)) return 3;
+        return 0;
+    }
+
+    static short PowAmt(Creature c, string entry)
+    {
+        foreach (var pw in c.Powers)
+            if (pw.Id.Entry == entry) return (short)Math.Clamp(pw.Amount, -32000, 32000);
+        return 0;
+    }
+
+    static void FillRunBase(RunState s, Player me, ref LiveRunSyncState r, int phase)
+    {
+        r = default;
+        r.phase = phase;
+        r.act = Math.Clamp(s.CurrentActIndex + 1, 1, 3);
+        r.biome = BiomeOf(s);
+        r.ascension = s.AscensionLevel;
+        // run_engine.hpp does NOT count Row-0 Ancient rooms in r.floor (s.TotalFloor includes +1 per Act Ancient).
+        r.floor = Math.Clamp(s.TotalFloor - (s.CurrentActIndex + 1), 0, 52);
+        r.current_room_type = s.CurrentRoom switch
+        {
+            CombatRoom cr => cr.RoomType switch
+            {
+                RoomType.Elite => 6,
+                RoomType.Boss => 7,
+                _ => 5,
+            },
+            MerchantRoom => 2,
+            TreasureRoom => 3,
+            RestSiteRoom => 4,
+            EventRoom er => er.CanonicalEvent is AncientEventModel ? 8 : 1,
+            _ => 0,
+        };
+        r.hp = me.Creature.CurrentHp;
+        r.max_hp = me.Creature.MaxHp;
+        r.gold = me.Gold;
+        r.base_max_energy = me.MaxEnergy;
+        r.potion_slots = Math.Clamp(me.MaxPotionCount, 2, 5);
+        for (int i = 0; i < Math.Min(5, me.PotionSlots.Count); i++)
+            r.potions[i] = PotionIdOf(me.PotionSlots[i]);
+
+        int nr = 0;
+        int extraBaseMaxE = 0;
+        int pumpkinLeft = 0;
+        foreach (var rel in me.Relics)
+        {
+            if (rel.IsMelted) continue;
+            string e = rel.Id.Entry;
+            if (e is "VELVET_CHOKER" or "PHILOSOPHERS_STONE" or "SOZU" or "ECTOPLASM" or "PRISMATIC_GEM"
+                or "SPIKED_GAUNTLETS" or "BLESSED_ANTLER" or "BLOOD_SOAKED_ROSE" or "WHISPERING_EARRING")
+                extraBaseMaxE++;
+            if (e == "BURNING_BLOOD") r.has_burning_blood = 1;
+            else if (e == "LIZARD_TAIL" && rel.IsUsedUp) r.has_lizard_tail_used = 1;
+            else if (e == "GIRYA") r.girya_lifts = Math.Clamp(rel.DisplayAmount, 0, 3);
+            else if (e == "WING_BOOTS" || e == "WINGED_BOOTS") r.winged_boots_charges = Math.Clamp(rel.DisplayAmount, 0, 10);
+            else if (e == "SILVER_CRUCIBLE") r.silver_crucible_left = Math.Clamp(rel.DisplayAmount, 0, 10);
+            else if (e == "MAW_BANK" && !rel.IsUsedUp) r.maw_bank_active = 1;
+            else if (e == "VENERABLE_TEA_SET" && rel.Status == MegaCrit.Sts2.Core.Entities.Relics.RelicStatus.Active) r.tea_set_ready = 1;
+            else if (e == "PUMPKIN_CANDLE" && !rel.IsUsedUp && rel.Status != MegaCrit.Sts2.Core.Entities.Relics.RelicStatus.Disabled)
+                pumpkinLeft = Math.Clamp(rel.DisplayAmount, 0, 31);
+            if (E2Ev3Ids.CombatRelicLo.TryGetValue(e, out ulong lo)) r.combat_relic_lo |= lo;
+            if (E2Ev3Ids.CombatRelicHi.TryGetValue(e, out ulong hi)) r.combat_relic_hi |= hi;
+            if (E2Ev3Ids.MacroRelic.TryGetValue(e, out ulong mr)) r.macro_relic_mask |= mr;
+            if (nr < 48)
+            {
+                int rid = RelicIdOf(rel);
+                if (rid > 0) r.relic_ids[nr++] = rid;
+            }
+        }
+        r.num_relics = nr;
+        r.base_max_energy = Math.Clamp(me.MaxEnergy + extraBaseMaxE, 1, 8);
+        // Pack pumpkin_candle_left into upper bits of rest_used_mask (Round-6 mcts_c_api.cpp: bit8=valid, bits9..13=count)!
+        r.rest_used_mask = 0x100 | ((pumpkinLeft & 0x1F) << 9);
+
+        try
+        {
+            r.act_boss_idx[0] = BossIdxOf(s.Act?.BossEncounter);
+            r.act_boss_idx[1] = BossIdxOf(s.Act?.SecondBossEncounter);
+            if (s.Map?.SecondBossMapPoint != null &&
+                (s.CurrentMapCoord == s.Map.SecondBossMapPoint.coord ||
+                 (s.CurrentMapCoord == s.Map.BossMapPoint?.coord && phase == 1)))
+                r.boss_stage = 1;
+            r.removals_used = me.ExtraFields.CardShopRemovalsUsed;
+            int elites = 0, actCombats = 0;
+            bool visitedAnyShop = false;
+            for (int ai = 0; ai < s.MapPointHistory.Count; ai++)
+            {
+                foreach (var h in s.MapPointHistory[ai])
+                {
+                    if (h.MapPointType == MapPointType.Elite) elites++;
+                    if (h.MapPointType == MapPointType.Shop) visitedAnyShop = true;
+                    if (ai == s.CurrentActIndex && (h.MapPointType == MapPointType.Monster || h.MapPointType == MapPointType.Elite))
+                        actCombats++;
+                }
+            }
+            if (s.CurrentRoom is CombatRoom { RoomType: RoomType.Elite } && CombatManager.Instance.IsInProgress && elites > 0)
+                elites--;
+            r.elites_killed = elites;
+            r.combats_won_act = actCombats;
+            // Exact globals[37] parity: Sim persists shop.remove_price across all phases after the first Shop visit!
+            if (phase != 4 && visitedAnyShop)
+            {
+                int remBase = s.AscensionLevel >= 6 ? (100 + 50 * r.removals_used) : (75 + 25 * r.removals_used);
+                if (me.Relics.Any(x => !x.IsMelted && x.Id.Entry == "SMILING_MASK")) remBase = 50;
+                if (me.Relics.Any(x => !x.IsMelted && x.Id.Entry == "MEMBERSHIP_CARD")) remBase = (int)Math.Round(remBase * 0.5);
+                if (me.Relics.Any(x => !x.IsMelted && x.Id.Entry == "LORDS_PARASOL")) remBase = 0;
+                r.shop_remove_price = remBase == 0 ? -2 : remBase;
+            }
+        }
+        catch { }
+
+        int nd = 0;
+        foreach (var c in me.Deck.Cards)
+        {
+            if (nd >= 64) break;
+            r.deck_ids[nd] = CardIdOf(c);
+            r.deck_upg[nd] = (byte)(c.IsUpgraded ? 1 : 0);
+            r.deck_ench_id[nd] = EnchantIdOf(c);
+            r.deck_ench_amt[nd] = EnchantAmtOf(c);
+            nd++;
+        }
+        r.deck_count = nd;
+
+        // 2D Map (use BossMapPoint.coord.row as canonical map_length so Act 3 SecondBossMapPoint doesn't shift boss_row!)
+        try
+        {
+            var map = s.Map;
+            if (map != null)
+            {
+                int maxRow = 0;
+                foreach (var pt in map.GetAllMapPoints())
+                    if (pt.coord.row > maxRow && pt.coord.row < 19) maxRow = pt.coord.row;
+                int bossRow = map.BossMapPoint?.coord.row ?? (map.SecondBossMapPoint != null ? Math.Max(1, maxRow - 1) : maxRow);
+                r.map_num_rooms = Math.Max(1, bossRow - 1);
+                r.map_length = Math.Clamp(bossRow, 2, 17);
+                r.map_has_second_boss = map.SecondBossMapPoint != null ? 1 : 0;
+                var cur = s.CurrentMapCoord;
+                if (cur.HasValue)
+                {
+                    r.map_cur_row = Math.Clamp(cur.Value.row, 0, 18);
+                    r.map_cur_col = Math.Clamp(cur.Value.col, 0, 6);
+                }
+                else
+                {
+                    r.map_cur_row = 0;
+                    r.map_cur_col = Math.Clamp(map.StartingMapPoint?.coord.col ?? 3, 0, 6);
+                }
+                foreach (var pt in map.GetAllMapPoints())
+                {
+                    int row = pt.coord.row, col = pt.coord.col;
+                    if (row < 0 || row >= 19 || col < 0 || col >= 7) continue;
+                    int idx = row * 7 + col;
+                    r.map_exists[idx] = 1;
+                    r.map_point_type[idx] = MapPointTypeByte(pt.PointType);
+                    byte mask = 0;
+                    foreach (var ch in pt.Children)
+                        if (ch.coord.col >= 0 && ch.coord.col < 7) mask |= (byte)(1 << ch.coord.col);
+                    r.map_child_mask[idx] = mask;
+                }
+            }
+        }
+        catch { }
+    }
+
+    static void FillCombat(RunState s, Player me, CombatState cs, ref LiveSyncState d, ref LiveSyncStateExt ext, List<CardModel> handList, List<Creature> enemyList)
+    {
+        d = default;
+        ext = default;
+        for (int i = 0; i < 10; i++) d.hand_cost_override[i] = -1;
+        for (int i = 0; i < 80; i++) { d.draw_cost[i] = -1; d.discard_cost[i] = -1; }
+        for (int i = 0; i < 6; i++) ext.enemy_move_state[i] = 0xFF;
+
+        var pcs = me.PlayerCombatState!;
+        d.player_hp = (short)me.Creature.CurrentHp;
+        d.player_max_hp = (short)me.Creature.MaxHp;
+        d.player_block = (short)me.Creature.Block;
+        d.player_energy = (sbyte)Math.Clamp(pcs.Energy, 0, 99);
+        int pyrePow = PowAmt(me.Creature, "PYRE_POWER");
+        int wastePow = PowAmt(me.Creature, "WASTE_AWAY_POWER");
+        // Strip dynamic turn-start bonuses that engine.hpp adds on top of s.player.max_energy!
+        int dynMaxE = pyrePow - wastePow;
+        foreach (var rel in me.Relics)
+        {
+            if (rel.IsMelted) continue;
+            string rn = rel.Id.Entry;
+            if (rn == "BREAD" && cs.RoundNumber > 1) dynMaxE += 1;
+            else if (rn == "PAELS_FLESH" && cs.RoundNumber >= 3) dynMaxE += 1;
+            else if (rn == "PUMPKIN_CANDLE" && !rel.IsUsedUp && rel.Status != MegaCrit.Sts2.Core.Entities.Relics.RelicStatus.Disabled && rel.DisplayAmount > 0) dynMaxE += 1;
+        }
+        d.player_max_energy = (sbyte)Math.Clamp(pcs.MaxEnergy - dynMaxE, 1, 99);
+        d.round_num = (byte)Math.Clamp(cs.RoundNumber, 1, 255);
+        d.has_burning_blood = (byte)(me.Relics.Any(x => x.Id.Entry == "BURNING_BLOOD") ? 1 : 0);
+        int totalCardsPlayedCombat = 0;
+        try
+        {
+            ushort cp = 0, ap = 0, sp = 0, tdc = 0, hpDmgTurn = 0;
+            byte blkCards = 0, boundPlayed = 0, rainbowMask = 0;
+            byte crimsonCasts = 0, infernoCasts = 0;
+            bool exhTurn = false, lostHpTurn = false, exhSkillCombat = false;
+            bool anyCardCombat = false, anyPowerCombat = false, anyBlkCardCombat = false;
+            bool inCardPlayHist = false, anyEnemyDebuffByCardCombat = false;
+            foreach (var h in CombatManager.Instance.History.Entries)
+            {
+                if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayStartedEntry cps && cps.CardPlay.Card.Owner == me)
+                {
+                    inCardPlayHist = true;
+                    anyCardCombat = true;
+                    var card = cps.CardPlay.Card;
+                    if (card.Id.Entry == "CRIMSON_MANTLE" && crimsonCasts < 200) crimsonCasts++;
+                    if (card.Id.Entry == "INFERNO" && infernoCasts < 200) infernoCasts++;
+                    if (card.Type == CardType.Power) anyPowerCombat = true;
+                    if (card.DynamicVars.TryGetValue("Block", out var bv0) && bv0.BaseValue > 0) anyBlkCardCombat = true;
+                    if (cps.HappenedThisTurn(cs))
+                    {
+                        cp++;
+                        if (card.Type == CardType.Attack) { ap++; rainbowMask |= 1; }
+                        else if (card.Type == CardType.Skill) { sp++; rainbowMask |= 2; }
+                        else if (card.Type == CardType.Power) { rainbowMask |= 4; }
+                        if (card.DynamicVars.TryGetValue("Block", out var bv) && bv.BaseValue > 0) blkCards++;
+                        if (AfflictionFlagsOf(card) == 1) boundPlayed++;
+                    }
+                }
+                else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.PowerReceivedEntry pr && inCardPlayHist && pr.Actor != me.Creature && pr.Power.Type == MegaCrit.Sts2.Core.Entities.Powers.PowerType.Debuff)
+                {
+                    anyEnemyDebuffByCardCombat = true;
+                }
+                else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayFinishedEntry cpf && cpf.CardPlay.Card.Owner == me)
+                {
+                    inCardPlayHist = false;
+                    totalCardsPlayedCombat++;
+                }
+                else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardExhaustedEntry ce && ce.Card.Owner == me)
+                {
+                    if (ce.Card.Type == CardType.Skill) exhSkillCombat = true;
+                    if (ce.HappenedThisTurn(cs)) exhTurn = true;
+                }
+                else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.DamageReceivedEntry dr && dr.Result.Receiver == me.Creature && dr.Result.UnblockedDamage > 0)
+                {
+                    tdc++;
+                    if (dr.HappenedThisTurn(cs))
+                    {
+                        lostHpTurn = true;
+                        hpDmgTurn = (ushort)Math.Min(65000, hpDmgTurn + dr.Result.UnblockedDamage);
+                    }
+                }
+            }
+            d.cards_played_turn = cp;
+            d.attacks_played_turn = ap;
+            d.skills_played_turn = (byte)Math.Min((int)sp, 255);
+            d.block_cards_this_turn = blkCards;
+            d.bound_played_turn = boundPlayed;
+            if ((rainbowMask & 7) == 7) rainbowMask |= 8; // bit 3 = RainbowRing already triggered this turn!
+            d.rainbow_mask_turn = rainbowMask;
+            if (PowAmt(me.Creature, "JUGGLING_POWER") > 0) d.juggling_attacks = (byte)Math.Min((int)ap, 255);
+            d.exhausted_this_turn = (byte)(exhTurn ? 1 : 0);
+            d.lost_hp_this_turn = (byte)(lostHpTurn ? 1 : 0);
+            d.times_damaged_combat = tdc;
+            d.hp_lost_dmg_turn = hpDmgTurn;
+            int chainsAmt = PowAmt(me.Creature, "CHAINS_OF_BINDING_POWER");
+            if (chainsAmt > 0)
+            {
+                int boundInHand = 0;
+                foreach (var hc0 in pcs.Hand.Cards) if (AfflictionFlagsOf(hc0) == 1) boundInHand++;
+                ext.bound_cards_remaining = (byte)Math.Clamp(chainsAmt - boundPlayed - boundInHand, 0, 20);
+            }
+            if (PowAmt(me.Creature, "CRIMSON_MANTLE_POWER") > 0) ext.crimson_self_dmg = Math.Max((byte)1, crimsonCasts);
+            if (PowAmt(me.Creature, "INFERNO_POWER") > 0) ext.inferno_self_dmg = Math.Max((byte)1, infernoCasts);
+            ushort rflags = 0;
+            if (lostHpTurn) rflags |= (1 << 1); // RRF_DEMON_TONGUE_USD
+            if (tdc > 0) rflags |= (1 << 3);    // RRF_CENTENNIAL_USD
+            if (anyBlkCardCombat) rflags |= (1 << 4); // RRF_VAMBRACE_USD
+            if (anyPowerCombat) rflags |= (1 << 5);   // RRF_PERMAFROST_USD
+            if (anyCardCombat) rflags |= (1 << 7);    // RRF_THROWING_AXE_USD
+            byte rflags2 = 0;
+            if (exhSkillCombat) rflags2 |= (1 << 0);             // RRF2_BURNING_STICKS_USD
+            if (anyEnemyDebuffByCardCombat) rflags2 |= (1 << 1); // RRF2_UNSETTLING_LAMP_USD
+            // Refine single-use / stateful combat relics directly from sts2.dll RelicModel.Status!
+            foreach (var rel in me.Relics)
+            {
+                string rn = rel.Id.Entry;
+                bool dis = rel.IsMelted || rel.Status == MegaCrit.Sts2.Core.Entities.Relics.RelicStatus.Disabled || rel.IsUsedUp;
+                if (rn == "VAMBRACE" && dis) rflags |= (1 << 4);
+                else if (rn == "PERMAFROST" && dis) rflags |= (1 << 5);
+                else if (rn == "CENTENNIAL_PUZZLE" && dis) rflags |= (1 << 3);
+                else if (rn == "THROWING_AXE" && dis) rflags |= (1 << 7);
+                else if (rn == "RUINED_HELMET" && dis) rflags |= (1 << 2);
+                else if (rn == "PUMPKIN_CANDLE" && !dis && rel.DisplayAmount > 0) rflags |= (1 << 11); // RRF_PUMPKIN_LIT
+                else if (rn == "PAELS_TEARS" && rel.Status == MegaCrit.Sts2.Core.Entities.Relics.RelicStatus.Active) rflags |= (1 << 8);
+                else if (rn == "BURNING_STICKS" && dis) rflags2 |= (1 << 0);
+                else if (rn == "UNSETTLING_LAMP" && dis) rflags2 |= (1 << 1);
+                else if (rn == "LAVA_LAMP" && dis) rflags2 |= (1 << 4);
+                else if (rn == "MUSIC_BOX" && (dis || ap > 0)) rflags2 |= (1 << 5);
+                else if (rn == "PAELS_EYE" && dis) rflags2 |= (1 << 6);
+                else if (rn == "PAELS_LEGION" && (dis || rel.Status != MegaCrit.Sts2.Core.Entities.Relics.RelicStatus.Active)) rflags2 |= (1 << 7);
+            }
+            d.relic_flags = rflags;
+            ext.relic_flags2 = rflags2;
+            int tenderPow = PowAmt(me.Creature, "TENDER_POWER");
+            if (tenderPow > 0)
+            {
+                ext.tender_lost_turn = (sbyte)Math.Min((int)cp * tenderPow, 127);
+            }
+            // Note: BLOCK_NEXT_TURN_POWER is already synced via extra_p_pow_ids -> p.powers; do NOT duplicate into ext.next_turn_block!
+            // Aeonglass intensity + SoldiersStew stacks: scan all 4 combat piles!
+            int maxWitherDmg = 0;
+            int minStrikeReplay = int.MaxValue, strikeCardCnt = 0;
+            bool hasHiddenGem = me.Relics.Any(rx => !rx.IsMelted && rx.Id.Entry == "HIDDEN_GEM");
+            foreach (var pile in new[] { pcs.Hand.Cards, pcs.DrawPile.Cards, pcs.DiscardPile.Cards, pcs.ExhaustPile.Cards })
+            {
+                foreach (var wc in pile)
+                {
+                    if (wc.Id.Entry == "WITHER" && wc.DynamicVars.TryGetValue("Damage", out var wd))
+                        maxWitherDmg = Math.Max(maxWitherDmg, (int)Math.Round(wd.BaseValue));
+                    if (wc.Tags.Contains(CardTag.Strike))
+                    {
+                        strikeCardCnt++;
+                        int br = wc.BaseReplayCount;
+                        if (br < minStrikeReplay) minStrikeReplay = br;
+                    }
+                }
+            }
+            if (maxWitherDmg >= 6) d.aeonglass_intensity = (byte)Math.Clamp((maxWitherDmg / 3) - 1, 0, 20);
+            if (strikeCardCnt >= 2 && minStrikeReplay > 0 && minStrikeReplay < 200)
+                ext.soldiers_stew_stacks = (byte)Math.Clamp(minStrikeReplay, 0, 20);
+            else if (strikeCardCnt == 1 && !hasHiddenGem && minStrikeReplay > 0 && minStrikeReplay < 200)
+                ext.soldiers_stew_stacks = (byte)Math.Clamp(minStrikeReplay, 0, 20);
+        }
+        catch { }
+
+        ulong rlo = 0, rhi = 0;
+        foreach (var rel in me.Relics)
+        {
+            if (rel.IsMelted) continue;
+            string re = rel.Id.Entry;
+            if (E2Ev3Ids.CombatRelicLo.TryGetValue(re, out ulong lo)) rlo |= lo;
+            if (E2Ev3Ids.CombatRelicHi.TryGetValue(re, out ulong hi)) rhi |= hi;
+            if (re == "NUNCHAKU") d.nunchaku_ctr = (byte)Math.Clamp(rel.DisplayAmount, 0, 10);
+            else if (re == "PEN_NIB") d.pen_nib_ctr = (byte)Math.Clamp(rel.DisplayAmount, 0, 10);
+            else if (re == "HAPPY_FLOWER") d.happy_flower_ctr = (byte)Math.Clamp(rel.DisplayAmount, 0, 3);
+            else if (re == "PENDULUM") d.pendulum_ctr = (byte)Math.Clamp(rel.DisplayAmount, 0, 3);
+            else if (re == "TUNING_FORK") d.tuning_fork_ctr = (byte)Math.Clamp(rel.DisplayAmount, 0, 10);
+            else if (re == "IRON_CLUB") d.iron_club_ctr = (byte)Math.Clamp(rel.DisplayAmount, 0, 4);
+            else if (re == "KUSARIGAMA") d.kusarigama_ctr = (byte)Math.Clamp(rel.DisplayAmount, 0, 3);
+            else if (re == "JOSS_PAPER") ext.joss_paper_ctr = (byte)Math.Clamp(rel.DisplayAmount, 0, 5);
+            else if (re == "ART_OF_WAR" && d.attacks_played_turn == 0) d.art_of_war_ready = 1;
+            else if (re == "POCKETWATCH" && d.cards_played_turn <= 3) d.pocketwatch_ready = 1;
+        }
+        d.relic_mask = (uint)(rlo & 0xFFFFFFFFUL);
+        d.relic_mask_mid = (uint)(rlo >> 32);
+        d.relic_mask2_lo = (uint)(rhi & 0xFFFFFFFFUL);
+        d.relic_mask2_hi = (uint)(rhi >> 32);
+
+        d.p_str = PowAmt(me.Creature, "STRENGTH_POWER");
+        d.p_dex = PowAmt(me.Creature, "DEXTERITY_POWER");
+        d.p_vuln = PowAmt(me.Creature, "VULNERABLE_POWER");
+        d.p_weak = PowAmt(me.Creature, "WEAK_POWER");
+        d.p_frail = PowAmt(me.Creature, "FRAIL_POWER");
+        d.p_art = PowAmt(me.Creature, "ARTIFACT_POWER");
+        d.p_barricade = PowAmt(me.Creature, "BARRICADE_POWER");
+        d.p_corruption = PowAmt(me.Creature, "CORRUPTION_POWER");
+        d.p_demon_form = PowAmt(me.Creature, "DEMON_FORM_POWER");
+        d.p_feel_no_pain = PowAmt(me.Creature, "FEEL_NO_PAIN_POWER");
+        d.p_dark_embrace = PowAmt(me.Creature, "DARK_EMBRACE_POWER");
+        d.p_juggernaut = PowAmt(me.Creature, "JUGGERNAUT_POWER");
+        d.p_rage = PowAmt(me.Creature, "RAGE_POWER");
+        d.p_one_two_punch = PowAmt(me.Creature, "ONE_TWO_PUNCH_POWER");
+        d.p_flame_barrier = PowAmt(me.Creature, "FLAME_BARRIER_POWER");
+        d.p_plating = PowAmt(me.Creature, "PLATING_POWER");
+        d.p_rupture = PowAmt(me.Creature, "RUPTURE_POWER");
+        d.p_cruelty = PowAmt(me.Creature, "CRUELTY_POWER");
+        d.p_colossus = PowAmt(me.Creature, "COLOSSUS_POWER");
+        d.p_no_draw = PowAmt(me.Creature, "NO_DRAW_POWER");
+        d.p_free_attack = PowAmt(me.Creature, "FREE_ATTACK_POWER");
+        d.p_vicious = PowAmt(me.Creature, "VICIOUS_POWER");
+        d.p_unmovable = PowAmt(me.Creature, "UNMOVABLE_POWER");
+        d.p_pyre = PowAmt(me.Creature, "PYRE_POWER");
+        d.p_crimson = PowAmt(me.Creature, "CRIMSON_MANTLE_POWER");
+        d.p_inferno = PowAmt(me.Creature, "INFERNO_POWER");
+        d.p_aggression = PowAmt(me.Creature, "AGGRESSION_POWER");
+        d.p_hellraiser = PowAmt(me.Creature, "HELLRAISER_POWER");
+        d.p_juggling = PowAmt(me.Creature, "JUGGLING_POWER");
+        d.p_stampede = PowAmt(me.Creature, "STAMPEDE_POWER");
+        d.p_setup_str = PowAmt(me.Creature, "SETUP_STRIKE_POWER");
+
+        int ep = 0;
+        foreach (var pw in me.Creature.Powers)
+        {
+            if (DedicatedPlayerPowers.Contains(pw.Id.Entry)) continue;
+            if (ep >= 8) break;
+            int pid = PowerIdOf(pw);
+            if (pid > 0)
+            {
+                d.extra_p_pow_ids[ep] = (ushort)pid;
+                d.extra_p_pow_amts[ep] = (short)Math.Clamp(pw.Amount, -32000, 32000);
+                ep++;
+            }
+        }
+
+        bool isConfused = PowAmt(me.Creature, "CONFUSED_POWER") > 0;
+        int apTurn = d.attacks_played_turn;
+        handList.Clear();
+        int hc = 0;
+        foreach (var c in pcs.Hand.Cards)
+        {
+            if (hc >= 10) break;
+            handList.Add(c);
+            d.hand_ids[hc] = (ushort)CardIdOf(c);
+            byte fl = CardFlagsOf(c);
+            FillCardCostAndFlags(c, ref fl, out sbyte cOv, out sbyte cDel, isConfused, apTurn);
+            d.hand_flags[hc] = fl;
+            d.hand_cost_override[hc] = cOv;
+            ext.hand_cost_delta[hc] = cDel;
+            d.hand_misc[hc] = CardMiscOf(c, totalCardsPlayedCombat);
+            d.hand_afflictions[hc] = AfflictionFlagsOf(c);
+            d.hand_enchant[hc] = PackCardEnchant(c);
+            hc++;
+        }
+        d.hand_count = (byte)hc;
+
+        int dc = 0;
+        foreach (var c in pcs.DrawPile.Cards)
+        {
+            if (dc >= 80) break;
+            d.draw_ids[dc] = (ushort)CardIdOf(c);
+            byte fl = CardFlagsOf(c);
+            FillCardCostAndFlags(c, ref fl, out sbyte cOv, out sbyte cDel, isConfused, apTurn);
+            d.draw_flags[dc] = fl;
+            d.draw_cost[dc] = cOv;
+            ext.draw_cost_delta[dc] = cDel;
+            d.draw_misc[dc] = CardMiscOf(c, totalCardsPlayedCombat);
+            ext.draw_afflictions[dc] = AfflictionFlagsOf(c);
+            d.draw_enchant[dc] = PackCardEnchant(c);
+            dc++;
+        }
+        d.draw_count = (byte)dc;
+
+        int disc = 0;
+        foreach (var c in pcs.DiscardPile.Cards)
+        {
+            if (disc >= 80) break;
+            d.discard_ids[disc] = (ushort)CardIdOf(c);
+            byte fl = CardFlagsOf(c);
+            FillCardCostAndFlags(c, ref fl, out sbyte cOv, out sbyte cDel, isConfused, apTurn);
+            d.discard_flags[disc] = fl;
+            d.discard_cost[disc] = cOv;
+            ext.discard_cost_delta[disc] = cDel;
+            d.discard_misc[disc] = CardMiscOf(c, totalCardsPlayedCombat);
+            ext.discard_afflictions[disc] = AfflictionFlagsOf(c);
+            d.discard_enchant[disc] = PackCardEnchant(c);
+            disc++;
+        }
+        d.discard_count = (byte)disc;
+
+        int ex = 0;
+        foreach (var c in pcs.ExhaustPile.Cards)
+        {
+            if (ex >= 80) break;
+            d.exhaust_ids[ex] = (ushort)CardIdOf(c);
+            d.exhaust_flags[ex] = CardFlagsOf(c);
+            ex++;
+        }
+        d.exhaust_count = (byte)ex;
+
+        d.potion_slots = (byte)Math.Clamp(me.MaxPotionCount, 2, 5);
+        d.potions_enabled = 1;
+        byte held = 0;
+        for (int i = 0; i < Math.Min(5, me.PotionSlots.Count); i++)
+        {
+            ushort pid = (ushort)PotionIdOf(me.PotionSlots[i]);
+            d.potions[i] = pid;
+            if (pid > 0) held++;
+        }
+        d.potions_held_count = held;
+
+        enemyList.Clear();
+        int ne = 0;
+        bool filterDeadCorpses = cs.Enemies.Count > 6;
+        foreach (var cr in cs.Enemies)
+        {
+            if (ne >= 6) break;
+            if (filterDeadCorpses && !cr.IsAlive &&
+                cr.Monster is not MegaCrit.Sts2.Core.Models.Monsters.TestSubject &&
+                cr.Monster is not MegaCrit.Sts2.Core.Models.Monsters.DecimillipedeSegment)
+                continue;
+            enemyList.Add(cr);
+            d.enemy_alive[ne] = (byte)(cr.IsAlive ? 1 : 0);
+            d.enemy_ids[ne] = (ushort)MonsterIdOf(cr);
+            d.enemy_hp[ne] = (short)Math.Clamp(cr.CurrentHp, 0, 32000);
+            d.enemy_max_hp[ne] = (short)Math.Clamp(cr.MaxHp, 1, 32000);
+            d.enemy_block[ne] = (short)Math.Clamp(cr.Block, 0, 32000);
+            d.enemy_str[ne] = PowAmt(cr, "STRENGTH_POWER");
+            d.enemy_vuln[ne] = PowAmt(cr, "VULNERABLE_POWER");
+            d.enemy_weak[ne] = PowAmt(cr, "WEAK_POWER");
+            d.enemy_art[ne] = PowAmt(cr, "ARTIFACT_POWER");
+            d.enemy_ritual[ne] = PowAmt(cr, "RITUAL_POWER");
+            d.enemy_thorns[ne] = PowAmt(cr, "THORNS_POWER");
+            d.enemy_plating[ne] = PowAmt(cr, "PLATING_POWER");
+            d.enemy_mangle[ne] = PowAmt(cr, "MANGLE_POWER");
+            d.enemy_intangible[ne] = PowAmt(cr, "INTANGIBLE_POWER");
+
+            int epe = 0;
+            foreach (var pw in cr.Powers)
+            {
+                if (pw.Id.Entry == "WITHERING_PRESENCE_POWER")
+                    d.withering_counter = (byte)Math.Clamp(6 - pw.DisplayAmount, 0, 5);
+                if (DedicatedEnemyPowers.Contains(pw.Id.Entry)) continue;
+                if (epe >= 4) break;
+                int pid = PowerIdOf(pw);
+                if (pid > 0)
+                {
+                    d.extra_e_pow_ids[ne * 4 + epe] = (ushort)pid;
+                    d.extra_e_pow_amts[ne * 4 + epe] = (short)Math.Clamp(pw.Amount, -32000, 32000);
+                    epe++;
+                }
+            }
+
+            // Special enemy flags + per-enemy damage history this turn
+            try
+            {
+                byte sf = 0;
+                string moveId = cr.Monster?.NextMove?.StateId ?? "";
+                string monKey = cr.Monster?.Id.Entry ?? "";
+                if (moveId == "STUNNED")
+                {
+                    ext.enemy_move_state[ne] = 0xFE;
+                }
+                else if (monKey.Length > 0 && moveId.Length > 0 && E2Ev3MoveIds.MoveStateToIdx.TryGetValue((monKey, moveId), out byte exactMoveIdx))
+                {
+                    ext.enemy_move_state[ne] = exactMoveIdx;
+                }
+                if (cr.Monster is MegaCrit.Sts2.Core.Models.Monsters.WaterfallGiant)
+                {
+                    if (moveId == "EXPLODE_MOVE") sf |= 2;
+                    else if (moveId == "ABOUT_TO_BLOW_MOVE" || cr.HpDisplay == MegaCrit.Sts2.Core.Entities.Creatures.HpDisplay.InfiniteWithoutNumbers) sf |= 1;
+                }
+                else if (cr.Monster is MegaCrit.Sts2.Core.Models.Monsters.TestSubject && !cr.IsAlive)
+                {
+                    sf |= 8;
+                }
+                else if (cr.Monster is MegaCrit.Sts2.Core.Models.Monsters.DecimillipedeSegment && !cr.IsAlive && moveId == "REATTACH_MOVE")
+                {
+                    sf |= 4;
+                }
+                d.enemy_special_flags[ne] = sf;
+
+                short eHpLost = 0;
+                byte eHit = 0;
+                foreach (var h in CombatManager.Instance.History.Entries)
+                {
+                    if (h is MegaCrit.Sts2.Core.Combat.History.Entries.DamageReceivedEntry dr && dr.HappenedThisTurn(cs) && dr.Result.Receiver == cr)
+                    {
+                        if (dr.Result.UnblockedDamage > 0)
+                        {
+                            eHpLost = (short)Math.Min(30000, eHpLost + dr.Result.UnblockedDamage);
+                            if (dr.CardSource != null && dr.CardSource.Type == CardType.Attack) eHit = 1;
+                        }
+                    }
+                }
+                d.enemy_hit_this_turn[ne] = eHit;
+                d.enemy_hp_lost_this_turn[ne] = eHpLost;
+            }
+            catch { }
+
+            // Intent (prefer exact raw base damage via AttackIntent.DamageCalc() to avoid Colossus/Intangible/Krane reverse-math bugs!)
+            byte itype = 9;
+            short idmg = 0;
+            byte ihits = 0;
+            try
+            {
+                var move = cr.Monster?.NextMove;
+                if (move != null && move.Intents != null)
+                {
+                    bool hasAtk = false, hasDef = false, hasBuff = false, hasDebuff = false, hasSummon = false, hasStun = false;
+                    foreach (var intent in move.Intents)
+                    {
+                        if (intent is StunIntent) hasStun = true;
+                        else if (intent is AttackIntent ai)
+                        {
+                            hasAtk = true;
+                            if (ai.DamageCalc != null)
+                            {
+                                idmg = (short)Math.Clamp((int)Math.Round(ai.DamageCalc()), 0, 32000);
+                            }
+                            else
+                            {
+                                int powered = ai.GetSingleDamage(cs.PlayerCreatures, cr);
+                                double raw = powered;
+                                if (d.p_colossus > 0) raw /= 0.5;
+                                if (d.p_vuln > 0) raw /= 1.5;
+                                if (d.enemy_weak[ne] > 0) raw /= 0.75;
+                                raw -= d.enemy_str[ne];
+                                idmg = (short)Math.Clamp((int)Math.Round(raw), 0, 32000);
+                            }
+                            ihits = (byte)Math.Clamp(ai.Repeats, 1, 255);
+                        }
+                        else if (intent is DefendIntent) hasDef = true;
+                        else if (intent is BuffIntent or HealIntent) hasBuff = true;
+                        else if (intent is DebuffIntent or StatusIntent or CardDebuffIntent) hasDebuff = true;
+                        else if (intent is SummonIntent) hasSummon = true;
+                    }
+                    if (hasAtk && hasDef) itype = 4;
+                    else if (hasAtk && hasDebuff) itype = 3;
+                    else if (hasAtk && hasBuff) itype = 2;
+                    else if (hasAtk) itype = 1;
+                    else if (hasBuff) itype = 5;
+                    else if (hasDebuff) itype = 6;
+                    else if (hasDef) itype = 7;
+                    else if (hasSummon) itype = 8;
+                    if (hasStun) d.enemy_special_flags[ne] |= 16;
+                }
+                // WaterfallGiant EXPLODE_MOVE: DamageCalc is 0, real explosion damage comes from SteamEruptionPower!
+                if (cr.Monster is MegaCrit.Sts2.Core.Models.Monsters.WaterfallGiant && move?.StateId == "EXPLODE_MOVE")
+                {
+                    int steam = PowAmt(cr, "STEAM_ERUPTION_POWER");
+                    if (steam > 0) { idmg = (short)steam; ihits = 1; itype = 1; }
+                }
+                // TestSubject MULTI_CLAW_MOVE: sync exact e.counter = repeats - 3!
+                if (cr.Monster is MegaCrit.Sts2.Core.Models.Monsters.TestSubject && move?.StateId == "MULTI_CLAW_MOVE" && ihits >= 3)
+                {
+                    d.enemy_counter[ne] = (byte)Math.Clamp(ihits - 3, 0, 20);
+                }
+                else if (cr.Monster is MegaCrit.Sts2.Core.Models.Monsters.Axebot)
+                {
+                    int stock = PowAmt(cr, "STOCK_POWER");
+                    d.enemy_counter[ne] = (byte)Math.Clamp(2 - stock, 0, 5);
+                }
+                else if (cr.Monster is MegaCrit.Sts2.Core.Models.Monsters.Aeonglass ag)
+                {
+                    d.aeonglass_intensity = (byte)Math.Clamp(ag.WitherUpgradeCount, 0, 20);
+                }
+                else if (cr.Monster is MegaCrit.Sts2.Core.Models.Monsters.KnowledgeDemon kd)
+                {
+                    int kdC = -1;
+                    if (KnowledgeDemonCurseCounterField?.GetValue(kd) is int kdcVal) kdC = kdcVal;
+                    if (kdC < 0)
+                    {
+                        kdC = 0;
+                        foreach (var pw in me.Creature.Powers)
+                            if (pw.Id.Entry == "DISINTEGRATION_POWER" || pw.Id.Entry == "MIND_ROT_POWER" || pw.Id.Entry == "SLOTH_POWER" || pw.Id.Entry == "WASTE_AWAY_POWER")
+                                kdC++;
+                    }
+                    d.enemy_counter[ne] = (byte)Math.Clamp(kdC, 0, 3);
+                }
+                else if (cr.Monster is MegaCrit.Sts2.Core.Models.Monsters.TwoTailedRat)
+                {
+                    d.enemy_counter[ne] = (byte)Math.Clamp(cs.RoundNumber - 1, 0, 20);
+                }
+            }
+            catch { }
+            d.enemy_intent_type[ne] = itype;
+            d.enemy_intent_dmg[ne] = idmg;
+            d.enemy_intent_hits[ne] = ihits;
+            ne++;
+        }
+        d.num_enemies = (byte)ne;
+
+        // SurroundedPower facing: exact v8 surrounded_enemy_side convention (0 = Left, 1 = Right)!
+        try
+        {
+            var surr = me.Creature.GetPower<MegaCrit.Sts2.Core.Models.Powers.SurroundedPower>();
+            if (surr != null)
+            {
+                bool faceLeft = surr.Facing == MegaCrit.Sts2.Core.Models.Powers.SurroundedPower.Direction.Left;
+                d.facing_enemy = (sbyte)(faceLeft ? 0 : 1);
+            }
+        }
+        catch { }
+    }
+
+}

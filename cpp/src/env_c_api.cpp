@@ -1,0 +1,709 @@
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#include "sts2/env/vec_env.hpp"
+#include "sts2/search/lethal_solver.hpp"
+
+#ifdef _WIN32
+  #define STS2_API __declspec(dllexport)
+#else
+  #define STS2_API __attribute__((visibility("default")))
+#endif
+
+namespace {
+sts2::FastThreadPool& get_e2e_v3_pool() {
+#ifdef _WIN32
+    static sts2::FastThreadPool pool(24);
+#else
+    static sts2::FastThreadPool pool(32);
+#endif
+    return pool;
+}
+
+// Ultra-fast (~50ns) conservative upper-bound pre-filter for 1-turn deterministic lethal.
+// Skips impossible high-HP boss turns immediately with zero false negatives on real lethals.
+inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
+    using namespace sts2;
+    if (c.done || c.choice.mode != CHOICE_NONE || c.player.hand.count <= 0) return false;
+    int32_t total_ehp = 0;
+    bool any_vuln = false;
+    for (int e = 0; e < c.num_enemies && e < MAX_ENEMIES; ++e) {
+        const EnemyState& en = c.enemies[e];
+        if (!en.alive || (en.flags & EF_REVIVING)) continue;
+        total_ehp += static_cast<int32_t>(en.hp) + static_cast<int32_t>(en.block);
+        if (en.powers.get(PowerId::VULNERABLE_POWER) > 0) any_vuln = true;
+    }
+    if (total_ehp <= 0) return false;
+
+    const int32_t str = std::max<int32_t>(0, c.player.powers.get(PowerId::STRENGTH_POWER));
+    const int32_t acc = std::max<int32_t>(0, c.player.powers.get(PowerId::ACCURACY_POWER));
+    bool any_playable = false;
+    bool has_vuln_card = any_vuln;
+    bool has_burst = (c.player.powers.get(PowerId::BURST_POWER) > 0);
+    bool has_high_burst_card = false;
+    int32_t dmg_ub = 24; // cushion for relics/powers (Panache/LetterOpener/Tingsha/Thorns/etc.)
+
+    for (int h = 0; h < c.player.hand.count; ++h) {
+        const CardInstance& hc = c.player.hand.cards[h];
+        if (can_play_card_untargeted(c, h)) any_playable = true;
+        const CardId cid = hc.id;
+        if (search::is_vuln_card(cid)) has_vuln_card = true;
+        if (cid == CardId::BURST || cid == CardId::ONE_TWO_PUNCH) has_burst = true;
+        if (cid == CardId::GRAND_FINALE || cid == CardId::FINISHER || cid == CardId::SKEWER ||
+            cid == CardId::MURDER || cid == CardId::FLECHETTES || cid == CardId::OUTBREAK ||
+            cid == CardId::STORM_OF_STEEL || cid == CardId::KNIFE_TRAP || cid == CardId::BLADE_DANCE ||
+            cid == CardId::WHIRLWIND || cid == CardId::BODY_SLAM || cid == CardId::FIEND_FIRE ||
+            cid == CardId::THE_HUNT || cid == CardId::FEED) {
+            has_high_burst_card = true;
+        }
+        const CardMeta m = get_card_meta(cid);
+        const CardType ct = get_effective_card_type(hc, m);
+        if (ct == CT_ATTACK) {
+            int32_t bd = std::max<int32_t>({static_cast<int32_t>(m.base_dmg), static_cast<int32_t>(m.upg_dmg), 12});
+            dmg_ub += (bd + str + acc) * 3;
+        } else {
+            dmg_ub += 28;
+        }
+    }
+    if (!any_playable) return false;
+    if (has_high_burst_card && total_ehp <= 260) return true;
+    int32_t mult = (has_vuln_card ? 2 : 1) * (has_burst ? 2 : 1);
+    return total_ehp <= dmg_ub * mult;
+}
+} // namespace
+
+using namespace sts2;
+
+extern "C" {
+
+STS2_API void e2e_v3_get_schema_dims(int32_t* out20) {
+    if (!out20) return;
+    out20[0]  = OBS_GLOBAL_F;
+    out20[1]  = OBS_GLOBAL_TOKENS;
+    out20[2]  = OBS_POOLED_SLOTS;
+    out20[3]  = OBS_MAX_ACTIVE;
+    out20[4]  = OBS_SEQ_LEN;
+    out20[5]  = OBS_TOKEN_F;
+    out20[6]  = OBS_RELIC_BITS;
+    out20[7]  = OBS_MAX_DECK_BAG;
+    out20[8]  = OBS_MAX_RELIC_BAG;
+    out20[9]  = OBS_MAX_POWERS;
+    out20[10] = OBS_MAX_ENEMIES;
+    out20[11] = OBS_POWER_VOCAB;
+    out20[12] = OBS_MAX_CANDS;
+    out20[13] = OBS_CAND_F;
+    out20[14] = OBS_ENTITY_VOCAB;
+    out20[15] = OBS_TOKEN_TYPE_VOCAB;
+    out20[16] = OBS_CAND_SEM_VOCAB;
+    out20[17] = PRIV_GLOBAL_F;
+    out20[18] = PRIV_MAX_TOKENS;
+    out20[19] = PRIV_TOK_F;
+}
+
+STS2_API E2Ev3VectorEnv* e2e_v3_vec_create(
+    int32_t n_envs, uint64_t base_seed, int32_t ascension, int32_t auto_reset, int32_t emit_priv)
+{
+    auto* v = new E2Ev3VectorEnv();
+    const size_t n = static_cast<size_t>(n_envs);
+    v->envs.resize(n);
+    v->post_combat_states.resize(n);
+    v->pre_combat_snaps.resize(n);
+    v->pre_combat_valid.assign(n, 0);
+    v->pre_combat_act.assign(n, 1);
+    v->pre_combat_rk.assign(n, 0);
+    v->pre_combat_enc.assign(n, 0);
+    v->pre_combat_ev_mode.assign(n, 0);
+    v->cur_cand_env_acts.assign(n * OBS_MAX_CANDS, 0);
+    v->cur_cand_masks.assign(n * OBS_MAX_CANDS, 0);
+    v->practice_pool_id.assign(n, -1);
+    v->practice_from_event.assign(n, 0);
+    v->practice_start_hp.assign(n, 80);
+    v->practice_start_max_hp.assign(n, 80);
+    v->harvest_pool.assign(n, -1);
+    v->harvest_is_fail.assign(n, 0);
+    v->combat_lethal_active.assign(n, 0);
+    v->last_lethal_overridden.assign(n, 0);
+    v->last_lethal_found.assign(n, 0);
+    v->seeds.resize(n);
+    v->ascension = static_cast<uint8_t>(std::clamp(ascension, 0, 10));
+    v->auto_reset = auto_reset ? 1 : 0;
+    v->emit_priv = emit_priv ? 1 : 0;
+
+    uint64_t s = base_seed;
+    for (int i = 0; i < n_envs; ++i) v->seeds[i] = Rng::splitmix64(s);
+
+    get_e2e_v3_pool().parallel_for(n_envs, 64, [&](int s0, int e0) {
+        for (int i = s0; i < e0; ++i) {
+            run_reset(v->envs[i], Rng::splitmix64(v->seeds[i]), v->ascension, v->warmup_inject_prob);
+            v->practice_pool_id[i] = -1;
+            v->practice_from_event[i] = 0;
+            v->pre_combat_valid[i] = 0;
+        }
+    });
+    return v;
+}
+
+STS2_API void e2e_v3_vec_destroy(E2Ev3VectorEnv* v) {
+    delete v;
+}
+
+STS2_API void e2e_v3_vec_set_curriculum(
+    E2Ev3VectorEnv* v, float warmup_inject_prob, float combat_practice_prob, int32_t ascension)
+{
+    if (!v) return;
+    v->warmup_inject_prob = std::clamp(warmup_inject_prob, 0.0f, 1.0f);
+    v->combat_practice_prob = std::clamp(combat_practice_prob, 0.0f, 0.75f);
+    if (ascension >= 0) {
+        const uint8_t new_asc = static_cast<uint8_t>(std::clamp(ascension, 0, 10));
+        if (new_asc != v->ascension) {
+            v->ascension = new_asc;
+            for (int p = 0; p < 4; ++p) v->pools[p].clear();
+        }
+    }
+}
+
+STS2_API void e2e_v3_vec_set_character(E2Ev3VectorEnv* v, int32_t character_mode) {
+    if (!v) return;
+    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 2));
+    for (int p = 0; p < 4; ++p) {
+        v->pools[p].cursor = 0;
+        v->pools[p].count = 0;
+        v->pools[p].fail_count = 0;
+    }
+    const int n = static_cast<int>(v->envs.size());
+    get_e2e_v3_pool().parallel_for(n, 64, [&](int s0, int e0) {
+        for (int i = s0; i < e0; ++i) {
+            const uint64_t rseed = Rng::splitmix64(v->seeds[i]);
+            run_reset(v->envs[i], rseed, v->ascension, v->warmup_inject_prob, resolve_env_character(v->character_mode, rseed));
+            v->practice_pool_id[i] = -1;
+            v->practice_from_event[i] = 0;
+            v->pre_combat_valid[i] = 0;
+            v->combat_lethal_active[i] = 0;
+        }
+    });
+}
+
+STS2_API void e2e_v3_vec_set_lethal(E2Ev3VectorEnv* v, float prob, int32_t max_expansions) {
+    if (!v) return;
+    v->lethal_assist_prob = std::clamp(prob, 0.0f, 1.0f);
+    v->lethal_max_expansions = std::clamp(max_expansions, 16, 1024);
+    const int n = static_cast<int>(v->envs.size());
+    for (int i = 0; i < n; ++i) {
+        v->combat_lethal_active[i] = (v->envs[i].phase == PHASE_COMBAT && !v->envs[i].done)
+            ? draw_lethal_active_bit(v->seeds[i], static_cast<uint64_t>(i + 1), v->lethal_assist_prob)
+            : 0;
+        v->last_lethal_overridden[i] = 0;
+        v->last_lethal_found[i] = 0;
+    }
+}
+
+STS2_API void e2e_v3_vec_get_last_lethal_flags(E2Ev3VectorEnv* v, uint8_t* out_overridden, uint8_t* out_found) {
+    if (!v) return;
+    const size_t n = v->envs.size();
+    if (out_overridden) std::memcpy(out_overridden, v->last_lethal_overridden.data(), n);
+    if (out_found)      std::memcpy(out_found,      v->last_lethal_found.data(),      n);
+}
+
+STS2_API void e2e_v3_vec_reset_all(E2Ev3VectorEnv* v, uint64_t base_seed) {
+    if (!v) return;
+    const int n = static_cast<int>(v->envs.size());
+    uint64_t s = base_seed;
+    for (int i = 0; i < n; ++i) v->seeds[i] = Rng::splitmix64(s);
+    get_e2e_v3_pool().parallel_for(n, 64, [&](int s0, int e0) {
+        for (int i = s0; i < e0; ++i) {
+            const uint64_t rseed = Rng::splitmix64(v->seeds[i]);
+            run_reset(v->envs[i], rseed, v->ascension, v->warmup_inject_prob, resolve_env_character(v->character_mode, rseed));
+            v->practice_pool_id[i] = -1;
+            v->practice_from_event[i] = 0;
+            v->pre_combat_valid[i] = 0;
+        }
+    });
+}
+
+STS2_API void e2e_v3_vec_get_obs(
+    E2Ev3VectorEnv* v,
+    float* globals, float* relic_bits,
+    int32_t* act_types, int32_t* act_eids, float* act_feats,
+    int32_t* deck_eids, uint8_t* deck_counts, uint8_t* deck_meta,
+    int32_t* relic_eids,
+    int16_t* p_pwr_ids, int16_t* p_pwr_amts,
+    uint8_t* e_pwr_tok, int16_t* e_pwr_ids, int16_t* e_pwr_amts,
+    uint8_t* cand_mask, int16_t* cand_src, int16_t* cand_dst, int16_t* cand_sem, float* cand_feats,
+    uint8_t* is_macro,
+    float* priv_globals, int32_t* priv_tok_types, int32_t* priv_tok_eids, float* priv_tok_feats)
+{
+    const int n = static_cast<int>(v->envs.size());
+    const bool do_priv = (v->emit_priv != 0 && priv_globals && priv_tok_types && priv_tok_eids && priv_tok_feats);
+    get_e2e_v3_pool().parallel_for(n, 64, [&](int s0, int e0) {
+        for (int i = s0; i < e0; ++i) {
+            const size_t si = static_cast<size_t>(i);
+            const size_t bc = si * OBS_MAX_CANDS;
+            uint8_t* cm_ptr = cand_mask + bc;
+            int32_t* env_act_ptr = v->cur_cand_env_acts.data() + bc;
+            encode_obs(
+                v->envs[i],
+                globals     + si * OBS_GLOBAL_F,
+                relic_bits  + si * OBS_RELIC_BITS,
+                act_types   + si * OBS_MAX_ACTIVE,
+                act_eids    + si * OBS_MAX_ACTIVE,
+                act_feats   + si * OBS_MAX_ACTIVE * OBS_TOKEN_F,
+                deck_eids   + si * OBS_MAX_DECK_BAG,
+                deck_counts + si * OBS_MAX_DECK_BAG * 3,
+                deck_meta   + si * OBS_MAX_DECK_BAG * 2,
+                relic_eids  + si * OBS_MAX_RELIC_BAG,
+                p_pwr_ids   + si * OBS_MAX_POWERS,
+                p_pwr_amts  + si * OBS_MAX_POWERS,
+                e_pwr_tok   + si * OBS_MAX_ENEMIES,
+                e_pwr_ids   + si * OBS_MAX_ENEMIES * OBS_MAX_POWERS,
+                e_pwr_amts  + si * OBS_MAX_ENEMIES * OBS_MAX_POWERS,
+                cm_ptr,
+                cand_src    + bc,
+                cand_dst    + bc,
+                cand_sem    + bc,
+                cand_feats  + bc * OBS_CAND_F,
+                env_act_ptr,
+                is_macro    + si,
+                do_priv ? (priv_globals   + si * PRIV_GLOBAL_F) : nullptr,
+                do_priv ? (priv_tok_types + si * PRIV_MAX_TOKENS) : nullptr,
+                do_priv ? (priv_tok_eids  + si * PRIV_MAX_TOKENS) : nullptr,
+                do_priv ? (priv_tok_feats + si * PRIV_MAX_TOKENS * PRIV_TOK_F) : nullptr
+            );
+            std::memcpy(v->cur_cand_masks.data() + bc, cm_ptr, OBS_MAX_CANDS);
+        }
+    });
+}
+
+STS2_API void e2e_v3_vec_step_batch(
+    E2Ev3VectorEnv* v,
+    const int32_t* cand_indices,
+    float* globals, float* relic_bits,
+    int32_t* act_types, int32_t* act_eids, float* act_feats,
+    int32_t* deck_eids, uint8_t* deck_counts, uint8_t* deck_meta,
+    int32_t* relic_eids,
+    int16_t* p_pwr_ids, int16_t* p_pwr_amts,
+    uint8_t* e_pwr_tok, int16_t* e_pwr_ids, int16_t* e_pwr_amts,
+    uint8_t* cand_mask, int16_t* cand_src, int16_t* cand_dst, int16_t* cand_sem, float* cand_feats,
+    uint8_t* is_macro,
+    float* priv_globals, int32_t* priv_tok_types, int32_t* priv_tok_eids, float* priv_tok_feats,
+    float* rewards_win, float* rewards_mile,
+    uint8_t* dones, uint8_t* wons, uint8_t* was_practice, int8_t* prac_pool_id,
+    uint8_t* combat_ended, float* combat_end_hp_frac,
+    uint8_t* ep_act, uint8_t* ep_floor, int16_t* ep_hp,
+    float* prac_hp_delta_frac, float* prac_enemy_stripped, uint8_t* prac_double_boss_win)
+{
+    const int n = static_cast<int>(v->envs.size());
+    const bool do_priv = (v->emit_priv != 0 && priv_globals && priv_tok_types && priv_tok_eids && priv_tok_feats);
+
+    int pool_counts[4] = {v->pools[0].count, v->pools[1].count, v->pools[2].count, v->pools[3].count};
+    double active_w = 0.0;
+    for (int p = 0; p < 4; ++p) if (pool_counts[p] > 0) active_w += E2Ev3VectorEnv::kPoolWeights[p];
+    const double eff_prac_prob = (active_w > 0.0)
+        ? (static_cast<double>(v->combat_practice_prob) * std::min(1.0, active_w / 0.25))
+        : 0.0;
+
+    get_e2e_v3_pool().parallel_for(n, 64, [&](int s0, int e0) {
+        for (int i = s0; i < e0; ++i) {
+            RunState& r = v->envs[i];
+            v->harvest_pool[i] = -1;
+            v->harvest_is_fail[i] = 0;
+
+            int c = std::clamp(cand_indices[i], 0, OBS_MAX_CANDS - 1);
+            const size_t si = static_cast<size_t>(i);
+            const size_t base_c = si * OBS_MAX_CANDS;
+            if (!v->cur_cand_masks[base_c + c]) {
+                c = 0;
+                for (int k = 0; k < OBS_MAX_CANDS; ++k) {
+                    if (v->cur_cand_masks[base_c + k]) { c = k; break; }
+                }
+            }
+            int32_t env_act = v->cur_cand_env_acts[base_c + c];
+
+            const uint8_t prev_phase = r.phase;
+            const uint8_t prev_prac  = r.is_combat_practice;
+            const int8_t  cur_pool   = v->practice_pool_id[i];
+
+            uint8_t l_found = 0;
+            uint8_t l_ovr   = 0;
+            if (v->lethal_assist_prob > 0.0f && v->combat_lethal_active[i] &&
+                prev_phase == PHASE_COMBAT && !r.done && r.combat.choice.mode == CHOICE_NONE &&
+                lethal_fast_plausible(r.combat)) {
+                const int32_t l_act = search::solve_deterministic_lethal_1turn(r, v->lethal_max_expansions, 10);
+                if (l_act > 0) {
+                    l_found = 1;
+                    if (l_act != env_act) {
+                        env_act = l_act;
+                        l_ovr = 1;
+                    }
+                }
+            }
+            v->last_lethal_found[i] = l_found;
+            v->last_lethal_overridden[i] = l_ovr;
+
+            RunState pre_cand;
+            const bool may_enter_combat = (!prev_prac && (prev_phase == PHASE_MAP || prev_phase == PHASE_EVENT));
+            if (may_enter_combat) {
+                pre_cand = r;
+            }
+
+            const StepResult sres = run_step_ext(r, env_act);
+
+            if (v->lethal_assist_prob > 0.0f) {
+                if (r.phase == PHASE_COMBAT && !r.done && (prev_phase != PHASE_COMBAT || sres.combat_ended)) {
+                    v->combat_lethal_active[i] = draw_lethal_active_bit(
+                        v->seeds[i],
+                        static_cast<uint64_t>(r.floor * 131 + r.boss_stage * 17 + r.combats_won_act * 7 + 3),
+                        v->lethal_assist_prob);
+                } else if (r.phase != PHASE_COMBAT || r.done) {
+                    v->combat_lethal_active[i] = 0;
+                }
+            }
+
+            if (may_enter_combat && r.phase == PHASE_COMBAT && !r.done) {
+                if (prev_phase == PHASE_EVENT) {
+                    // Preserve post-event-cost pre-combat HP/MaxHP/Gold/Potions/Deck (r.* reflects exact state before Turn 1)
+                    pre_cand.hp = r.hp;
+                    pre_cand.max_hp = r.max_hp;
+                    pre_cand.gold = r.gold;
+                    pre_cand.potion_slots = r.potion_slots;
+                    pre_cand.potions_held = r.potions_held;
+                    std::memcpy(pre_cand.potions, r.potions, sizeof(r.potions));
+                    pre_cand.event_combat_tag = r.event_combat_tag;
+                }
+                v->pre_combat_snaps[i] = pre_cand;
+                v->pre_combat_valid[i] = 1;
+                v->pre_combat_act[i]   = r.act;
+                uint8_t rk = (r.current_room_type == MPT_BOSS) ? 2 : ((r.current_room_type == MPT_ELITE) ? 1 : 0);
+                v->pre_combat_rk[i]      = rk;
+                v->pre_combat_enc[i]     = r.combat.extracted_enc_idx;
+                v->pre_combat_ev_mode[i] = r.combat.event_combat_mode;
+
+                if (r.act == 3 && rk == 2 && r.boss_stage == 0) {
+                    v->harvest_pool[i] = 3;
+                    v->harvest_is_fail[i] = 0;
+                } else if (r.act == 2 && rk >= 1 && pool_counts[1] < 512) {
+                    v->harvest_pool[i] = 1;
+                    v->harvest_is_fail[i] = 0;
+                } else if (r.act == 3 && rk <= 1 && pool_counts[2] < 512) {
+                    v->harvest_pool[i] = 2;
+                    v->harvest_is_fail[i] = 0;
+                }
+            }
+
+            if (!prev_prac && r.done && !r.won && prev_phase == PHASE_COMBAT && v->pre_combat_valid[i]) {
+                uint8_t pact = v->pre_combat_act[i];
+                uint8_t prk  = v->pre_combat_rk[i];
+                if (pact == 1) {
+                    v->harvest_pool[i] = 0;
+                    v->harvest_is_fail[i] = 1;
+                } else if (pact == 2 && prk >= 1) {
+                    v->harvest_pool[i] = 1;
+                    v->harvest_is_fail[i] = 1;
+                } else if (pact == 3 && prk <= 1) {
+                    v->harvest_pool[i] = 2;
+                    v->harvest_is_fail[i] = 1;
+                } else if (pact == 3 && prk == 2) {
+                    v->harvest_pool[i] = 3;
+                    v->harvest_is_fail[i] = 1;
+                }
+            }
+
+            rewards_win[i]          = sres.rew_win;
+            rewards_mile[i]         = sres.rew_mile;
+            dones[i]                = r.done;
+            wons[i]                 = r.won;
+            was_practice[i]         = (prev_prac > 0) ? 1 : 0;
+            prac_pool_id[i]         = cur_pool;
+            combat_ended[i]         = sres.combat_ended;
+            if (sres.combat_ended) {
+                if (sres.combat_won) {
+                    float mhp = static_cast<float>(std::max<int16_t>(1, r.max_hp));
+                    combat_end_hp_frac[i] = std::clamp(static_cast<float>(r.hp) / mhp, 0.0f, 1.0f);
+                } else {
+                    combat_end_hp_frac[i] = 0.0f;
+                }
+            } else {
+                combat_end_hp_frac[i] = -1.0f;
+            }
+            ep_act[i]               = r.max_act_reached;
+            ep_floor[i]             = r.floor;
+            ep_hp[i]                = r.hp;
+            prac_hp_delta_frac[i]   = 0.0f;
+            prac_enemy_stripped[i]  = 0.0f;
+            prac_double_boss_win[i] = 0;
+
+            if (r.done && prev_prac > 0) {
+                float start_frac = static_cast<float>(v->practice_start_hp[i]) /
+                                   static_cast<float>(std::max<int16_t>(1, v->practice_start_max_hp[i]));
+                float end_frac = r.won
+                    ? (static_cast<float>(r.hp) / static_cast<float>(std::max<int16_t>(1, r.max_hp)))
+                    : 0.0f;
+                prac_hp_delta_frac[i] = end_frac - start_frac;
+
+                if (r.won) {
+                    prac_enemy_stripped[i] = 1.0f;
+                    if (cur_pool == 3) {
+                        prac_double_boss_win[i] = 1;
+                    } else {
+                        RunState& pc = v->post_combat_states[i];
+                        pc = r;
+                        pc.done = 0;
+                        pc.won = 0;
+                        pc.is_combat_practice = 0;
+                        advance_post_combat_map_node_v3(pc, v->practice_from_event[i]);
+                    }
+                } else {
+                    float pct = compute_enemy_dmg_pct(r.combat);
+                    if (cur_pool == 3) {
+                        prac_enemy_stripped[i] = (r.boss_stage == 0) ? (0.5f * pct) : (0.5f + 0.5f * pct);
+                    } else {
+                        prac_enemy_stripped[i] = pct;
+                    }
+                }
+            }
+
+            if (r.done && v->auto_reset) {
+                uint64_t sd = Rng::splitmix64(v->seeds[i]);
+                bool spawn_prac = false;
+                if (eff_prac_prob > 0.0) {
+                    double u = static_cast<double>(sd >> 11) * (1.0 / 9007199254740992.0);
+                    spawn_prac = (u < eff_prac_prob);
+                }
+                if (spawn_prac) {
+                    uint64_t sd2 = Rng::splitmix64(v->seeds[i]);
+                    double u2 = static_cast<double>(sd2 >> 11) * (1.0 / 9007199254740992.0) * active_w;
+                    int chosen_p = 0;
+                    double acc = 0.0;
+                    for (int p = 0; p < 4; ++p) {
+                        if (pool_counts[p] <= 0) continue;
+                        acc += E2Ev3VectorEnv::kPoolWeights[p];
+                        chosen_p = p;
+                        if (u2 <= acc) break;
+                    }
+                    spawn_from_pool_v3(*v, i, chosen_p, sd);
+                } else {
+                    run_reset(r, sd, v->ascension, v->warmup_inject_prob, resolve_env_character(v->character_mode, sd));
+                    v->practice_pool_id[i] = -1;
+                    v->practice_from_event[i] = 0;
+                    v->pre_combat_valid[i] = 0;
+                }
+            }
+
+            uint8_t* cm_ptr = cand_mask + base_c;
+            int32_t* env_act_ptr = v->cur_cand_env_acts.data() + base_c;
+            encode_obs(
+                r,
+                globals     + si * OBS_GLOBAL_F,
+                relic_bits  + si * OBS_RELIC_BITS,
+                act_types   + si * OBS_MAX_ACTIVE,
+                act_eids    + si * OBS_MAX_ACTIVE,
+                act_feats   + si * OBS_MAX_ACTIVE * OBS_TOKEN_F,
+                deck_eids   + si * OBS_MAX_DECK_BAG,
+                deck_counts + si * OBS_MAX_DECK_BAG * 3,
+                deck_meta   + si * OBS_MAX_DECK_BAG * 2,
+                relic_eids  + si * OBS_MAX_RELIC_BAG,
+                p_pwr_ids   + si * OBS_MAX_POWERS,
+                p_pwr_amts  + si * OBS_MAX_POWERS,
+                e_pwr_tok   + si * OBS_MAX_ENEMIES,
+                e_pwr_ids   + si * OBS_MAX_ENEMIES * OBS_MAX_POWERS,
+                e_pwr_amts  + si * OBS_MAX_ENEMIES * OBS_MAX_POWERS,
+                cm_ptr,
+                cand_src    + base_c,
+                cand_dst    + base_c,
+                cand_sem    + base_c,
+                cand_feats  + base_c * OBS_CAND_F,
+                env_act_ptr,
+                is_macro    + si,
+                do_priv ? (priv_globals   + si * PRIV_GLOBAL_F) : nullptr,
+                do_priv ? (priv_tok_types + si * PRIV_MAX_TOKENS) : nullptr,
+                do_priv ? (priv_tok_eids  + si * PRIV_MAX_TOKENS) : nullptr,
+                do_priv ? (priv_tok_feats + si * PRIV_MAX_TOKENS * PRIV_TOK_F) : nullptr
+            );
+            std::memcpy(v->cur_cand_masks.data() + base_c, cm_ptr, OBS_MAX_CANDS);
+        }
+    });
+
+    for (int i = 0; i < n; ++i) {
+        int8_t hp = v->harvest_pool[i];
+        if (hp >= 0 && hp < 4 && v->pre_combat_snaps[i].ascension == v->ascension) {
+            v->pools[hp].push(
+                v->pre_combat_snaps[i], v->pre_combat_rk[i], v->pre_combat_enc[i],
+                v->harvest_is_fail[i], v->pre_combat_ev_mode[i]);
+        }
+    }
+
+    if (v->combat_practice_prob > 0.0f && n > 0 &&
+        (v->pools[1].count < 256 || v->pools[2].count < 256 || v->pools[3].count < 256)) {
+        int added = 0;
+        const int max_chk = std::min(n, 128);
+        for (int k = 0; k < max_chk && added < 8; ++k) {
+            int idx = v->passive_cursor;
+            v->passive_cursor = (v->passive_cursor + 1) % n;
+            const RunState& r = v->envs[idx];
+            if (!r.done && !r.is_combat_practice && r.phase == PHASE_MAP && r.hp > 15) {
+                if (r.act == 2 && r.map.cur_row >= 5 && v->pools[1].count < 256) {
+                    const uint8_t rk = (r.map.cur_row >= r.map.boss_row() - 2) ? 2 : 1;
+                    v->pools[1].push(r, rk, 0, 0);
+                    added++;
+                } else if (r.act == 3) {
+                    if (r.map.cur_row >= 1 && r.map.cur_row < r.map.boss_row() - 1 && v->pools[2].count < 256) {
+                        const uint8_t rk = (r.map.cur_row >= 5) ? 1 : 0;
+                        v->pools[2].push(r, rk, 0, 0);
+                        added++;
+                    }
+                    if (r.map.cur_row >= r.map.boss_row() - 2 && v->pools[3].count < 256) {
+                        v->pools[3].push(r, 2, 0, 0);
+                        added++;
+                    }
+                }
+            }
+        }
+    }
+}
+
+STS2_API void e2e_v3_vec_get_post_combat_obs(
+    E2Ev3VectorEnv* v,
+    const int32_t* indices, int32_t count,
+    float* globals, float* relic_bits,
+    int32_t* act_types, int32_t* act_eids, float* act_feats,
+    int32_t* deck_eids, uint8_t* deck_counts, uint8_t* deck_meta,
+    int32_t* relic_eids,
+    int16_t* p_pwr_ids, int16_t* p_pwr_amts,
+    uint8_t* e_pwr_tok, int16_t* e_pwr_ids, int16_t* e_pwr_amts,
+    uint8_t* cand_mask, int16_t* cand_src, int16_t* cand_dst, int16_t* cand_sem, float* cand_feats,
+    uint8_t* is_macro)
+{
+    if (!v || !indices || count <= 0) return;
+    const int n = static_cast<int>(v->post_combat_states.size());
+    int32_t dummy_env_acts[OBS_MAX_CANDS];
+    for (int k = 0; k < count; ++k) {
+        int idx = indices[k];
+        if (idx < 0 || idx >= n) continue;
+        const size_t sk = static_cast<size_t>(k);
+        const size_t bc = sk * OBS_MAX_CANDS;
+        encode_obs(
+            v->post_combat_states[idx],
+            globals     + sk * OBS_GLOBAL_F,
+            relic_bits  + sk * OBS_RELIC_BITS,
+            act_types   + sk * OBS_MAX_ACTIVE,
+            act_eids    + sk * OBS_MAX_ACTIVE,
+            act_feats   + sk * OBS_MAX_ACTIVE * OBS_TOKEN_F,
+            deck_eids   + sk * OBS_MAX_DECK_BAG,
+            deck_counts + sk * OBS_MAX_DECK_BAG * 3,
+            deck_meta   + sk * OBS_MAX_DECK_BAG * 2,
+            relic_eids  + sk * OBS_MAX_RELIC_BAG,
+            p_pwr_ids   + sk * OBS_MAX_POWERS,
+            p_pwr_amts  + sk * OBS_MAX_POWERS,
+            e_pwr_tok   + sk * OBS_MAX_ENEMIES,
+            e_pwr_ids   + sk * OBS_MAX_ENEMIES * OBS_MAX_POWERS,
+            e_pwr_amts  + sk * OBS_MAX_ENEMIES * OBS_MAX_POWERS,
+            cand_mask   + bc,
+            cand_src    + bc,
+            cand_dst    + bc,
+            cand_sem    + bc,
+            cand_feats  + bc * OBS_CAND_F,
+            dummy_env_acts,
+            is_macro    + sk,
+            nullptr, nullptr, nullptr, nullptr
+        );
+    }
+}
+
+STS2_API void e2e_v3_get_pool_stats(E2Ev3VectorEnv* v, int32_t* out_counts4, int32_t* out_fail_counts4) {
+    if (!v) return;
+    for (int p = 0; p < 4; ++p) {
+        if (out_counts4) out_counts4[p] = v->pools[p].count;
+        if (out_fail_counts4) out_fail_counts4[p] = v->pools[p].fail_count;
+    }
+}
+
+// ============================================================================
+// Unit-Test & Permutation / Power / No-S/L Verification Hooks
+// ============================================================================
+
+STS2_API void e2e_v3_test_setup_combat_with_powers(E2Ev3VectorEnv* v, int32_t idx, int32_t enc_idx) {
+    if (!v || idx < 0 || idx >= static_cast<int32_t>(v->envs.size())) return;
+    RunState& r = v->envs[idx];
+    run_reset(r, 12345 + idx, 10, 0.0f);
+    run_add_card(r, CardId::POMMEL_STRIKE, 1);
+    run_add_card(r, CardId::SHRUG_IT_OFF, 0);
+    run_add_card(r, CardId::UPPERCUT, 0);
+    run_add_card(r, CardId::THUNDERCLAP, 0);
+    r.potions[0] = PotionId::FIRE_POTION;
+    r.potions[1] = PotionId::BLOCK_POTION;
+    run_recount_potions(r);
+    start_run_combat(r, enc_idx, 0);
+
+    // Attach rare / non-hardcoded powers (beyond the 32 v2 hardcoded globals!) to BOTH Player and Enemies!
+    r.combat.player.powers.set(PowerId::STRENGTH_POWER, 3);
+    r.combat.player.powers.set(PowerId::CONFUSED_POWER, 1);
+    r.combat.player.powers.set(PowerId::BLUR_POWER, 2);
+    r.combat.player.powers.set(PowerId::AFTERIMAGE_POWER, 4);
+    for (int ei = 0; ei < r.combat.num_enemies && ei < MAX_ENEMIES; ++ei) {
+        if (!r.combat.enemies[ei].alive) continue;
+        r.combat.enemies[ei].powers.set(PowerId::STRENGTH_POWER, static_cast<int16_t>(ei + 1));
+        r.combat.enemies[ei].powers.set(PowerId::CURL_UP_POWER, static_cast<int16_t>(5 + ei * 2));
+        r.combat.enemies[ei].powers.set(PowerId::CURIOUS_POWER, static_cast<int16_t>(2 + ei));
+    }
+}
+
+STS2_API void e2e_v3_test_reverse_hand(E2Ev3VectorEnv* v, int32_t idx) {
+    if (!v || idx < 0 || idx >= static_cast<int32_t>(v->envs.size())) return;
+    auto& h = v->envs[idx].combat.player.hand;
+    std::reverse(h.cards, h.cards + h.count);
+}
+
+STS2_API void e2e_v3_test_reverse_enemies(E2Ev3VectorEnv* v, int32_t idx) {
+    if (!v || idx < 0 || idx >= static_cast<int32_t>(v->envs.size())) return;
+    auto& s = v->envs[idx].combat;
+    std::reverse(s.enemies, s.enemies + s.num_enemies);
+}
+
+STS2_API void e2e_v3_test_reverse_powers(E2Ev3VectorEnv* v, int32_t idx) {
+    if (!v || idx < 0 || idx >= static_cast<int32_t>(v->envs.size())) return;
+    auto& s = v->envs[idx].combat;
+    std::reverse(s.player.powers.slots, s.player.powers.slots + s.player.powers.count);
+    for (int ei = 0; ei < s.num_enemies && ei < MAX_ENEMIES; ++ei) {
+        std::reverse(s.enemies[ei].powers.slots, s.enemies[ei].powers.slots + s.enemies[ei].powers.count);
+    }
+}
+
+STS2_API void e2e_v3_test_reverse_relics_and_shuffle_piles(E2Ev3VectorEnv* v, int32_t idx, uint64_t seed) {
+    if (!v || idx < 0 || idx >= static_cast<int32_t>(v->envs.size())) return;
+    RunState& r = v->envs[idx];
+    std::reverse(r.relic_ids, r.relic_ids + r.num_relics);
+    std::reverse(r.deck, r.deck + r.deck_count);
+    Rng rng(seed);
+    auto shuf_pile = [&](CardPile<MAX_PILE>& p) {
+        for (int i = static_cast<int>(p.count) - 1; i > 0; --i) {
+            int j = static_cast<int>(rng.next_int(i + 1));
+            std::swap(p.cards[i], p.cards[j]);
+        }
+    };
+    shuf_pile(r.combat.player.draw);
+    shuf_pile(r.combat.player.discard);
+    shuf_pile(r.combat.player.exhaust);
+}
+
+STS2_API void e2e_v3_test_setup_card_reward(E2Ev3VectorEnv* v, int32_t idx) {
+    if (!v || idx < 0 || idx >= static_cast<int32_t>(v->envs.size())) return;
+    RunState& r = v->envs[idx];
+    run_reset(r, 777 + idx, 10, 0.0f);
+    r.phase = PHASE_CARD_REWARD;
+    r.num_card_offers = 3;
+    r.card_offers[0] = {CardId::POMMEL_STRIKE, 0, 0, 0, 0};
+    r.card_offers[1] = {CardId::DEMON_FORM, 1, 0, 0, 0};
+    r.card_offers[2] = {CardId::FEED, 0, 0, 0, 0};
+}
+
+STS2_API void e2e_v3_test_reverse_offers(E2Ev3VectorEnv* v, int32_t idx) {
+    if (!v || idx < 0 || idx >= static_cast<int32_t>(v->envs.size())) return;
+    RunState& r = v->envs[idx];
+    if (r.phase == PHASE_CARD_REWARD && r.num_card_offers > 1) {
+        std::reverse(r.card_offers, r.card_offers + r.num_card_offers);
+    }
+}
+
+
+} // extern "C"

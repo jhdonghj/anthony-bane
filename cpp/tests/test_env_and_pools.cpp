@@ -1,0 +1,180 @@
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+
+#include "../src/env_c_api.cpp"
+
+static int g_passed = 0;
+static int g_failed = 0;
+
+static void check(bool cond, const char* name) {
+    if (cond) {
+        g_passed++;
+        std::printf("[PASS] %s\n", name);
+    } else {
+        g_failed++;
+        std::printf("[FAIL] %s\n", name);
+    }
+}
+
+static void test_post_combat_map_and_event() {
+    bool ok_map = true;
+    int checked = 0;
+    for (int trial = 0; trial < 100; ++trial) {
+        for (int act = 1; act <= 3; ++act) {
+            RunState snap;
+            run_reset(snap, 90000ULL + trial * 31ULL + act, 10, 0.0f);
+            if (act > 1) enter_act(snap, static_cast<uint8_t>(act));
+            snap.phase = PHASE_MAP;
+            int target_row = 1 + (trial % std::max(1, snap.map.boss_row() - 3));
+            for (int step_r = 0; step_r < target_row; ++step_r) {
+                uint8_t cm = snap.map.get_next_col_mask(false);
+                if (!cm) break;
+                int cols[MAP_WIDTH], nc = 0;
+                for (int c = 0; c < MAP_WIDTH; ++c) if (cm & (1u << c)) cols[nc++] = c;
+                int pick = cols[(trial + step_r) % nc];
+                snap.map.cur_row++;
+                snap.map.cur_col = static_cast<int8_t>(pick);
+                snap.floor++;
+            }
+            const int old_row = snap.map.cur_row;
+            const int old_col = snap.map.cur_col;
+            const uint8_t old_cm = snap.map.child_mask[old_row][old_col];
+            const int old_floor = snap.floor;
+            if (old_row + 1 >= snap.map.boss_row() || old_cm == 0) continue;
+
+            RunState pc = snap;
+            pc.current_room_type = (act == 2) ? MPT_ELITE : MPT_MONSTER;
+            advance_post_combat_map_node_v3(pc, 0);
+            if (pc.map.cur_row != old_row + 1 ||
+                pc.floor != old_floor + 1 ||
+                !(old_cm & (1u << pc.map.cur_col)) ||
+                !pc.map.exists[pc.map.cur_row][pc.map.cur_col] ||
+                pc.map.get_next_col_mask(false) == 0 ||
+                pc.phase != PHASE_MAP) {
+                ok_map = false;
+            }
+            checked++;
+        }
+    }
+    check(ok_map && checked >= 250,
+          "1a. post_combat_states lands on valid child_mask node with 0% invalid map nodes");
+
+    {
+        RunState ev_snap;
+        run_reset(ev_snap, 91002, 10, 0.0f);
+        ev_snap.phase = PHASE_MAP;
+        uint8_t m0 = ev_snap.map.get_next_col_mask(false);
+        int col1 = 0;
+        for (int c = 0; c < MAP_WIDTH; ++c) if (m0 & (1u << c)) { col1 = c; break; }
+        ev_snap.map.cur_row = 1;
+        ev_snap.map.cur_col = static_cast<int8_t>(col1);
+        ev_snap.floor = 1;
+        ev_snap.phase = PHASE_EVENT;
+        ev_snap.current_room_type = MPT_UNKNOWN;
+
+        E2Ev3VectorEnv* v3 = e2e_v3_vec_create(1, 91001, 10, 1, 0);
+        v3->pools[0].push(ev_snap, 0, 9, 1);
+        spawn_from_pool_v3(*v3, 0, 0, 12345ULL);
+        bool flag_set = (v3->practice_from_event[0] == 1);
+        for (int e = 0; e < v3->envs[0].combat.num_enemies; ++e) {
+            v3->envs[0].combat.enemies[e].hp = 0; v3->envs[0].combat.enemies[e].alive = 0;
+        }
+        v3->envs[0].combat.done = 1; v3->envs[0].combat.won = 1;
+        std::vector<float> vg(OBS_GLOBAL_F), vrb(OBS_RELIC_BITS), vaf(OBS_MAX_ACTIVE * OBS_TOKEN_F), vcf(OBS_MAX_CANDS * OBS_CAND_F);
+        std::vector<int32_t> vat(OBS_MAX_ACTIVE), vae(OBS_MAX_ACTIVE), vde(OBS_MAX_DECK_BAG), vre(OBS_MAX_RELIC_BAG);
+        std::vector<uint8_t> vdc(OBS_MAX_DECK_BAG * 3), vdm(OBS_MAX_DECK_BAG * 2), vet(OBS_MAX_ENEMIES), vcm(OBS_MAX_CANDS), vim(1);
+        std::vector<int16_t> vpi(OBS_MAX_POWERS), vpa(OBS_MAX_POWERS), vei(OBS_MAX_ENEMIES * OBS_MAX_POWERS), vea(OBS_MAX_ENEMIES * OBS_MAX_POWERS);
+        std::vector<int16_t> vcs(OBS_MAX_CANDS), vcd(OBS_MAX_CANDS), vcsem(OBS_MAX_CANDS);
+        e2e_v3_vec_get_obs(v3, vg.data(), vrb.data(), vat.data(), vae.data(), vaf.data(),
+                           vde.data(), vdc.data(), vdm.data(), vre.data(),
+                           vpi.data(), vpa.data(), vet.data(), vei.data(), vea.data(),
+                           vcm.data(), vcs.data(), vcd.data(), vcsem.data(), vcf.data(), vim.data(),
+                           nullptr, nullptr, nullptr, nullptr);
+        int32_t cact = 0;
+        float rw = 0, rm = 0, cehp = 0, phd = 0, pes = 0;
+        uint8_t dn = 0, wn = 0, wp = 0, ce = 0, ea = 0, ef = 0, pdbw = 0;
+        int8_t ppid = -1;
+        int16_t ehp = 0;
+        e2e_v3_vec_step_batch(v3, &cact, vg.data(), vrb.data(), vat.data(), vae.data(), vaf.data(),
+                              vde.data(), vdc.data(), vdm.data(), vre.data(),
+                              vpi.data(), vpa.data(), vet.data(), vei.data(), vea.data(),
+                              vcm.data(), vcs.data(), vcd.data(), vcsem.data(), vcf.data(), vim.data(),
+                              nullptr, nullptr, nullptr, nullptr,
+                              &rw, &rm, &dn, &wn, &wp, &ppid, &ce, &cehp, &ea, &ef, &ehp, &phd, &pes, &pdbw);
+        const RunState& pc = v3->post_combat_states[0];
+        bool ok_ev = (flag_set && dn == 1 && wn == 1 &&
+                      pc.floor == 1 && pc.map.cur_row == 1 && pc.map.cur_col == col1 && pc.phase == PHASE_MAP);
+        e2e_v3_vec_destroy(v3);
+        check(ok_ev, "1b. PHASE_EVENT combat practice does NOT double-bump floor/cur_row");
+    }
+}
+
+static void test_passive_pools_and_doubleboss() {
+    E2Ev3VectorEnv* v = e2e_v3_vec_create(5, 10001, 10, 1, 0);
+    v->combat_practice_prob = 0.5f;
+    enter_act(v->envs[0], 2); v->envs[0].phase = PHASE_MAP; v->envs[0].map.cur_row = 0; v->envs[0].hp = 70;
+    enter_act(v->envs[1], 3); v->envs[1].phase = PHASE_MAP; v->envs[1].map.cur_row = 0; v->envs[1].hp = 70;
+    enter_act(v->envs[2], 2); v->envs[2].phase = PHASE_MAP; v->envs[2].map.cur_row = 6; v->envs[2].hp = 70;
+    enter_act(v->envs[3], 3); v->envs[3].phase = PHASE_MAP; v->envs[3].map.cur_row = static_cast<int8_t>(v->envs[3].map.boss_row() - 1); v->envs[3].hp = 70;
+    enter_act(v->envs[4], 3); v->envs[4].phase = PHASE_MAP; v->envs[4].map.cur_row = 6; v->envs[4].hp = 70;
+    for (int i = 0; i < 5; ++i) {
+        v->envs[i].potions[0] = PotionId::FIRE_POTION;
+        run_recount_potions(v->envs[i]);
+    }
+    std::vector<float> vg(5 * OBS_GLOBAL_F), vrb(5 * OBS_RELIC_BITS), vaf(5 * OBS_MAX_ACTIVE * OBS_TOKEN_F), vcf(5 * OBS_MAX_CANDS * OBS_CAND_F);
+    std::vector<int32_t> vat(5 * OBS_MAX_ACTIVE), vae(5 * OBS_MAX_ACTIVE), vde(5 * OBS_MAX_DECK_BAG), vre(5 * OBS_MAX_RELIC_BAG);
+    std::vector<uint8_t> vdc(5 * OBS_MAX_DECK_BAG * 3), vdm(5 * OBS_MAX_DECK_BAG * 2), vet(5 * OBS_MAX_ENEMIES), vcm(5 * OBS_MAX_CANDS), vim(5);
+    std::vector<int16_t> vpi(5 * OBS_MAX_POWERS), vpa(5 * OBS_MAX_POWERS), vei(5 * OBS_MAX_ENEMIES * OBS_MAX_POWERS), vea(5 * OBS_MAX_ENEMIES * OBS_MAX_POWERS);
+    std::vector<int16_t> vcs(5 * OBS_MAX_CANDS), vcd(5 * OBS_MAX_CANDS), vcsem(5 * OBS_MAX_CANDS);
+    e2e_v3_vec_get_obs(v, vg.data(), vrb.data(), vat.data(), vae.data(), vaf.data(),
+                       vde.data(), vdc.data(), vdm.data(), vre.data(),
+                       vpi.data(), vpa.data(), vet.data(), vei.data(), vea.data(),
+                       vcm.data(), vcs.data(), vcd.data(), vcsem.data(), vcf.data(), vim.data(),
+                       nullptr, nullptr, nullptr, nullptr);
+    int32_t cacts[5] = {};
+    for (int i = 0; i < 5; ++i) {
+        for (int c = 0; c < OBS_MAX_CANDS; ++c) {
+            if (vcm[i * OBS_MAX_CANDS + c] && v->cur_cand_env_acts[i * OBS_MAX_CANDS + c] == ACT_EXT_OOC_DISCARD_START) {
+                cacts[i] = c; break;
+            }
+        }
+    }
+    float rw[5], rm[5], cehp[5], phd[5], pes[5];
+    uint8_t dn[5], wn[5], wp[5], ce[5], ea[5], ef[5], pdbw[5];
+    int8_t ppid[5];
+    int16_t ehp[5];
+    e2e_v3_vec_step_batch(v, cacts, vg.data(), vrb.data(), vat.data(), vae.data(), vaf.data(),
+                          vde.data(), vdc.data(), vdm.data(), vre.data(),
+                          vpi.data(), vpa.data(), vet.data(), vei.data(), vea.data(),
+                          vcm.data(), vcs.data(), vcd.data(), vcsem.data(), vcf.data(), vim.data(),
+                          nullptr, nullptr, nullptr, nullptr,
+                          rw, rm, dn, wn, wp, ppid, ce, cehp, ea, ef, ehp, phd, pes, pdbw);
+    bool pools_ok = (v->pools[1].count == 1 && v->pools[1].items[0].state.map.cur_row == 6 && v->pools[1].items[0].room_kind == 1 &&
+                     v->pools[2].count == 1 && v->pools[2].items[0].state.map.cur_row == 6 &&
+                     v->pools[3].count == 1 && v->pools[3].items[0].state.map.cur_row == v->pools[3].items[0].state.map.boss_row() - 1);
+    bool p1_no_a2boss = true;
+    for (int sd = 1; sd <= 30; ++sd) {
+        spawn_from_pool_v3(*v, 0, 1, sd * 1315423911ULL);
+        if (v->envs[0].act == 2 && v->envs[0].current_room_type == MPT_BOSS) p1_no_a2boss = false;
+    }
+    spawn_from_pool_v3(*v, 0, 3, 77777ULL);
+    bool b1_row_ok = (v->envs[0].map.cur_row == v->envs[0].map.boss_row() && v->envs[0].is_combat_practice == 2);
+    for (int e = 0; e < v->envs[0].combat.num_enemies; ++e) {
+        v->envs[0].combat.enemies[e].hp = 0; v->envs[0].combat.enemies[e].alive = 0;
+    }
+    v->envs[0].combat.done = 1; v->envs[0].combat.won = 1;
+    run_step_ext(v->envs[0], 0);
+    bool b2_row_ok = (v->envs[0].map.cur_row == v->envs[0].map.second_boss_row() && v->envs[0].boss_stage == 1);
+    e2e_v3_vec_destroy(v);
+    check(pools_ok && p1_no_a2boss && b1_row_ok && b2_row_ok,
+          "2. Pool 1/2/3 readiness gating & Pool 3 DoubleBoss boss_row/second_boss_row parity");
+}
+
+int main() {
+    test_post_combat_map_and_event();
+    test_passive_pools_and_doubleboss();
+    std::printf("\n=== Summary: %d passed, %d failed ===\n", g_passed, g_failed);
+    return g_failed == 0 ? 0 : 1;
+}
