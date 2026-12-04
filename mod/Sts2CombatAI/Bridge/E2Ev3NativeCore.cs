@@ -723,6 +723,9 @@ public static unsafe partial class E2Ev3ModAdvisor
     static readonly FieldInfo? PaelsEyeUsedField = typeof(MegaCrit.Sts2.Core.Models.Relics.PaelsEye).GetField("_usedThisCombat", BindingFlags.Instance | BindingFlags.NonPublic);
     static readonly FieldInfo? EndlessConveyorGrabsField = typeof(MegaCrit.Sts2.Core.Models.Events.EndlessConveyor).GetField("_numOfGrabs", BindingFlags.Instance | BindingFlags.NonPublic);
     static readonly FieldInfo? SlipperyBridgeHoldOnsField = typeof(MegaCrit.Sts2.Core.Models.Events.SlipperyBridge).GetField("_numberOfHoldOns", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? SlipperyBridgeCardField = typeof(MegaCrit.Sts2.Core.Models.Events.SlipperyBridge).GetField("_randomCardToLose", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly PropertyInfo? SlipperyBridgeHpLossProp = typeof(MegaCrit.Sts2.Core.Models.Events.SlipperyBridge).GetProperty("CurrentHpLoss", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    static readonly FieldInfo? AbyssalBathsLingerField = typeof(MegaCrit.Sts2.Core.Models.Events.AbyssalBaths).GetField("_lingerCount", BindingFlags.Instance | BindingFlags.NonPublic);
     static readonly FieldInfo? TabletOfTruthDecipherField = typeof(MegaCrit.Sts2.Core.Models.Events.TabletOfTruth).GetField("_decipherCount", BindingFlags.Instance | BindingFlags.NonPublic);
     static readonly FieldInfo? TinkerTimeTypeField = typeof(MegaCrit.Sts2.Core.Models.Events.TinkerTime).GetField("_chosenCardType", BindingFlags.Instance | BindingFlags.NonPublic);
     static readonly FieldInfo? RelicTraderOwnedField = typeof(MegaCrit.Sts2.Core.Models.Events.RelicTrader).GetField("_ownedRelics", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -831,6 +834,8 @@ public static unsafe partial class E2Ev3ModAdvisor
                     vx.endless_conveyor_grabs = Math.Max(0, nGrabs);
                 else if (localEv is MegaCrit.Sts2.Core.Models.Events.SlipperyBridge sb && SlipperyBridgeHoldOnsField?.GetValue(sb) is int nHold)
                     vx.event_page_step = Math.Max(0, nHold);
+                else if (localEv is MegaCrit.Sts2.Core.Models.Events.AbyssalBaths ab && AbyssalBathsLingerField?.GetValue(ab) is int nLinger)
+                    vx.event_page_step = Math.Max(0, nLinger);
                 else if (localEv is MegaCrit.Sts2.Core.Models.Events.TabletOfTruth tot && TabletOfTruthDecipherField?.GetValue(tot) is int nDeciph)
                     vx.event_page_step = Math.Clamp(nDeciph, 0, 5);
                 else if (localEv is MegaCrit.Sts2.Core.Models.Events.TinkerTime tt && TinkerTimeTypeField?.GetValue(tt) is CardType ct && ct != CardType.None)

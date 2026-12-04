@@ -1113,8 +1113,71 @@ public static unsafe partial class E2Ev3ModAdvisor
                 { r.ev_effect_kind[i] = 14; r.ev_param[i] = 1; handledSpecialEv = true; }
                 else if (r.cur_event_id == 40)
                 { if (r.ev_relic_ids[i] > 0 || tk.Contains("SEARCH")) { r.ev_effect_kind[i] = 2; r.ev_param[i] = 0; } else { r.ev_effect_kind[i] = 8; r.ev_param[i] = 2; } handledSpecialEv = true; }
+                else if (r.cur_event_id == 13)
+                {
+                    if (tk.Contains("EXIT") || tk.Contains("LEAVE") || ev.IsProceed)
+                    {
+                        r.ev_effect_kind[i] = 0;
+                        r.ev_param[i] = 0;
+                    }
+                    else if (r.ev_max_hp_delta[i] > 0 || tk.Contains("IMMERSE") || tk.Contains("LINGER"))
+                    {
+                        r.ev_effect_kind[i] = 1;
+                        r.ev_param[i] = 1;
+                        if (r.ev_max_hp_delta[i] == 0) r.ev_max_hp_delta[i] = 2;
+                        if (r.ev_hp_delta[i] == 0 && localEv is AbyssalBaths abEv && AbyssalBathsLingerField?.GetValue(abEv) is int nLing)
+                            r.ev_hp_delta[i] = -(3 + Math.Max(0, nLing));
+                    }
+                    else
+                    {
+                        r.ev_effect_kind[i] = 1;
+                        r.ev_param[i] = 0;
+                        if (r.ev_hp_delta[i] == 0) r.ev_hp_delta[i] = 10;
+                    }
+                    handledSpecialEv = true;
+                }
                 else if (r.cur_event_id == 42)
-                { r.ev_effect_kind[i] = 1; if (tk.Contains("HOLD_ON") || r.ev_hp_delta[i] < 0) { r.ev_card_ids[i] = 0; r.ev_param[i] = 1; } handledSpecialEv = true; }
+                {
+                    // Exact parity with run_engine.hpp case 42 (SlipperyBridge):
+                    // opt 0 (Overcome): effect_kind=1, card_id=loseCard, param=deck index `pick` (CRITICAL: param=0 biases policy toward Starter Strike!)
+                    // opt 1 (HoldOn):   effect_kind=1, hp_delta=-CurrentHpLoss, card_id=0, param=1
+                    r.ev_effect_kind[i] = 1;
+                    var sbEv = localEv as SlipperyBridge;
+                    if (tk.Contains("HOLD_ON") || r.ev_hp_delta[i] < 0)
+                    {
+                        r.ev_card_ids[i] = 0;
+                        r.ev_param[i] = 1;
+                        if (sbEv != null && SlipperyBridgeHpLossProp?.GetValue(sbEv) is int sbLoss && sbLoss > 0)
+                            r.ev_hp_delta[i] = -sbLoss;
+                        else if (r.ev_hp_delta[i] == 0)
+                            r.ev_hp_delta[i] = -3;
+                    }
+                    else
+                    {
+                        var loseCard = sbEv != null ? SlipperyBridgeCardField?.GetValue(sbEv) as CardModel : null;
+                        if (loseCard != null)
+                        {
+                            int lcid = CardIdOf(loseCard);
+                            if (lcid > 0) r.ev_card_ids[i] = lcid;
+                        }
+                        int targetCid = r.ev_card_ids[i];
+                        int pick = -1;
+                        var deckCards = me.Deck.Cards;
+                        int dLim = Math.Min(64, deckCards.Count);
+                        if (loseCard != null)
+                        {
+                            for (int dk = 0; dk < dLim; dk++)
+                                if (ReferenceEquals(deckCards[dk], loseCard)) { pick = dk; break; }
+                        }
+                        if (pick < 0 && targetCid > 0)
+                        {
+                            for (int dk = dLim - 1; dk >= 0; dk--)
+                                if (CardIdOf(deckCards[dk]) == targetCid) { pick = dk; break; }
+                        }
+                        if (pick >= 0) r.ev_param[i] = (byte)Math.Clamp(pick, 0, 63);
+                    }
+                    handledSpecialEv = true;
+                }
                 else if (r.cur_event_id == 43)
                 { if (tk.Contains("LIFT") || r.ev_max_hp_delta[i] > 0) { r.ev_effect_kind[i] = 14; r.ev_param[i] = 0; } else { r.ev_effect_kind[i] = 7; r.ev_ench_id[i] = 22; r.ev_ench_amt[i] = 8; r.ev_param[i] = 1; } handledSpecialEv = true; }
                 else if (r.cur_event_id == 45)
