@@ -125,6 +125,10 @@ STS2_API E2Ev3VectorEnv* e2e_v3_vec_create(
     v->full_combat_start_max_hp.assign(n, 80);
     v->harvest_pool.assign(n, -1);
     v->harvest_is_fail.assign(n, 0);
+    v->cur_run_seed.assign(n, 0);
+    v->cur_run_is_fail_replay.assign(n, 0);
+    v->fail_seed_event.assign(n, 0);
+    v->fail_seed_val.assign(n, 0);
     v->combat_lethal_active.assign(n, 0);
     v->last_lethal_overridden.assign(n, 0);
     v->last_lethal_found.assign(n, 0);
@@ -138,7 +142,10 @@ STS2_API E2Ev3VectorEnv* e2e_v3_vec_create(
 
     get_e2e_v3_pool().parallel_for(n_envs, 64, [&](int s0, int e0) {
         for (int i = s0; i < e0; ++i) {
-            run_reset(v->envs[i], Rng::splitmix64(v->seeds[i]), v->ascension, v->warmup_inject_prob);
+            const uint64_t rseed = Rng::splitmix64(v->seeds[i]);
+            run_reset(v->envs[i], rseed, v->ascension, v->warmup_inject_prob);
+            v->cur_run_seed[i] = rseed;
+            v->cur_run_is_fail_replay[i] = 0;
             v->practice_pool_id[i] = -1;
             v->practice_from_event[i] = 0;
             v->pre_combat_valid[i] = 0;
@@ -162,6 +169,7 @@ STS2_API void e2e_v3_vec_set_curriculum(
         if (new_asc != v->ascension) {
             v->ascension = new_asc;
             for (int p = 0; p < 4; ++p) v->pools[p].clear();
+            v->failed_seeds.clear();
         }
     }
 }
@@ -172,11 +180,15 @@ STS2_API void e2e_v3_vec_set_character(E2Ev3VectorEnv* v, int32_t character_mode
     for (int p = 0; p < 4; ++p) {
         v->pools[p].clear();
     }
+    v->failed_seeds.clear();
     const int n = static_cast<int>(v->envs.size());
     get_e2e_v3_pool().parallel_for(n, 64, [&](int s0, int e0) {
         for (int i = s0; i < e0; ++i) {
             const uint64_t rseed = Rng::splitmix64(v->seeds[i]);
             run_reset(v->envs[i], rseed, v->ascension, v->warmup_inject_prob, resolve_env_character(v->character_mode, rseed));
+            maybe_apply_card_bans(*v, v->envs[i], rseed);
+            v->cur_run_seed[i] = rseed;
+            v->cur_run_is_fail_replay[i] = 0;
             v->practice_pool_id[i] = -1;
             v->practice_from_event[i] = 0;
             v->pre_combat_valid[i] = 0;
@@ -188,6 +200,39 @@ STS2_API void e2e_v3_vec_set_character(E2Ev3VectorEnv* v, int32_t character_mode
 STS2_API void e2e_v3_vec_set_dense_reward(E2Ev3VectorEnv* v, int32_t enabled) {
     if (!v) return;
     v->dense_reward_shaping = enabled ? 1 : 0;
+}
+
+STS2_API void e2e_v3_vec_set_fail_seed_replay(E2Ev3VectorEnv* v, float prob, int32_t max_uses) {
+    if (!v) return;
+    v->fail_seed_replay_prob = std::clamp(prob, 0.0f, 0.90f);
+    v->fail_seed_max_uses = std::clamp(max_uses, 1, 32);
+}
+
+STS2_API void e2e_v3_vec_set_card_ban(E2Ev3VectorEnv* v, float prob, const int32_t* card_ids, int32_t n_cards) {
+    if (!v) return;
+    v->card_ban_prob = std::clamp(prob, 0.0f, 1.0f);
+    int cnt = 0;
+    if (card_ids && n_cards > 0) {
+        const int lim = std::min<int>(n_cards, RunState::MAX_BANNED_CARDS);
+        for (int i = 0; i < lim; ++i) {
+            if (card_ids[i] > 0) {
+                v->ban_list[cnt++] = static_cast<CardId>(card_ids[i]);
+            }
+        }
+    }
+    v->ban_list_count = static_cast<uint8_t>(cnt);
+}
+
+STS2_API void e2e_v3_get_replay_stats(
+    E2Ev3VectorEnv* v,
+    int32_t* out_fail_seed_pool_size,
+    int32_t* out_fail_seed_solved,
+    int32_t* out_fail_seed_evicted)
+{
+    if (!v) return;
+    if (out_fail_seed_pool_size) *out_fail_seed_pool_size = v->failed_seeds.count;
+    if (out_fail_seed_solved)    *out_fail_seed_solved    = v->failed_seeds.solved_total;
+    if (out_fail_seed_evicted)   *out_fail_seed_evicted   = v->failed_seeds.evicted_total;
 }
 
 STS2_API void e2e_v3_vec_set_lethal(E2Ev3VectorEnv* v, float prob, int32_t max_expansions) {
@@ -220,6 +265,9 @@ STS2_API void e2e_v3_vec_reset_all(E2Ev3VectorEnv* v, uint64_t base_seed) {
         for (int i = s0; i < e0; ++i) {
             const uint64_t rseed = Rng::splitmix64(v->seeds[i]);
             run_reset(v->envs[i], rseed, v->ascension, v->warmup_inject_prob, resolve_env_character(v->character_mode, rseed));
+            maybe_apply_card_bans(*v, v->envs[i], rseed);
+            v->cur_run_seed[i] = rseed;
+            v->cur_run_is_fail_replay[i] = 0;
             v->practice_pool_id[i] = -1;
             v->practice_from_event[i] = 0;
             v->pre_combat_valid[i] = 0;
@@ -307,12 +355,17 @@ STS2_API void e2e_v3_vec_step_batch(
     const double eff_prac_prob = (active_w > 0.0)
         ? (static_cast<double>(v->combat_practice_prob) * std::min(1.0, active_w / 0.25))
         : 0.0;
+    const double eff_fail_seed_prob = (v->fail_seed_replay_prob > 0.0f && v->failed_seeds.count > 0)
+        ? (static_cast<double>(v->fail_seed_replay_prob) * std::min(1.0, static_cast<double>(v->failed_seeds.count) / 64.0))
+        : 0.0;
 
     get_e2e_v3_pool().parallel_for(n, 64, [&](int s0, int e0) {
         for (int i = s0; i < e0; ++i) {
             RunState& r = v->envs[i];
             v->harvest_pool[i] = -1;
             v->harvest_is_fail[i] = 0;
+            v->fail_seed_event[i] = 0;
+            v->fail_seed_val[i] = 0;
 
             int c = std::clamp(cand_indices[i], 0, OBS_MAX_CANDS - 1);
             const size_t si = static_cast<size_t>(i);
@@ -496,6 +549,16 @@ STS2_API void e2e_v3_vec_step_batch(
                 }
             }
 
+            if (r.done && !prev_prac && v->fail_seed_replay_prob > 0.0f) {
+                if (v->cur_run_is_fail_replay[i]) {
+                    v->fail_seed_event[i] = r.won ? 2 : 3;
+                    v->fail_seed_val[i] = v->cur_run_seed[i];
+                } else if (!r.won && v->cur_run_seed[i] != 0) {
+                    v->fail_seed_event[i] = 1;
+                    v->fail_seed_val[i] = v->cur_run_seed[i];
+                }
+            }
+
             if (r.done && v->auto_reset) {
                 uint64_t sd = Rng::splitmix64(v->seeds[i]);
                 bool spawn_prac = false;
@@ -515,8 +578,31 @@ STS2_API void e2e_v3_vec_step_batch(
                         if (u2 <= acc) break;
                     }
                     spawn_from_pool_v3(*v, i, chosen_p, sd);
+                    v->cur_run_is_fail_replay[i] = 0;
                 } else {
-                    run_reset(r, sd, v->ascension, v->warmup_inject_prob, resolve_env_character(v->character_mode, sd));
+                    bool do_fail_replay = false;
+                    uint64_t fseed = 0;
+                    if (eff_fail_seed_prob > 0.0) {
+                        uint64_t sd_f = Rng::splitmix64(v->seeds[i]);
+                        double uf = static_cast<double>(sd_f >> 11) * (1.0 / 9007199254740992.0);
+                        if (uf < eff_fail_seed_prob) {
+                            fseed = v->failed_seeds.sample(sd_f);
+                            do_fail_replay = (fseed != 0);
+                        }
+                    }
+                    if (do_fail_replay) {
+                        run_reset(r, fseed, v->ascension, v->warmup_inject_prob, resolve_env_character(v->character_mode, fseed));
+                        // Re-randomize combat draw/AI RNG while preserving the exact macro/map/offer/shop seed!
+                        r.combat_seed_rng.seed(Rng::splitmix64(v->seeds[i]));
+                        maybe_apply_card_bans(*v, r, sd);
+                        v->cur_run_seed[i] = fseed;
+                        v->cur_run_is_fail_replay[i] = 1;
+                    } else {
+                        run_reset(r, sd, v->ascension, v->warmup_inject_prob, resolve_env_character(v->character_mode, sd));
+                        maybe_apply_card_bans(*v, r, sd);
+                        v->cur_run_seed[i] = sd;
+                        v->cur_run_is_fail_replay[i] = 0;
+                    }
                     v->practice_pool_id[i] = -1;
                     v->practice_from_event[i] = 0;
                     v->pre_combat_valid[i] = 0;
@@ -563,6 +649,14 @@ STS2_API void e2e_v3_vec_step_batch(
             v->pools[hp].push(
                 v->pre_combat_snaps[i], v->pre_combat_rk[i], v->pre_combat_enc[i],
                 v->harvest_is_fail[i], v->pre_combat_ev_mode[i]);
+        }
+        const uint8_t fev = v->fail_seed_event[i];
+        if (fev == 1) {
+            v->failed_seeds.push(v->fail_seed_val[i]);
+        } else if (fev == 2) {
+            v->failed_seeds.on_replay_result(v->fail_seed_val[i], /*won=*/true, v->fail_seed_max_uses);
+        } else if (fev == 3) {
+            v->failed_seeds.on_replay_result(v->fail_seed_val[i], /*won=*/false, v->fail_seed_max_uses);
         }
     }
 

@@ -296,6 +296,12 @@ def main() -> None:
     p.add_argument("--warmup-inject-start", type=float, default=0.15)
     p.add_argument("--warmup-steps", type=int, default=800_000_000)
     p.add_argument("--combat-practice-prob", type=float, default=0.50)
+    p.add_argument("--fail-seed-replay-prob", type=float, default=0.0, help="Prob of replaying a recently failed full-run seed (fresh combat RNG, exact macro seed; evicted on win or max uses)")
+    p.add_argument("--fail-seed-max-uses", type=int, default=4, help="Max failed replay attempts before evicting an unsaveable seed")
+    p.add_argument("--fail-seed-stop-steps", type=int, default=0, help="Global step to anneal fail-seed replay to 0 for unbiased cooldown (0=never)")
+    p.add_argument("--card-ban-prob", type=float, default=0.0, help="Prob of banning --card-ban-cards on full-run resets to force Plan-B archetype exploration")
+    p.add_argument("--card-ban-cards", type=str, default="", help="Comma-separated CardId names to ban during banned runs (e.g. FOOTWORK,NOXIOUS_FUMES,ACCELERANT,BACKFLIP)")
+    p.add_argument("--card-ban-stop-steps", type=int, default=0, help="Global step to anneal card-pool ban prob to 0 for unbiased cooldown (0=never)")
     p.add_argument("--lethal-assist-prob", type=float, default=0.0, help="Per-combat prob of 1-turn exact lethal assist to strengthen Critic (0.50 recommended)")
     p.add_argument("--lethal-max-expansions", type=int, default=128, help="DFS expansion budget for training lethal assist")
     p.add_argument("--ema-decay", type=float, default=0.995)
@@ -634,10 +640,37 @@ def main() -> None:
     use_gpu_fast = bool(use_gpu_buf and device.type == "cuda" and HAS_TRITON)
     use_cudagraph = bool(use_gpu_fast and args.cudagraph)
 
+    ban_card_ids: list[int] = []
+    if args.card_ban_cards.strip():
+        from sts2.generated_ids import CARD_NAME_TO_ID
+        for raw_nm in args.card_ban_cards.split(","):
+            nm = raw_nm.strip().upper()
+            if not nm:
+                continue
+            if nm not in CARD_NAME_TO_ID:
+                raise ValueError(f"Unknown card name in --card-ban-cards: {nm!r}")
+            ban_card_ids.append(int(CARD_NAME_TO_ID[nm]))
+        if len(ban_card_ids) > 16:
+            raise ValueError(f"--card-ban-cards supports at most 16 cards, got {len(ban_card_ids)}")
+
     init_w_frac = max(0.0, 1.0 - global_steps / max(1, args.warmup_steps))
+    init_fsr = (
+        0.0
+        if (args.fail_seed_stop_steps > 0 and global_steps >= args.fail_seed_stop_steps)
+        else float(args.fail_seed_replay_prob)
+    )
+    init_cbp = (
+        0.0
+        if (args.card_ban_stop_steps > 0 and global_steps >= args.card_ban_stop_steps)
+        else float(args.card_ban_prob)
+    )
     for h_i, eh in enumerate(env_halves):
         eh.set_curriculum(args.warmup_inject_start * init_w_frac, args.combat_practice_prob, args.ascension)
-        if start_update > 0:
+        if args.fail_seed_replay_prob > 0.0:
+            eh.set_fail_seed_replay(init_fsr, args.fail_seed_max_uses)
+        if args.card_ban_prob > 0.0 and ban_card_ids:
+            eh.set_card_ban(init_cbp, ban_card_ids)
+        if start_update > 0 or (init_cbp > 0.0 and ban_card_ids):
             eh.reset_all(seed=args.seed + rank * 100003 + h_i * 50021 + start_update * 7919)
         if args.lethal_assist_prob > 0.0:
             eh.set_lethal(args.lethal_assist_prob, args.lethal_max_expansions)
@@ -978,8 +1011,22 @@ def main() -> None:
         else:
             alpha_mile_now = base_alpha_mile
 
+        cur_fsr = (
+            0.0
+            if (args.fail_seed_stop_steps > 0 and global_steps >= args.fail_seed_stop_steps)
+            else float(args.fail_seed_replay_prob)
+        )
+        cur_cbp = (
+            0.0
+            if (args.card_ban_stop_steps > 0 and global_steps >= args.card_ban_stop_steps)
+            else float(args.card_ban_prob)
+        )
         for eh in env_halves:
             eh.set_curriculum(warmup_now, args.combat_practice_prob, args.ascension)
+            if args.fail_seed_replay_prob > 0.0:
+                eh.set_fail_seed_replay(cur_fsr, args.fail_seed_max_uses)
+            if args.card_ban_prob > 0.0 and ban_card_ids:
+                eh.set_card_ban(cur_cbp, ban_card_ids)
         ent_scale = args.ent_min_scale + (1.0 - args.ent_min_scale) * (1.0 - frac)
         ent_c = args.ent_coef_combat * ent_scale
         ent_m = args.ent_coef_macro * ent_scale
@@ -1741,6 +1788,9 @@ def main() -> None:
                     "lethal_ovr_frac": round(leth_ovr_frac, 5),
                     "alpha_mile": round(alpha_mile_now, 5),
                     "dense_active": int(dense_active),
+                    "fail_replay_prob": round(cur_fsr, 4),
+                    "card_ban_prob": round(cur_cbp, 4),
+                    "fail_seed_stats": list(env_halves[0].get_replay_stats()),
                     "warmup_prob": round(warmup_now, 5),
                     "eff_global_batch": eff_global_batch,
                     "eff_grad_accum": eff_grad_accum,

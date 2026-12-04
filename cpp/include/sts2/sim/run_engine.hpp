@@ -289,6 +289,11 @@ struct RunState {
     uint8_t  seen_elite_mask = 0;
     uint64_t seen_events_mask = 0;
 
+    // Optional training-only Card-Pool Banning (zeroed on run_reset; 0 = disabled / 100% standard STS2)
+    static constexpr int MAX_BANNED_CARDS = 16;
+    uint8_t  ban_count = 0;
+    CardId   banned_cards[MAX_BANNED_CARDS] = {};
+
     // 2D StandardActMap
     ActMapState map;
 
@@ -789,6 +794,14 @@ inline CardId roll_transformed_card(const MasterCard& orig, Rng& rng, uint8_t ch
     CardId pick = at(rng.next_int(tot));
     for (int t = 0; t < 8 && pick == orig.id; ++t) pick = at(rng.next_int(tot));
     return pick;
+}
+
+inline bool is_card_banned(const RunState& r, CardId cid) noexcept {
+    const int n = std::min<int>(r.ban_count, RunState::MAX_BANNED_CARDS);
+    for (int i = 0; i < n; ++i) {
+        if (r.banned_cards[i] == cid) return true;
+    }
+    return false;
 }
 
 inline CardId roll_class_card_by_rarity(Rng& rng, uint8_t rarity, uint8_t character = CHAR_IRONCLAD) noexcept {
@@ -1777,8 +1790,8 @@ inline void populate_card_reward(RunState& r, int odds_mode, bool force_rare = f
             } else {
                 cid = roll_class_card_by_rarity(r.reward_rng, rar, r.character);
             }
-            bool dup = false;
-            for (int j = 0; j < i; ++j) if (r.card_offers[j].id == cid) { dup = true; break; }
+            bool dup = is_card_banned(r, cid);
+            for (int j = 0; j < i && !dup; ++j) if (r.card_offers[j].id == cid) { dup = true; break; }
             if (!dup) break;
         }
         uint8_t upg = 0;
@@ -1856,8 +1869,8 @@ inline void populate_shop_card_slot(RunState& r, int idx, bool is_colorless, Car
                 else cid = kIcPwrUncommon[r.shop_rng.next_int(kNum_kIcPwrUncommon)];
             }
         }
-        bool dup = false;
-        for (int j = 0; j < 7; ++j) if (j != idx && !r.shop.cards[j].sold && r.shop.cards[j].id == cid) { dup = true; break; }
+        bool dup = is_card_banned(r, cid);
+        for (int j = 0; j < 7 && !dup; ++j) if (j != idx && !r.shop.cards[j].sold && r.shop.cards[j].id == cid) { dup = true; break; }
         if (!dup) break;
     }
     int32_t base = (rar == 4) ? Sts2MacroConstants::kCardPriceRare
@@ -2414,23 +2427,24 @@ inline void push_spec_card_reward(RunState& r, uint8_t rar, uint8_t type_filter,
 inline void populate_specific_card_reward(RunState& r, uint8_t rar, uint8_t type_filter, uint8_t force_upg, bool is_reroll = false) noexcept {
     CardId cands[64];
     int nc = 0;
-    auto add_pool = [&](const CardId* arr, int n) {
+    auto add_pool = [&](const CardId* arr, int n, bool respect_ban) {
         for (int i = 0; i < n && nc < 64; ++i) {
+            if (respect_ban && is_card_banned(r, arr[i])) continue;
             if (type_filter == 0 || static_cast<uint8_t>(get_card_meta(arr[i]).type) == type_filter) {
                 cands[nc++] = arr[i];
             }
         }
     };
     if (r.character == CHAR_SILENT) {
-        if (rar == 4) add_pool(kDraftSilRare, kNum_kDraftSilRare);
-        else if (rar == 3) add_pool(kDraftSilUncommon, kNum_kDraftSilUncommon);
-        else add_pool(kDraftSilCommon, kNum_kDraftSilCommon);
-        if (nc == 0) add_pool(kDraftSilCommon, kNum_kDraftSilCommon);
+        if (rar == 4) add_pool(kDraftSilRare, kNum_kDraftSilRare, true);
+        else if (rar == 3) add_pool(kDraftSilUncommon, kNum_kDraftSilUncommon, true);
+        else add_pool(kDraftSilCommon, kNum_kDraftSilCommon, true);
+        if (nc == 0) add_pool(kDraftSilCommon, kNum_kDraftSilCommon, false);
     } else {
-        if (rar == 4) add_pool(kDraftIcRare, kNum_kDraftIcRare);
-        else if (rar == 3) add_pool(kDraftIcUncommon, kNum_kDraftIcUncommon);
-        else add_pool(kDraftIcCommon, kNum_kDraftIcCommon);
-        if (nc == 0) add_pool(kDraftIcCommon, kNum_kDraftIcCommon);
+        if (rar == 4) add_pool(kDraftIcRare, kNum_kDraftIcRare, true);
+        else if (rar == 3) add_pool(kDraftIcUncommon, kNum_kDraftIcUncommon, true);
+        else add_pool(kDraftIcCommon, kNum_kDraftIcCommon, true);
+        if (nc == 0) add_pool(kDraftIcCommon, kNum_kDraftIcCommon, false);
     }
 
     r.reward_rng.unstable_shuffle(cands, nc);
