@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
@@ -15,8 +16,10 @@ constexpr int MAX_RELICS        = 16;
 constexpr int MAX_POTIONS       = 10;
 constexpr int MAX_COMBAT_ACTIONS = 112; // 0=EndTurn, 1..60=Play, 61..78=Pot0..2, 79..99=Choice, 100..111=Pot3..4 (Pot5..9 via ACT_EXT_COMBAT_POT_START)
 constexpr int MAX_CHOICE_CANDS  = 48;
-constexpr int NUM_CHOICE_MODES  = 15;   // ChoiceMode 0..14
+constexpr int NUM_CHOICE_MODES  = 19;   // ChoiceMode 0..18
 constexpr int MAX_NIGHTMARE_SLOTS = 8;
+constexpr int MAX_SHOWOFF_SLOTS   = 4;
+constexpr int MAX_ORBS            = 10;
 
 enum TurnStartStage : uint8_t {
     TS_NONE             = 0,
@@ -31,6 +34,49 @@ enum TurnStartStage : uint8_t {
 enum CharacterId : uint8_t {
     CHAR_IRONCLAD = 0,
     CHAR_SILENT   = 1,
+    CHAR_FOOL     = 2,
+};
+
+// Fool-exclusive combat relic flags (9 official STS2 v0.114.0 Fool relics: FoolRelicPool + Storyteller)
+enum FoolRelicFlags : uint16_t {
+    FRF_NONE             = 0,
+    FRF_SONG_BOW         = 1u << 0, // CombatRoom enter: +6 AimPower
+    FRF_STORYTELLER      = 1u << 1, // CombatRoom enter: +12 AimPower; BeforeSideTurnEnd: +3 AimPower (TouchOfOrobas)
+    FRF_EXERCISE_MAT     = 1u << 2, // Turn 1 AfterSideTurnStart: +6 StretchPower
+    FRF_OCARINA          = 1u << 3, // Turn 1 BeforeHandDraw: generate 1 random melody card into hand
+    FRF_WHITTLING_KNIFE  = 1u << 4, // AfterShuffle: +5 AimPower
+    FRF_CONDUCTORS_BATON = 1u << 5, // Once/turn AfterCardPlayed when MelodiesThisTurn>=3: ConductorsBatonPower(1)
+    FRF_FERTILIZER       = 1u << 6, // AfterCardGeneratedForCombat(Sadness): +1 StrengthPower
+    FRF_TWINE            = 1u << 7, // AfterArrowDislodged(own): +4 unpowered Block
+    FRF_BIZARRE_LAMP     = 1u << 8, // Turn 1 BeforeHandDraw: generate 1 Joy then 1 Sadness into hand
+};
+
+enum FoolTurnFlags : uint8_t {
+    FTF_NONE           = 0,
+    FTF_LULLABY_PROCCD = 1u << 0,
+    FTF_YAH_PROCCD     = 1u << 1,
+    FTF_BATON_PROCCD   = 1u << 2,
+};
+
+// Lightweight exact Defect-compatible Orb types (for TheMagician Tarot & future Defect support)
+enum OrbType : uint8_t {
+    ORB_NONE      = 0,
+    ORB_LIGHTNING = 1, // Passive EOT: 3 random unpowered dmg; Evoke: 8 random unpowered dmg
+    ORB_FROST     = 2, // Passive EOT: 2 unpowered Block; Evoke: 5 unpowered Block
+    ORB_DARK      = 3, // Passive EOT: charge += 6; Evoke: charge unpowered dmg to lowest-HP enemy
+    ORB_PLASMA    = 4, // Passive turn start: +1 Energy; Evoke: +2 Energy
+    ORB_GLASS     = 5, // Passive EOT: charge (starts 4) unpowered AoE dmg then charge--; Evoke: 2*charge AoE dmg
+};
+
+struct OrbSlot {
+    uint8_t type = ORB_NONE;
+    int16_t charge = 0; // Dark accumulated damage (starts at 6)
+};
+
+struct ShowOffSlot {
+    uint16_t card_sort_key = 0;
+    uint8_t  deck_slot = 0xFF;
+    uint8_t  aim_inc = 0; // 2 base, 3 upgraded
 };
 
 // Silent-exclusive combat relic flags (9 official STS2 v0.114.0 Silent relics: SilentRelicPool + RingOfTheDrake)
@@ -180,6 +226,10 @@ enum ChoiceMode : uint8_t {
     CHOICE_HAND_TRICK_SLY = 12,   // HandTrick: pick 1 non-Sly Skill in hand -> temporary Sly this turn
     CHOICE_NIGHTMARE_HAND = 13,   // Nightmare: pick 1 card in hand -> generate 3 copies next turn
     CHOICE_ENTROPY_HAND = 14,     // EntropyPower: pick distinct cards in hand -> pool-preserving transform
+    CHOICE_FLORESCENCE = 15,      // Florescence: pick 1 hand card -> transform into TheShot (pending_str=upg)
+    CHOICE_KICHANT = 16,          // KiChant: pick 1 of top 3/4 draw cards -> hand, discard rest
+    CHOICE_LOCKED_IN = 17,        // LockedIn: pick 1 Shoot card from draw pile -> hand
+    CHOICE_HERMIT_HAND = 18,      // TheHermit (Tarot): pick 1 hand card -> Exhaust if Curse else Discard, then draw 3/4
 };
 
 inline bool is_hand_choice_mode(uint8_t mode) noexcept {
@@ -191,7 +241,9 @@ inline bool is_hand_choice_mode(uint8_t mode) noexcept {
            mode == CHOICE_DISCARD_HAND ||
            mode == CHOICE_HAND_TRICK_SLY ||
            mode == CHOICE_NIGHTMARE_HAND ||
-           mode == CHOICE_ENTROPY_HAND;
+           mode == CHOICE_ENTROPY_HAND ||
+           mode == CHOICE_FLORESCENCE ||
+           mode == CHOICE_HERMIT_HAND;
 }
 
 struct CardInstance {
@@ -405,6 +457,8 @@ struct EnemyState {
     int16_t   stolen_stat = 0;      // TheLost PossessStrength / TheForgotten PossessSpeed
     uint8_t   intent_hits = 0;
     uint8_t   move_log_len = 0;
+    uint8_t   impaled_arrows = 0;   // Fool ImpaledPower: count of owner's arrows currently impaled (FIFO)
+    uint8_t   impaled_hit_ctr = 0;  // Fool ImpaledPower: hits remaining before next arrow dislodges (3 -> 2 -> 1 -> 0)
     uint8_t   move_log[16] = {};
     CardInstance stolen_card = {};  // ThievingHopper SwipePower stolen card (returned on death, lost on escape)
     PowerMap  powers;
@@ -667,9 +721,34 @@ struct PlayerState {
     PowerMap powers;
     RelicId  relics[1] = {};              // Starter combat relic slot 0 (BurningBlood)
     uint16_t silent_relic_mask = 0;       // SilentRelicFlags bitmask (9 official Silent combat relics)
+    uint16_t fool_relic_mask = 0;         // FoolRelicFlags bitmask (9 official Fool combat relics)
     uint16_t cards_drawn_combat = 0;      // Total cards drawn this combat (Murder: 1 + cards_drawn_combat)
     uint8_t  shivs_played_turn = 0;       // Shivs played this turn (PhantomBlades first-Shiv bonus)
-    uint8_t  character = CHAR_IRONCLAD;   // Active CharacterId (0=Ironclad, 1=Silent)
+    uint8_t  character = CHAR_IRONCLAD;   // Active CharacterId (0=Ironclad, 1=Silent, 2=Fool)
+    // Fool combat state (zeroed on non-Fool runs)
+    uint8_t  arrow_slots_total = 0;       // Total arrow slots (1 for Fool, +1 per Quiver)
+    uint8_t  arrow_slots_avail = 0;       // Available (Retrieved) arrow slots
+    uint8_t  sadness_generated_combat = 0;// Total Sadness generated this combat (Anguish scaling, saturating 255)
+    uint8_t  wah_started_turn = 0;        // Wah cards started this turn (v0.114.0 CardPlaysStarted)
+    uint8_t  cho_started_turn = 0;        // Cho cards started this turn
+    uint8_t  ki_started_turn = 0;         // Ki cards started this turn
+    uint16_t melody_play_ordinal = 0;     // Monotonic per-turn play ordinal (1-based)
+    uint16_t first_wah_ordinal = 0;       // First Wah play ordinal this turn (0 = none)
+    uint16_t first_cho_ordinal = 0;       // First Cho play ordinal this turn (0 = none)
+    uint16_t first_ki_ordinal = 0;        // First Ki play ordinal this turn (0 = none)
+    uint8_t  ennui_sadness_amt = 0;       // EnnuiPower private _sadnessAmount (+1 per Ennui copy played)
+    uint8_t  fool_turn_flags = 0;         // FoolTurnFlags bitmask (Lullaby / Yah / ConductorsBaton once-per-turn)
+    uint8_t  encore_played_since = 0;     // EncorePower cards finished since applied
+    uint8_t  encore_in_flight = 0;        // EncorePower cards currently executing
+    uint8_t  stretch_in_flight = 0;       // StretchPower tracking active GainsBlock card
+    uint8_t  stretch_gave_bonus = 0;      // StretchPower actually added bonus block on tracked card
+    uint8_t  in_flight_cho_ki = 0;        // Cho/Ki cards currently in PlayPile (WahSymphony AllPiles count)
+    int16_t  stretch_snap_amt = 0;        // StretchPower snapshot amount at BeforeCardPlayed
+    uint8_t  showoff_count = 0;           // Active ShowOffPower instances this turn
+    ShowOffSlot showoff_slots[MAX_SHOWOFF_SLOTS] = {};
+    uint8_t  orb_slot_count = 0;          // Active orb slots (0 default, +3/+4 from TheMagician Tarot)
+    uint8_t  orb_count = 0;               // Active channeled orbs (0..orb_slot_count)
+    OrbSlot  orbs[MAX_ORBS] = {};         // FIFO orb queue (index 0 = oldest / next to evoke)
     NightmareSlot nightmare_slots[MAX_NIGHTMARE_SLOTS] = {}; // Instanced NightmarePower targets for next BeforeHandDraw
     uint8_t  nightmare_count = 0;         // Number of active NightmareSlot entries
     uint8_t  discards_this_turn = 0;      // Cards discarded during player turn (obs & diagnostics)
@@ -723,6 +802,9 @@ struct ChoiceState {
     int8_t  pending_eff_paid = 0;
     int16_t pending_afterimage = 0;
     int16_t pending_serpent = 0;
+    uint16_t pending_play_ordinal = 0;
+    uint8_t pending_stretch_tracked = 0;
+    uint8_t pending_encore_tracked = 0;
     int16_t pending_strangle[MAX_ENEMIES] = {};
 };
 
@@ -744,6 +826,7 @@ struct CombatState {
     uint16_t    stolen_gold_lost = 0;    // Unrecovered gold stolen by escaping GremlinMerc / FatGremlin
     int32_t     player_gold = 0;         // Run gold snapshot synced into combat (MyShinies / Thievery)
     uint8_t     act_num = 1;           // 1, 2, 3
+    uint8_t     floor_num = 1;         // Total run floor (TheTower Tarot: 1*floor / 2*floor)
     uint8_t     potions_enabled = 0;   // DEFAULT 0 for v2.2 backward compat (1 unmasks potion actions 61..78)
     uint8_t     fled = 0;              // 1 if player fled combat (Lock 2 flee_penalty)
     uint8_t     seal_gold_spent = 0;   // Number of turns SealOfGold actually granted +1E (drains 3g * count at combat end)
@@ -768,9 +851,25 @@ struct CombatState {
 
 static_assert(std::is_trivially_copyable_v<CombatState>, "CombatState MUST be trivially copyable POD for memcpy Clone!");
 
+inline bool card_instance_canonical_less(const CardInstance& a, const CardInstance& b) noexcept {
+    if (a.id != b.id) return static_cast<uint16_t>(a.id) < static_cast<uint16_t>(b.id);
+    if (a.sort_key != b.sort_key) return a.sort_key < b.sort_key;
+    if (a.flags != b.flags) return a.flags < b.flags;
+    if (a.cost_override != b.cost_override) return a.cost_override < b.cost_override;
+    if (a.cost_override_base_cnt != b.cost_override_base_cnt) return a.cost_override_base_cnt < b.cost_override_base_cnt;
+    if (a.cost_delta_turn != b.cost_delta_turn) return a.cost_delta_turn < b.cost_delta_turn;
+    if (a.cost_delta_until_played != b.cost_delta_until_played) return a.cost_delta_until_played < b.cost_delta_until_played;
+    if (a.enchant_id != b.enchant_id) return a.enchant_id < b.enchant_id;
+    if (a.enchant_amt != b.enchant_amt) return a.enchant_amt < b.enchant_amt;
+    if (a.enchant_flags != b.enchant_flags) return a.enchant_flags < b.enchant_flags;
+    if (a.afflictions != b.afflictions) return a.afflictions < b.afflictions;
+    if (a.misc != b.misc) return a.misc < b.misc;
+    return a.enchant_extra < b.enchant_extra;
+}
+
 // Strict No-S/L determinized clone for IS-MCTS search:
-// Copies state via memcpy, replaces ALL hidden RNG streams, re-shuffles the draw pile,
-// and remaps CHOICE_DROPLET_PRECOG draw-pile candidate indices if active.
+// Copies state via memcpy, replaces ALL hidden RNG streams, canonical-sorts & re-shuffles the draw pile,
+// remaps CHOICE_DROPLET_PRECOG / CHOICE_LOCKED_IN draw-pile candidate indices if active, and zeroes unused tail slots.
 inline void clone_determinized(const CombatState& src, CombatState& dst, uint64_t new_seed) noexcept {
     std::memcpy(&dst, &src, sizeof(CombatState));
     dst.shuffle_rng.seed(new_seed);
@@ -784,15 +883,18 @@ inline void clone_determinized(const CombatState& src, CombatState& dst, uint64_
     auto& draw = dst.player.draw;
     const int n = static_cast<int>(draw.count);
     if (n > 1) {
-        if (dst.choice.mode == CHOICE_DROPLET_PRECOG) {
-            uint8_t perm[MAX_PILE];
+        if (dst.choice.mode == CHOICE_DROPLET_PRECOG || dst.choice.mode == CHOICE_LOCKED_IN) {
+            uint8_t order[MAX_PILE];
             uint8_t inv_perm[MAX_PILE];
-            for (int i = 0; i < n; ++i) perm[i] = static_cast<uint8_t>(i);
-            dst.shuffle_rng.unstable_shuffle(perm, n);
+            for (int i = 0; i < n; ++i) order[i] = static_cast<uint8_t>(i);
+            std::sort(order, order + n, [&](uint8_t a, uint8_t b) {
+                return card_instance_canonical_less(draw.cards[a], draw.cards[b]);
+            });
+            dst.shuffle_rng.unstable_shuffle(order, n);
             CardInstance tmp[MAX_PILE];
             for (int i = 0; i < n; ++i) {
-                tmp[i] = draw.cards[perm[i]];
-                inv_perm[perm[i]] = static_cast<uint8_t>(i);
+                tmp[i] = draw.cards[order[i]];
+                inv_perm[order[i]] = static_cast<uint8_t>(i);
             }
             std::memcpy(draw.cards, tmp, static_cast<size_t>(n) * sizeof(CardInstance));
             for (int k = 0; k < dst.choice.num_candidates && k < MAX_CHOICE_CANDS; ++k) {
@@ -801,9 +903,20 @@ inline void clone_determinized(const CombatState& src, CombatState& dst, uint64_
                     dst.choice.candidates[k] = inv_perm[old_idx];
                 }
             }
+        } else if (dst.choice.mode == CHOICE_KICHANT) {
+            // Top `k` draw cards are publicly revealed by KiChant; only sort & shuffle hidden cards [k..n-1]!
+            const int k = std::min<int>(n, static_cast<int>(dst.choice.pending_draw));
+            if (n - k > 1) {
+                std::sort(draw.cards + k, draw.cards + n, card_instance_canonical_less);
+                dst.shuffle_rng.unstable_shuffle(draw.cards + k, n - k);
+            }
         } else {
+            std::sort(draw.cards, draw.cards + n, card_instance_canonical_less);
             dst.shuffle_rng.unstable_shuffle(draw.cards, n);
         }
+    }
+    if (n < MAX_PILE) {
+        std::memset(draw.cards + n, 0, static_cast<size_t>(MAX_PILE - n) * sizeof(CardInstance));
     }
 }
 

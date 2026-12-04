@@ -43,11 +43,11 @@ inline void compute_root_micro_scores(
         ((p.relic_mask2 & RF2_VELVET_CHOKER) != 0) ||
         (p.powers.get(PowerId::TENDER_POWER) > 0) ||
         (p.powers.get(PowerId::RINGING_POWER) > 0) ||
-        (p.powers.get(PowerId::SLOTH_POWER) > 0);
+        (p.powers.get(PowerId::SLOTH_POWER) > 0) ||
+        (p.powers.get(PowerId::ENCORE_POWER) > 0);
 
     bool has_playable_atk = false;
     bool has_playable_nonvuln_atk = false;
-    bool has_playable_vuln_payoff = false;
     bool has_playable_skl = false;
     bool has_playable_0cost_clean = false;
 
@@ -56,7 +56,6 @@ inline void compute_root_micro_scores(
         const CardInstance& hc = p.hand.cards[h];
         const CardMeta cm = get_card_meta(hc.id);
         const CardType ct = get_effective_card_type(hc, cm);
-        if (is_vuln_payoff_card(hc.id)) has_playable_vuln_payoff = true;
         if (ct == CT_ATTACK) {
             has_playable_atk = true;
             if (!is_vuln_card(hc.id)) has_playable_nonvuln_atk = true;
@@ -101,8 +100,8 @@ inline void compute_root_micro_scores(
             if (has_slow && ct == CT_SKILL && has_playable_atk) {
                 sc += 0.30f;
             }
-            //    (c) Vulnerable applicator before non-Vulnerable Attacks / Vuln payoffs (MoltenFist, Dominate)
-            if (is_vuln_card(hc.id) && (has_playable_nonvuln_atk || has_playable_vuln_payoff)) {
+            //    (c) Vulnerable applicator before non-Vulnerable Attacks (when target isn't already Vulnerable)
+            if (is_vuln_card(hc.id) && has_playable_nonvuln_atk) {
                 bool tgt_unvuln = false;
                 if (get_combat_card_target(s, hc, cm) == TT_ANY_ENEMY) {
                     if (t >= 0 && t < s.num_enemies && s.enemies[t].alive &&
@@ -117,7 +116,7 @@ inline void compute_root_micro_scores(
                         }
                     }
                 }
-                if (tgt_unvuln || has_playable_vuln_payoff) sc += 0.30f;
+                if (tgt_unvuln) sc += 0.30f;
             }
             //    (d) Slight preference for higher base damage / block on exact tie
             const bool upg = (hc.flags & CF_UPGRADED) != 0;
@@ -144,6 +143,8 @@ struct SearchEdgeV3 {
     float   hp_sum = 0.0f;       // Secondary predicted post-combat HP sum (aux_hp / realized hp_frac)
 };
 
+static constexpr int LOOP_NUM_CONSUMABLE_BUFFS = 15;
+
 struct LoopSigV3 {
     uint64_t piles_hash = 0;
     uint8_t  valid = 0;
@@ -157,14 +158,21 @@ struct LoopSigV3 {
     uint8_t  alive_enemies = 0;
     uint8_t  manual_cards_played_turn = 0;
     uint8_t  relic_flags2 = 0;
+    uint8_t  arrow_slots_avail = 0;
+    uint8_t  fool_turn_flags = 0;
+    uint8_t  melody_mask = 0;
+    uint8_t  orb_count = 0;
     uint16_t relic_flags = 0;
     uint16_t cards_played_turn = 0;
     int16_t  hp = 0;
     int16_t  block = 0;
     int16_t  player_str = 0;
-    int16_t  consumable_buffs_sum = 0;
+    int16_t  consumable_buffs[LOOP_NUM_CONSUMABLE_BUFFS] = {};
     int32_t  sum_enemy_hp = 0;
     int16_t  enemy_hp[MAX_ENEMIES] = {};
+    uint8_t  enemy_impaled[MAX_ENEMIES] = {};
+    uint8_t  enemy_impaled_hits[MAX_ENEMIES] = {};
+    OrbSlot  orbs[MAX_ORBS] = {};
 };
 
 struct SearchNodeV3 {
@@ -188,30 +196,33 @@ struct SearchNodeV3 {
     RunState state;
 };
 
-inline int16_t sum_consumable_loop_buffs(const PowerMap& pm) noexcept {
-    int32_t tot = 0;
+inline void extract_consumable_loop_buffs(
+    const PowerMap& pm,
+    int16_t (&out_buffs)[LOOP_NUM_CONSUMABLE_BUFFS]) noexcept
+{
+    for (int k = 0; k < LOOP_NUM_CONSUMABLE_BUFFS; ++k) out_buffs[k] = 0;
     for (int i = 0; i < pm.count; ++i) {
         const PowerSlot& ps = pm.slots[i];
         if (ps.amount <= 0) continue;
         switch (ps.id) {
-            case PowerId::FREE_ATTACK_POWER:
-            case PowerId::FREE_SKILL_POWER:
-            case PowerId::FREE_POWER_POWER:
-            case PowerId::ONE_TWO_PUNCH_POWER:
-            case PowerId::DUPLICATION_POWER:
-            case PowerId::GIGANTIFICATION_POWER:
-            case PowerId::VIGOR_POWER:
-            case PowerId::DOUBLE_DAMAGE_POWER:
-            case PowerId::REBOUND_POWER:
-            case PowerId::SETUP_STRIKE_POWER:
-            case PowerId::BURST_POWER:
-                tot += ps.amount;
-                break;
-            default:
-                break;
+            case PowerId::FREE_ATTACK_POWER:     out_buffs[0]  = ps.amount; break;
+            case PowerId::FREE_SKILL_POWER:      out_buffs[1]  = ps.amount; break;
+            case PowerId::FREE_POWER_POWER:      out_buffs[2]  = ps.amount; break;
+            case PowerId::ONE_TWO_PUNCH_POWER:   out_buffs[3]  = ps.amount; break;
+            case PowerId::DUPLICATION_POWER:     out_buffs[4]  = ps.amount; break;
+            case PowerId::GIGANTIFICATION_POWER: out_buffs[5]  = ps.amount; break;
+            case PowerId::DOUBLE_DAMAGE_POWER:   out_buffs[6]  = ps.amount; break;
+            case PowerId::REBOUND_POWER:         out_buffs[7]  = ps.amount; break;
+            case PowerId::SETUP_STRIKE_POWER:    out_buffs[8]  = ps.amount; break;
+            case PowerId::BURST_POWER:           out_buffs[9]  = ps.amount; break;
+            case PowerId::KI_VERSE_POWER:        out_buffs[10] = ps.amount; break;
+            case PowerId::VIGOR_POWER:           out_buffs[11] = ps.amount; break;
+            case PowerId::QUIETUS_POWER:         out_buffs[12] = ps.amount; break;
+            case PowerId::AIM_POWER:             out_buffs[13] = ps.amount; break;
+            case PowerId::STRETCH_POWER:         out_buffs[14] = ps.amount; break;
+            default: break;
         }
     }
-    return static_cast<int16_t>(std::min<int32_t>(30000, tot));
 }
 
 inline LoopSigV3 make_loop_sig(const RunState& r) noexcept {
@@ -231,16 +242,28 @@ inline LoopSigV3 make_loop_sig(const RunState& r) noexcept {
         sig.alive_enemies = static_cast<uint8_t>(count_targetable_alive_enemies(cs));
         sig.manual_cards_played_turn = p.manual_cards_played_turn;
         sig.relic_flags2 = p.relic_flags2;
+        sig.arrow_slots_avail = p.arrow_slots_avail;
+        sig.fool_turn_flags = p.fool_turn_flags;
+        sig.melody_mask = static_cast<uint8_t>(
+            (p.wah_started_turn > 0 ? 1u : 0u) |
+            (p.cho_started_turn > 0 ? 2u : 0u) |
+            (p.ki_started_turn > 0 ? 4u : 0u));
+        sig.orb_count = p.orb_count;
+        for (int oi = 0; oi < MAX_ORBS; ++oi) {
+            sig.orbs[oi] = (oi < p.orb_count) ? p.orbs[oi] : OrbSlot{};
+        }
         sig.relic_flags = p.relic_flags;
         sig.cards_played_turn = p.cards_played_turn;
         sig.hp = p.hp;
         sig.block = p.block;
         sig.player_str = p.powers.get(PowerId::STRENGTH_POWER);
-        sig.consumable_buffs_sum = sum_consumable_loop_buffs(p.powers);
+        extract_consumable_loop_buffs(p.powers, sig.consumable_buffs);
         sig.sum_enemy_hp = sum_alive_enemy_hp(cs);
         for (int i = 0; i < MAX_ENEMIES; ++i) {
-            sig.enemy_hp[i] = (i < cs.num_enemies && cs.enemies[i].alive && !(cs.enemies[i].flags & EF_REVIVING))
-                ? cs.enemies[i].hp : 0;
+            const bool alive_t = (i < cs.num_enemies && cs.enemies[i].alive && !(cs.enemies[i].flags & EF_REVIVING));
+            sig.enemy_hp[i] = alive_t ? cs.enemies[i].hp : 0;
+            sig.enemy_impaled[i] = alive_t ? cs.enemies[i].impaled_arrows : 0;
+            sig.enemy_impaled_hits[i] = alive_t ? cs.enemies[i].impaled_hit_ctr : 0;
         }
     }
     return sig;
@@ -257,11 +280,25 @@ inline bool is_verified_productive_loop(
     if (cur.potions_used != prev.potions_used) return false;           // Never triggered by potion consumption!
     if (cur.exhaust_count != prev.exhaust_count) return false;         // No net exhaust
     if (cur.relic_flags != prev.relic_flags || cur.relic_flags2 != prev.relic_flags2) return false; // No 1-time relic triggers!
+    if (cur.arrow_slots_avail != prev.arrow_slots_avail) return false; // Consumed OR dislodged finite arrows!
+    for (int i = 0; i < MAX_ENEMIES; ++i) {
+        if (cur.enemy_impaled[i] != prev.enemy_impaled[i] ||
+            cur.enemy_impaled_hits[i] != prev.enemy_impaled_hits[i]) return false; // Exact per-enemy impaled countdown match!
+    }
+    if (cur.fool_turn_flags != prev.fool_turn_flags) return false;     // No 1-time Lullaby/Yah/ConductorsBaton triggers
+    if (cur.melody_mask != prev.melody_mask) return false;             // No 1-time first-Wah/Cho/Ki triggers
+    if (cur.orb_count != prev.orb_count) return false;                 // Evoked or shifted orb queue
+    for (int oi = 0; oi < cur.orb_count && oi < MAX_ORBS; ++oi) {
+        if (cur.orbs[oi].type != prev.orbs[oi].type ||
+            cur.orbs[oi].charge < prev.orbs[oi].charge) return false;  // Orb type changed or Glass/Dark charge degraded
+    }
     if (cur.juggling_attacks != prev.juggling_attacks && cur_cbt.player.powers.get(PowerId::JUGGLING_POWER) > 0) return false;
     if (cur.piles_hash != prev.piles_hash) return false;
     if (cur.energy < prev.energy || cur.hp < prev.hp || cur.block < prev.block) return false;
     if (cur.player_str < prev.player_str) return false;
-    if (cur.consumable_buffs_sum < prev.consumable_buffs_sum) return false; // Never consumed 1-time FreeAttack/Vigor/etc.!
+    for (int k = 0; k < LOOP_NUM_CONSUMABLE_BUFFS; ++k) {
+        if (cur.consumable_buffs[k] < prev.consumable_buffs[k]) return false; // Never consumed ANY 1-shot buff!
+    }
     if (cur.sum_enemy_hp >= prev.sum_enemy_hp) return false;           // Must deal strictly positive enemy HP damage!
     if (cur.alive_enemies != prev.alive_enemies) return false;         // Killing an enemy mid-cycle breaks conditional target loops!
     // In multi-enemy fights, require EVERY alive enemy to lose HP in the cycle so a single-target
@@ -934,10 +971,18 @@ inline void build_turn_beam_for_env(
             debuff_val += std::min<int32_t>(3, ep.get(PowerId::WEAK_POWER)) * 5;
             debuff_val += std::max<int32_t>(0, static_cast<int32_t>(ep.get(PowerId::POISON_POWER))) * 4;
             debuff_val += std::max<int32_t>(0, static_cast<int32_t>(ep.get(PowerId::STRANGLE_POWER))) * 4;
+            const int32_t edoom = std::max<int32_t>(0, static_cast<int32_t>(ep.get(PowerId::DOOM_POWER)));
+            if (edoom > 0) {
+                debuff_val += edoom * 3;
+                if (edoom >= cs.enemies[i].hp) debuff_val += 40;
+            }
             const int16_t estr = ep.get(PowerId::STRENGTH_POWER);
             if (estr < 0) debuff_val += std::min<int32_t>(10, static_cast<int32_t>(-estr)) * 4;
         }
-        return edmg * 3 + static_cast<int32_t>(cs.player.block) * 2 + pw_gain * 18 + debuff_val - hpl * 5;
+        const int32_t fool_stack = std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::AIM_POWER))) * 2 +
+                                   std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::STRETCH_POWER))) * 2 +
+                                   std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::EXTRA_TURN_POWER))) * 75;
+        return edmg * 3 + static_cast<int32_t>(cs.player.block) * 2 + pw_gain * 18 + debuff_val + fool_stack - hpl * 5;
     };
 
     // Use compact open-addressing visited set (512 slots)

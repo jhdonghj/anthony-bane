@@ -4,6 +4,7 @@
 #include "sts2/core/generated_ids.hpp"
 #include "sts2/core/state.hpp"
 #include "sts2/sim/cards_silent.hpp"
+#include "sts2/sim/cards_fool.hpp"
 
 namespace sts2 {
 
@@ -151,29 +152,33 @@ static constexpr CardId kAllNeutralCards[] = {
 };
 static constexpr int kNumNeutralCards = static_cast<int>(sizeof(kAllNeutralCards) / sizeof(kAllNeutralCards[0]));
 
-enum CardMetaFlags : uint16_t {
+enum CardMetaFlags : uint32_t {
     CMF_NONE            = 0,
-    CMF_EXHAUST         = 1 << 0,
-    CMF_XCOST           = 1 << 1,
-    CMF_STRIKE          = 1 << 2,
-    CMF_UPG_COST1       = 1 << 3,  // Upgrade reduces cost by 1
-    CMF_UPG_INNATE      = 1 << 4,  // Upgrade grants Innate
-    CMF_ETHEREAL        = 1 << 5,  // Always Ethereal (unless CMF_UPG_NO_ETHEREAL when upgraded)
-    CMF_INNATE          = 1 << 6,  // Always Innate
-    CMF_RETAIN          = 1 << 7,  // Always Retain
-    CMF_UPG_RETAIN      = 1 << 8,  // Upgrade grants Retain
-    CMF_UPG_NO_EXHAUST  = 1 << 9,  // Upgrade removes Exhaust
-    CMF_UPG_NO_ETHEREAL = 1 << 10, // Upgrade removes Ethereal
-    CMF_DEFEND          = 1 << 11, // Defend tag (boosted by FastenPower)
-    CMF_SLY             = 1 << 12, // Sly keyword (auto-plays free when discarded from hand)
-    CMF_SHIV            = 1 << 13, // Shiv tag (boosted by Accuracy/PhantomBlades/FanOfKnives/HelicalDart)
+    CMF_EXHAUST         = 1u << 0,
+    CMF_XCOST           = 1u << 1,
+    CMF_STRIKE          = 1u << 2,
+    CMF_UPG_COST1       = 1u << 3,  // Upgrade reduces cost by 1
+    CMF_UPG_INNATE      = 1u << 4,  // Upgrade grants Innate
+    CMF_ETHEREAL        = 1u << 5,  // Always Ethereal (unless CMF_UPG_NO_ETHEREAL when upgraded)
+    CMF_INNATE          = 1u << 6,  // Always Innate
+    CMF_RETAIN          = 1u << 7,  // Always Retain
+    CMF_UPG_RETAIN      = 1u << 8,  // Upgrade grants Retain
+    CMF_UPG_NO_EXHAUST  = 1u << 9,  // Upgrade removes Exhaust
+    CMF_UPG_NO_ETHEREAL = 1u << 10, // Upgrade removes Ethereal
+    CMF_DEFEND          = 1u << 11, // Defend tag (boosted by FastenPower)
+    CMF_SLY             = 1u << 12, // Sly keyword (auto-plays free when discarded from hand)
+    CMF_SHIV            = 1u << 13, // Shiv tag (boosted by Accuracy/PhantomBlades/FanOfKnives/HelicalDart)
+    CMF_SHOOT           = 1u << 14, // Fool Shoot tag (fires arrow, FromArrow damage, Aim/Quietus/Honing/DislikeYou)
+    CMF_WAH             = 1u << 15, // Fool Wah melody tag
+    CMF_CHO             = 1u << 16, // Fool Cho melody tag
+    CMF_KI              = 1u << 17, // Fool Ki melody tag
 };
 
 struct CardMeta {
     int8_t     cost;
     CardType   type;
     TargetType target;
-    uint16_t   meta_flags;
+    uint32_t   meta_flags;
     int16_t    base_dmg;
     int16_t    upg_dmg;
     int16_t    base_blk;
@@ -377,9 +382,7 @@ inline CardMeta get_card_meta(CardId id) noexcept {
         case CardId::APPARITION:         return {1, CT_SKILL,  TT_SELF,      CMF_ETHEREAL | CMF_EXHAUST | CMF_UPG_NO_ETHEREAL, 0, 0, 0, 0, 1, 1};
         case CardId::BIASED_COGNITION:   return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   5, 6};
         case CardId::BRIGHTEST_FLAME:    return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 2, 2,   0, 0,   2, 3}; // dmg=maxHpLoss, magic=energy&draw
-        case CardId::DIVINE_SHOT:        return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_RETAIN,                              40, 50,  0, 0,   0, 0};
         case CardId::FORBIDDEN_GRIMOIRE: return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
-        case CardId::LOST_LUTE:          return {3, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
         case CardId::MAUL:               return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 5, 6,   2, 2,   2, 3}; // blk=hits, magic=increase
         case CardId::METEOR_SHOWER:      return {0, CT_ATTACK, TT_ALL_ENEMY, CMF_NONE,                                14, 21,  0, 0,   2, 2};
         case CardId::NEOWS_FURY:         return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_EXHAUST,                             10, 14,  0, 0,   2, 3};
@@ -511,6 +514,129 @@ inline CardMeta get_card_meta(CardId id) noexcept {
         case CardId::TRACKING:           return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,  50, 50};
         case CardId::WELL_LAID_PLANS:    return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
 
+        // ====================================================================
+        // FOOL CARDS (STS2 v0.114.0 a7b9a9c0 — 85 SP + 3 Direct Tokens + 22 Tarot)
+        // ====================================================================
+        // Fool Basic (3) & Ancient (2) & Direct Tokens (3)
+        case CardId::STRIKE_FOOL:        return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                               6, 9,   0, 0,   0, 0};
+        case CardId::DEFEND_FOOL:        return {1, CT_SKILL,  TT_SELF,      CMF_DEFEND,                               0, 0,   5, 8,   0, 0};
+        case CardId::FOOLISH_SHOT:       return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_SHOOT,                               15,20,   0, 0,   0, 0};
+        case CardId::DIVINE_SHOT:        return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_SHOOT | CMF_RETAIN,                  40,50,   0, 0,   0, 0};
+        case CardId::LOST_LUTE:          return {3, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::SADNESS:            return {0, CT_STATUS, TT_NONE,      CMF_RETAIN,                               0, 0,   0, 0,   0, 0};
+        case CardId::JOY:                return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   1, 2};
+        case CardId::THE_SHOT:           return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_SHOOT | CMF_EXHAUST,                 20,25,   0, 0,   0, 0};
+
+        // Fool Attacks (33 draftable: 12 Common, 14 Uncommon, 7 Rare)
+        case CardId::ANGUISH:            return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 6, 7,   0, 0,   6, 7};
+        case CardId::ARROW_STAB:         return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                13,15,   0, 0,   6, 8};
+        case CardId::BLOSSOM_SHOT:       return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_SHOOT,                               11,14,   0, 0,   0, 0};
+        case CardId::BOW_SMACK:          return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 8,11,   0, 0,   1, 1};
+        case CardId::CODA:               return {6, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                40,55,   0, 0,   2, 2};
+        case CardId::DISLIKE_YOU:        return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 8, 9,   0, 0,  50,75};
+        case CardId::EPIC_RETRIEVAL:     return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                15,20,   0, 0,   3, 4};
+        case CardId::HEAVY_SHOT:         return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_SHOOT,                               16,17,   0, 0,   3, 4};
+        case CardId::HOBBLING_SHOT:      return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_SHOOT,                               13,14,   0, 0,   1, 2};
+        case CardId::KI_HOP:             return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_KI,                                   7, 8,   0, 0,   2, 3};
+        case CardId::KI_WHIP:            return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_KI,                                   5, 6,   0, 0,   2, 3};
+        case CardId::MELODIC_SHOT:       return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_SHOOT,                               12,14,   0, 0,   0, 0};
+        case CardId::MOURNING_BLOW:      return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                10,15,   0, 0,   0, 0};
+        case CardId::NAIL:               return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                20,25,   0, 0,   2, 3};
+        case CardId::PUNCH_OF_JOY:       return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                14,16,   0, 0,   1, 2};
+        case CardId::QUICK_SHOT:         return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_SHOOT,                               10,13,   0, 0,   0, 0};
+        case CardId::RAIN_SHOT:          return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_SHOOT,                               12,15,   0, 0,   0, 0};
+        case CardId::REPEAT_SHOT:        return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_XCOST | CMF_SHOOT,                   13,16,   0, 0,   0, 0};
+        case CardId::RHYTHM_STRIKE:      return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                               4, 5,   0, 0,   0, 0};
+        case CardId::SKY_SHOT:           return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_SHOOT | CMF_EXHAUST | CMF_INNATE,    30,40,   0, 0,   0, 0};
+        case CardId::SORROWFUL_STRIKE:   return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                              13,17,   0, 0,   1, 1};
+        case CardId::STEADY_CADENCE:     return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                10,13,   0, 0,   0, 0};
+        case CardId::TIMBER:             return {3, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                20,25,   0, 0,  30,35};
+        case CardId::TRICK_SHOT:         return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_SHOOT,                               12,14,   0, 0,   2, 3};
+        case CardId::TWIN_SHOT:          return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_SHOOT,                                7,10,   0, 0,   2, 2};
+        case CardId::WAH_BLAST:          return {2, CT_ATTACK, TT_ALL_ENEMY, CMF_WAH,                                 14,18,   0, 0,   0, 0};
+        case CardId::WAH_CHO:            return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_WAH | CMF_CHO,                        3, 5,   3, 5,   0, 0};
+        case CardId::WAH_CHO_KI:         return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_WAH | CMF_CHO | CMF_KI,               8,10,   8,10,   1, 2};
+        case CardId::WAH_HAMMER:         return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_WAH,                                  9,11,   0, 0,   0, 0};
+        case CardId::WAH_KI:             return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_WAH | CMF_KI,                         3, 4,   0, 0,   2, 2};
+        case CardId::WAH_SYMPHONY:       return {2, CT_ATTACK, TT_ALL_ENEMY, CMF_WAH,                                  6, 6,   0, 0,   4, 6};
+        case CardId::WAH_SWEEP:          return {1, CT_ATTACK, TT_ALL_ENEMY, CMF_WAH,                                  8,11,   0, 0,   0, 0};
+        case CardId::WAH_TOUCH:          return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_WAH,                                  6, 8,   0, 0,   1, 2};
+
+        // Fool Skills (30 draftable: 8 Common, 13 Uncommon, 9 Rare)
+        case CardId::BLOT_OUT_THE_SKY:   return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_COST1,              0, 0,   0, 0,   1, 1};
+        case CardId::BOUNCE:             return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   8,11};
+        case CardId::BRACE:              return {0, CT_SKILL,  TT_SELF,      CMF_XCOST,                                0, 0,   0, 0,   8,11};
+        case CardId::BRIGHTEN_UP:        return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   2, 3};
+        case CardId::CHO_BARBS:          return {1, CT_SKILL,  TT_SELF,      CMF_CHO,                                  0, 0,   8,10,   2, 3};
+        case CardId::CHO_CHORUS:         return {3, CT_SKILL,  TT_SELF,      CMF_CHO,                                  0, 0,  14,18,   0, 0};
+        case CardId::CHO_FIRM:           return {1, CT_SKILL,  TT_SELF,      CMF_CHO,                                  0, 0,   5, 7,   0, 0};
+        case CardId::CHO_KI:             return {1, CT_SKILL,  TT_SELF,      CMF_CHO | CMF_KI,                         0, 0,   8,11,   0, 0};
+        case CardId::CHO_LIMBS:          return {2, CT_SKILL,  TT_SELF,      CMF_CHO,                                  0, 0,   5, 7,   0, 0};
+        case CardId::CHO_READY:          return {1, CT_SKILL,  TT_SELF,      CMF_CHO,                                  0, 0,   7, 9,   3, 4};
+        case CardId::DEEP_STRETCH:       return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   7,10};
+        case CardId::ENCORE:             return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::FLORESCENCE:        return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 1};
+        case CardId::GROWTH:             return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   8,11,   1, 1};
+        case CardId::HARMONIC_SHIELD:    return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   4, 6,   4, 6};
+        case CardId::JEST:               return {2, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,  15,19,   1, 1};
+        case CardId::KI_CHANT:           return {1, CT_SKILL,  TT_SELF,      CMF_KI,                                   0, 0,   0, 0,   3, 4};
+        case CardId::KI_REST:            return {2, CT_SKILL,  TT_SELF,      CMF_KI,                                   0, 0,   0, 0,   4, 5};
+        case CardId::KI_VERSE:           return {1, CT_SKILL,  TT_SELF,      CMF_KI,                                   0, 0,   0, 0,   1, 2};
+        case CardId::LOCKED_IN:          return {1, CT_SKILL,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::NOCK:               return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   5, 7};
+        case CardId::OPTIMISM:           return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_NO_EXHAUST,         0, 0,   0, 0,   0, 0};
+        case CardId::QUIETUS:            return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   2, 3};
+        case CardId::RECALL:             return {0, CT_SKILL,  TT_ANY_ENEMY, CMF_EXHAUST | CMF_RETAIN | CMF_UPG_NO_EXHAUST, 0, 0, 0, 0, 0, 0};
+        case CardId::RUMMAGE:            return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   3, 4};
+        case CardId::SHOW_OFF:           return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   2, 3};
+        case CardId::UPROOT:             return {0, CT_SKILL,  TT_ANY_ENEMY, CMF_NONE,                                 0, 0,   0, 0,   3, 4};
+        case CardId::VITRIOL:            return {0, CT_SKILL,  TT_ANY_ENEMY, CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::WHISTLING_ARROWS:   return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   3, 4,   0, 0};
+        case CardId::WREST:              return {0, CT_SKILL,  TT_ANY_ENEMY, CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+
+        // Fool Powers (17 draftable: 8 Uncommon, 9 Rare)
+        case CardId::ALL_IS_WELL:        return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   4, 6};
+        case CardId::ARCHERY:            return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   6, 8};
+        case CardId::ECSTASY:            return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::ENNUI:              return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::EXPLOSIVE_ARROWS:   return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   8,11};
+        case CardId::HIDDEN_ROOTS:       return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   3, 4};
+        case CardId::HONING:             return {3, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0, 100,100};
+        case CardId::LULLABY:            return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,  12,16};
+        case CardId::MOTIF:              return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::MYTHIC_FORM:        return {3, CT_POWER,  TT_SELF,      CMF_ETHEREAL | CMF_UPG_NO_ETHEREAL,       0, 0,   0, 0,   1, 1};
+        case CardId::QUIVER:             return {1, CT_POWER,  TT_SELF,      CMF_UPG_INNATE,                           0, 0,   0, 0,   1, 1};
+        case CardId::SERRATED_ARROWS:    return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,  50,75};
+        case CardId::SIMPLETON:          return {2, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::SONG_PATH:          return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   4, 6};
+        case CardId::TUNE:               return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::VIOLENT_CHORD:      return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   7, 9};
+        case CardId::YAH:                return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+
+        // 22 MythicForm Tarot Token Cards (all Cost 0, Exhaust; TheHighPriestess also Retain)
+        case CardId::JUDGEMENT:          return {0, CT_SKILL,  TT_ANY_ENEMY, CMF_EXHAUST,                              0, 0,   0, 0,  30,40};
+        case CardId::THE_FOOL:           return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   2, 3};
+        case CardId::THE_HIGH_PRIESTESS: return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_RETAIN,                 0, 0,   0, 0,   4, 5};
+        case CardId::THE_EMPEROR:        return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   3, 4};
+        case CardId::THE_EMPRESS:        return {0, CT_SKILL,  TT_ANY_ENEMY, CMF_EXHAUST,                              0, 0,   0, 0,   3, 4};
+        case CardId::THE_HANGED_MAN:     return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   6, 3};
+        case CardId::THE_HIEROPHANT:     return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   3, 4};
+        case CardId::THE_CHARIOT:        return {0, CT_ATTACK, TT_ALL_ENEMY, CMF_EXHAUST,                             25,30,   0, 0,   0, 0};
+        case CardId::JUSTICE:            return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_EXHAUST,                             30,35,   0, 0,   0, 0};
+        case CardId::THE_MAGICIAN:       return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   3, 4};
+        case CardId::THE_MOON:           return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   0, 0};
+        case CardId::THE_TOWER:          return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_EXHAUST,                              0, 0,   0, 0,   1, 2};
+        case CardId::STRENGTH:           return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   4, 5};
+        case CardId::DEATH:              return {0, CT_SKILL,  TT_ANY_ENEMY, CMF_EXHAUST,                              0, 0,   0, 0,  66,81};
+        case CardId::TEMPERANCE:         return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,  20,25,   0, 0};
+        case CardId::THE_DEVIL:          return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   0, 0};
+        case CardId::THE_HERMIT:         return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   3, 4};
+        case CardId::THE_LOVERS:         return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   0, 0};
+        case CardId::THE_STAR:           return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   3, 4};
+        case CardId::THE_SUN:            return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   2, 3};
+        case CardId::THE_WORLD:          return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   5, 7};
+        case CardId::WHEEL_OF_FORTUNE:   return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   7, 9};
+
         default:                       return {1, CT_SKILL,  TT_SELF,      CMF_NONE,   0, 0,   0, 0,   0, 0};
             }
         };
@@ -534,6 +660,76 @@ inline bool is_defend_card(CardId id) noexcept {
 
 inline bool is_shiv_card(CardId id) noexcept {
     return (get_card_meta(id).meta_flags & CMF_SHIV) != 0;
+}
+
+inline bool is_shoot_card(CardId id) noexcept {
+    return (get_card_meta(id).meta_flags & CMF_SHOOT) != 0;
+}
+
+inline bool is_wah_card(CardId id) noexcept {
+    return (get_card_meta(id).meta_flags & CMF_WAH) != 0;
+}
+
+inline bool is_cho_card(CardId id) noexcept {
+    return (get_card_meta(id).meta_flags & CMF_CHO) != 0;
+}
+
+inline bool is_ki_card(CardId id) noexcept {
+    return (get_card_meta(id).meta_flags & CMF_KI) != 0;
+}
+
+inline bool is_melody_card(CardId id) noexcept {
+    return (get_card_meta(id).meta_flags & (CMF_WAH | CMF_CHO | CMF_KI)) != 0;
+}
+
+inline int melodies_this_turn(const PlayerState& p) noexcept {
+    return (p.wah_started_turn > 0 ? 1 : 0) +
+           (p.cho_started_turn > 0 ? 1 : 0) +
+           (p.ki_started_turn > 0 ? 1 : 0);
+}
+
+inline bool card_gains_block_for_stretch(const CardInstance& c, const CardMeta& m) noexcept {
+    if (c.enchant_id == static_cast<uint8_t>(EnchantId::ADROIT) ||
+        c.enchant_id == static_cast<uint8_t>(EnchantId::NIMBLE) ||
+        c.enchant_id == static_cast<uint8_t>(EnchantId::GOOPY)) {
+        return true;
+    }
+    if (c.id == CardId::MAD_SCIENCE && (c.misc & 0x4000)) {
+        return (((c.misc >> 8) & 0x3) == 2) && ((c.misc & 0xFF) > 0);
+    }
+    if (m.base_blk > 0 || m.upg_blk > 0) {
+        if (c.id == CardId::OFFERING || c.id == CardId::DRUM_OF_BATTLE || c.id == CardId::MAUL) return false;
+        return true;
+    }
+    return c.id == CardId::ENTRENCH || c.id == CardId::FISTICUFFS ||
+           c.id == CardId::STACK || c.id == CardId::MIRAGE || c.id == CardId::ESCAPE_PLAN;
+}
+
+inline bool is_fool_supported_card(CardId id) noexcept {
+    static const std::array<uint8_t, NUM_CARDS + 1> kSupported = []() {
+        std::array<uint8_t, NUM_CARDS + 1> tbl{};
+        auto mark = [&](CardId cid) {
+            const uint16_t idx = static_cast<uint16_t>(cid);
+            if (idx > 0 && idx <= NUM_CARDS) tbl[idx] = 1;
+        };
+        for (CardId cid : kAllFoolCards) mark(cid);
+        mark(CardId::SADNESS);
+        mark(CardId::JOY);
+        mark(CardId::THE_SHOT);
+        for (CardId cid : kAllTarotCards) mark(cid);
+        mark(CardId::SHIV);
+        mark(CardId::SOOT);
+        for (CardId cid : kAllNeutralCards) mark(cid);
+        mark(CardId::MAD_SCIENCE);
+        mark(CardId::DOWSING);
+        mark(CardId::SPOILS_MAP);
+        mark(CardId::BYRDONIS_EGG);
+        mark(CardId::LANTERN_KEY);
+        tbl[static_cast<uint16_t>(CardId::SPLASH)] = 0;
+        return tbl;
+    }();
+    const uint16_t idx = static_cast<uint16_t>(id);
+    return (idx > 0 && idx <= NUM_CARDS) && (kSupported[idx] != 0);
 }
 
 inline bool is_card_sly(const CardInstance& c) noexcept {
@@ -606,7 +802,7 @@ inline bool is_rare_card(CardId id) noexcept {
         case CardId::THE_GAMBIT:
             return true;
         default:
-            return is_silent_rare_card(id);
+            return is_silent_rare_card(id) || is_fool_rare_card(id);
     }
 }
 
@@ -694,8 +890,14 @@ inline int8_t get_card_cost_fast(
     }
 
     // Stage 2: TryModifyEnergyCostInCombat (Early hooks apply on top of CF_FREE_TURN / CF_FREE_COMBAT!)
+    // PowerList runs BEFORE Hand cards in C# Hook.TryModifyEnergyCostInCombat (Tangled before Coda/ChoLimbs)!
     if (eff_type == CT_ATTACK && tangled > 0) {
         cost += tangled;
+    }
+    if (c.id == CardId::CHO_LIMBS && (s.player.wah_started_turn > 0 || s.player.ki_started_turn > 0)) {
+        cost = std::max(0, cost - 2);
+    } else if (c.id == CardId::CODA) {
+        cost = std::max(0, cost - 2 * melodies_this_turn(s.player));
     }
     if (eff_type == CT_POWER) {
         if (s.player.relic_mask2 & RF2_SPIKED_GAUNTLETS) cost += 1;

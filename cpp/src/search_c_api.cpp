@@ -18,6 +18,8 @@ namespace {
 inline uint8_t resolve_s3_character(uint8_t mode, uint64_t sd) noexcept {
     if (mode == 1) return CHAR_SILENT;
     if (mode == 2) return (sd & 1ULL) ? CHAR_SILENT : CHAR_IRONCLAD;
+    if (mode == 3) return CHAR_FOOL;
+    if (mode == 4) return static_cast<uint8_t>(sd % 3ULL);
     return CHAR_IRONCLAD;
 }
 } // namespace
@@ -105,7 +107,7 @@ STS2_API void s3_vec_reset_all(SearchVecEnvV3* v, uint64_t base_seed) {
 
 STS2_API void s3_vec_set_character(SearchVecEnvV3* v, int32_t character_mode) {
     if (!v) return;
-    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 2));
+    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 4));
     const int n = static_cast<int>(v->envs.size());
     v->failed_combats.clear();
     get_search_v3_pool().parallel_for(n, 32, [&](int s0, int e0) {

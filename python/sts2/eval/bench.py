@@ -160,7 +160,7 @@ def bench_one(preset: str, microbatch: int, device: torch.device, n_iters: int =
     # 2 PPO epochs over 65,536 samples/rank = 131,072 samples/rank
     est_opt_s = (131072.0 / microbatch) * (dt_ms / 1000.0)
     est_roll_s = 128.0 * (fwd_512_ms / 1000.0) + 0.20
-    est_sps_per_rank = 65536.0 / (est_opt_s + est_roll_s)
+    est_sps_rank = 65536.0 / (est_opt_s + est_roll_s)
 
     env.close()
     del model, ema, opt, compiled_model, compiled_loss
@@ -178,7 +178,7 @@ def bench_one(preset: str, microbatch: int, device: torch.device, n_iters: int =
         "est_total_vram_gb": round(est_train_vram_gb, 2),
         "est_opt_s": round(est_opt_s, 2),
         "est_roll_s": round(est_roll_s, 2),
-        "est_sps_per_rank": int(est_sps_per_rank),
+        "est_sps_per_rank": int(est_sps_rank),
     }
 
 

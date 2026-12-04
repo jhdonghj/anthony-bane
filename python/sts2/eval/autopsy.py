@@ -93,7 +93,14 @@ def run_autopsy(
     SLOW_PWR = name_to_pwr.get("SLOW_POWER", -1)
     RAGE_CID = name_to_card.get("RAGE", -1)
     JUGG_CID = name_to_card.get("JUGGERNAUT", -1)
-    VULN_CIDS = {name_to_card.get(x, -1) for x in ("BASH", "SHOCKWAVE", "UPPERCUT", "THUNDERCLAP", "TREMBLE", "DOMINATE", "ASSASSINATE", "EXPOSE")}
+    VULN_CIDS = {
+        name_to_card.get(x, -1)
+        for x in (
+            "BASH", "SHOCKWAVE", "UPPERCUT", "THUNDERCLAP", "TREMBLE", "DOMINATE",
+            "ASSASSINATE", "EXPOSE",
+            "WAH_TOUCH", "HOBBLING_SHOT", "UPROOT", "NAIL", "THE_EMPRESS",
+        )
+    }
     VULN_CIDS.discard(-1)
     KEY_POWERS = {
         name_to_card.get(x, -1)
@@ -102,11 +109,17 @@ def run_autopsy(
             "CORRUPTION", "CRIMSON_MANTLE", "METALLICIZE", "EVOLVE", "FIRE_BREATHING",
             "ACCURACY", "AFTERIMAGE", "ENVENOM", "FAN_OF_KNIVES", "FOOTWORK", "NOXIOUS_FUMES",
             "PHANTOM_BLADES", "ACCELERANT", "TOOLS_OF_THE_TRADE", "WELL_LAID_PLANS", "WRAITH_FORM",
+            "QUIVER", "ARCHERY", "HONING", "SERRATED_ARROWS", "EXPLOSIVE_ARROWS",
+            "ECSTASY", "SIMPLETON",
+            "HIDDEN_ROOTS", "ALL_IS_WELL", "MYTHIC_FORM", "SONG_PATH", "VIOLENT_CHORD", "TUNE",
+            "MOTIF", "LOST_LUTE", "LULLABY", "YAH",
         )
     }
     KEY_POWERS.discard(-1)
 
     model, ckpt = load_v3_checkpoint(ckpt_path, device, use_ema=use_ema)
+    from sts2.env.vec_env import validate_ckpt_character
+    validate_ckpt_character(ckpt, character, ckpt_label=str(ckpt_path), allow_subset=True)
     amp_dtype = torch.bfloat16 if device.type == "cuda" else None
 
     env = E2Ev3VectorEnv(n_envs=n_envs, seed=seeds[0], ascension=10, auto_reset=False, emit_priv=False, character=character)
@@ -556,7 +569,7 @@ def main() -> None:
     p.add_argument("--eps-per-seed", type=int, default=512)
     p.add_argument("--n-envs", type=int, default=256)
     p.add_argument("--fast", action="store_true", help="Skip detailed per-step audit")
-    p.add_argument("--character", choices=["ironclad", "silent", "mixed"], default="ironclad")
+    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "mixed_all"], default="ironclad")
     p.add_argument("--out", type=str, default="")
     args = p.parse_args()
 

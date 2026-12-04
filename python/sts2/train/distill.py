@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Distributed Online Iterative MCTS Self-Distillation (Expert Iteration + Macro Co-Evolution PPO)
-for STS2 v0.114.0 E2E v3.1 (Ascension 10, Strict No-S/L).
+for STS2 v0.114.0 E2E v3.1 (A10, Strict No-S/L).
 
 Architecture:
   - Every rank runs its own local batched C++20 Hybrid Planner (`libsts2_search.so`)
@@ -219,10 +219,10 @@ def distill_ppo_loss(
 def main() -> None:
     ap = argparse.ArgumentParser(description="Distributed Online Iterative MCTS Self-Distillation for E2E v3.1")
     ap.add_argument("--init-ckpt", type=str, required=True, help="Unbiased Stage-1 checkpoint (.pt)")
-    ap.add_argument("--save-dir", type=str, default="logs/e2e_v31_d384_mcts_distill")
+    ap.add_argument("--save-dir", type=str, default="logs/e2e_v31_mcts_distill")
     ap.add_argument("--resume", type=str, default="auto")
     ap.add_argument("--ascension", type=int, default=10)
-    ap.add_argument("--character", choices=["ironclad", "silent", "mixed"], default="ironclad")
+    ap.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "mixed_all"], default="ironclad")
     ap.add_argument("--seed", type=int, default=2026)
 
     # Rollout & optimization

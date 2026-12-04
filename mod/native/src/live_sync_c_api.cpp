@@ -315,6 +315,28 @@ struct LiveSilentExtra {
     uint8_t  nightmare_copies[8];
 };
 
+// Fool combat/run state sync struct (7th ABI, zero break to Ironclad/Silent!)
+struct LiveFoolExtra {
+    uint8_t  arrow_slots_total;
+    uint8_t  arrow_slots_avail;
+    uint8_t  wah_started_turn;
+    uint8_t  cho_started_turn;
+    uint8_t  ki_started_turn;
+    uint8_t  fool_turn_flags;
+    uint8_t  encore_played_since;
+    uint8_t  ennui_sadness_amt;
+    uint8_t  orb_slot_count;
+    uint8_t  orb_count;
+    uint8_t  enemy_impaled_arrows[6];
+    uint8_t  enemy_impaled_hit_ctr[6];
+    uint8_t  orb_types[10];
+    int16_t  orb_charges[10];
+    int16_t  deck_misc[80];
+    uint8_t  sadness_generated_combat;
+    uint8_t  _pad[3];
+};
+static_assert(sizeof(LiveFoolExtra) == 216, "LiveFoolExtra ABI size must be 216 bytes");
+
 struct LockStepCombatOut {
     int32_t ok, done, choice_mode;
     int32_t p_hp, p_blk, p_en;
@@ -775,6 +797,7 @@ STS2_API int32_t e2e_v2_live_run_sync_size() { return static_cast<int32_t>(sizeo
 STS2_API int32_t e2e_v2_live_choice_sync_size() { return static_cast<int32_t>(sizeof(LiveCombatChoiceSync)); }
 STS2_API int32_t e2e_v3_live_v31_extra_size() { return static_cast<int32_t>(sizeof(LiveRunV31Extra)); }
 STS2_API int32_t e2e_v3_live_silent_extra_size() { return static_cast<int32_t>(sizeof(LiveSilentExtra)); }
+STS2_API int32_t e2e_v3_live_fool_extra_size() { return static_cast<int32_t>(sizeof(LiveFoolExtra)); }
 
 STS2_API RunState* e2e_v2_run_state_create() { return new RunState(); }
 STS2_API void e2e_v2_run_state_destroy(RunState* r) { delete r; }
@@ -827,9 +850,10 @@ STS2_API void e2e_v2_sync_live_run(
     r->elites_killed = static_cast<uint8_t>(std::clamp<int32_t>(d->elites_killed, 0, 255));
     r->combats_won_act = static_cast<uint8_t>(std::clamp<int32_t>(d->combats_won_act, 0, 255));
 
-    // Sync relics — handles BOTH kRelicCatalog AND kSilentRelicCatalog cleanly!
+    // Sync relics — handles kRelicCatalog, kSilentRelicCatalog, AND kFoolRelicCatalog cleanly!
     r->num_relics = 0;
     bool detected_silent = false;
+    bool detected_fool = false;
     const int n_rel = std::clamp<int32_t>(d->num_relics, 0, MAX_RUN_RELICS);
     for (int i = 0; i < n_rel; ++i) {
         int32_t raw_id = d->relic_ids[i];
@@ -842,13 +866,18 @@ STS2_API void e2e_v2_sync_live_run(
             r->combat_relic_lo |= kRelicCatalog[cat].combat_lo;
             r->combat_relic_hi |= kRelicCatalog[cat].combat_hi;
             r->macro_relic_mask |= kRelicCatalog[cat].macro_bits;
-        } else if (cat < kNumAllRelicCatalog) {
+        } else if (cat < kFoolRelicCatBase) {
             run_mark_catalog_relic(*r, cat);
             r->silent_relic_mask |= kSilentRelicCatalog[cat - kSilentRelicCatBase].silent_flag;
             detected_silent = true;
+        } else if (cat < kNumAllRelicCatalog) {
+            run_mark_catalog_relic(*r, cat);
+            r->fool_relic_mask |= kFoolRelicCatalog[cat - kFoolRelicCatBase].fool_flag;
+            detected_fool = true;
         }
         if (rid == RelicId::BURNING_BLOOD) r->has_burning_blood = 1;
         if (rid == RelicId::RING_OF_THE_SNAKE || rid == RelicId::RING_OF_THE_DRAKE) detected_silent = true;
+        if (rid == RelicId::SONG_BOW || rid == RelicId::STORYTELLER) detected_fool = true;
     }
 
     if (r->potion_slots == 0) {
@@ -871,6 +900,9 @@ STS2_API void e2e_v2_sync_live_run(
         if (c == CardId::STRIKE_SILENT || c == CardId::DEFEND_SILENT || c == CardId::NEUTRALIZE || c == CardId::SURVIVOR) {
             detected_silent = true;
         }
+        if (c == CardId::STRIKE_FOOL || c == CardId::DEFEND_FOOL || c == CardId::FOOLISH_SHOT) {
+            detected_fool = true;
+        }
         r->deck[r->deck_count++] = {
             c,
             d->deck_upg[i] ? uint8_t(1) : uint8_t(0),
@@ -879,7 +911,8 @@ STS2_API void e2e_v2_sync_live_run(
             0
         };
     }
-    if (detected_silent) r->character = CHAR_SILENT;
+    if (detected_fool) r->character = CHAR_FOOL;
+    else if (detected_silent) r->character = CHAR_SILENT;
 
     r->num_card_offers = static_cast<uint8_t>(std::clamp<int32_t>(d->num_card_offers, 0, MAX_CARD_REWARD_OPTS));
     for (int i = 0; i < r->num_card_offers; ++i) {
@@ -1060,12 +1093,14 @@ STS2_API void e2e_v2_sync_live_run(
 
     if (combat_opt) {
         sync_combat_impl(&r->combat, combat_opt, combat_ext_opt, r->ascension, r->act, r->potion_slots);
+        r->combat.floor_num = r->floor;
         if (combat_ext_opt) r->joss_paper_ctr = r->combat.player.joss_paper_ctr;
         else r->combat.player.joss_paper_ctr = r->joss_paper_ctr;
 
         auto& cp = r->combat.player;
         cp.character = r->character;
         cp.silent_relic_mask = r->silent_relic_mask;
+        cp.fool_relic_mask = r->fool_relic_mask;
         cp.relic_mask  |= r->combat_relic_lo;
         cp.relic_mask2 |= r->combat_relic_hi;
         r->combat_relic_lo = cp.relic_mask;
@@ -1267,11 +1302,13 @@ STS2_API void e2e_v3_set_v31_extra(RunState* r, const LiveRunV31Extra* x) {
 
 STS2_API void e2e_v3_set_silent_extra(RunState* r, const LiveSilentExtra* s) {
     if (!r || !s) return;
-    const uint8_t ch = (s->character == CHAR_SILENT) ? CHAR_SILENT : CHAR_IRONCLAD;
+    const uint8_t ch = (s->character == CHAR_FOOL) ? CHAR_FOOL :
+                       (s->character == CHAR_SILENT) ? CHAR_SILENT : CHAR_IRONCLAD;
     r->character = ch;
     PlayerState& p = r->combat.player;
     p.character = ch;
     p.silent_relic_mask = r->silent_relic_mask;
+    p.fool_relic_mask = r->fool_relic_mask;
     p.cards_drawn_combat = s->cards_drawn_combat;
     p.shivs_played_turn = s->shivs_played_turn;
     p.discards_this_turn = s->discards_this_turn;
@@ -1323,6 +1360,46 @@ STS2_API void e2e_v3_set_silent_extra(RunState* r, const LiveSilentExtra* s) {
     }
 }
 
+STS2_API void e2e_v3_set_fool_extra(RunState* r, const LiveFoolExtra* f) {
+    if (!r || !f) return;
+    PlayerState& p = r->combat.player;
+    p.fool_relic_mask     = r->fool_relic_mask;
+    p.arrow_slots_total   = f->arrow_slots_total;
+    p.arrow_slots_avail   = f->arrow_slots_avail;
+    p.wah_started_turn    = f->wah_started_turn;
+    p.cho_started_turn    = f->cho_started_turn;
+    p.ki_started_turn     = f->ki_started_turn;
+    p.fool_turn_flags     = f->fool_turn_flags;
+    p.encore_played_since = f->encore_played_since;
+    p.ennui_sadness_amt   = f->ennui_sadness_amt;
+    p.sadness_generated_combat = f->sadness_generated_combat;
+    p.orb_slot_count      = std::min<uint8_t>(f->orb_slot_count, static_cast<uint8_t>(MAX_ORBS));
+    p.orb_count           = std::min<uint8_t>(f->orb_count, static_cast<uint8_t>(MAX_ORBS));
+    for (int oi = 0; oi < MAX_ORBS; ++oi) {
+        if (oi < p.orb_count) {
+            p.orbs[oi].type   = f->orb_types[oi];
+            p.orbs[oi].charge = f->orb_charges[oi];
+        } else {
+            p.orbs[oi] = OrbSlot{};
+        }
+    }
+    for (int ei = 0; ei < MAX_ENEMIES; ++ei) {
+        r->combat.enemies[ei].impaled_arrows  = f->enemy_impaled_arrows[ei];
+        r->combat.enemies[ei].impaled_hit_ctr = f->enemy_impaled_hit_ctr[ei];
+        sync_enemy_impaled_power(r->combat.enemies[ei]);
+    }
+    bool any_misc = false;
+    for (int di = 0; di < r->deck_count && di < 80; ++di) {
+        if (f->deck_misc[di] != 0) {
+            r->deck[di].misc = f->deck_misc[di];
+            any_misc = true;
+        }
+    }
+    if (any_misc && r->phase == PHASE_DECK_SELECT && r->deck_sel_purpose != DSEL_NONE) {
+        build_deck_select_groups(*r, r->deck_sel_purpose, r->deck_sel_enchant_id);
+    }
+}
+
 STS2_API int32_t e2e_v2_get_deck_group(
     const RunState* r, int32_t group_idx, int32_t* out_card_id, int32_t* out_upgraded,
     int32_t* out_ench_id, int32_t* out_ench_amt, int32_t* out_count, int32_t* out_first_deck_idx)
@@ -1356,7 +1433,9 @@ STS2_API int32_t e2e_v2_eval_run_state(
     eval_single_run_state(net_h, *r, cm, cea, csem, lg, &vw, &vm, &vc);
 
     auto is_supported = [&](CardId cid) noexcept -> bool {
-        return (r->character == CHAR_SILENT) ? is_silent_supported_card(cid) : is_ironclad_supported_card(cid);
+        if (r->character == CHAR_FOOL) return is_fool_supported_card(cid);
+        if (r->character == CHAR_SILENT) return is_silent_supported_card(cid);
+        return is_ironclad_supported_card(cid);
     };
     {
         auto is_banned_live_cand = [&](int32_t act) noexcept -> bool {

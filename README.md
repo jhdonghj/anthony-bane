@@ -1,18 +1,19 @@
 # Anthony's Bane — Slay the Spire 2 RL AI (E2E v3.1)
 
-An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack for **Slay the Spire 2 (`v0.114.0`, Ascension 10, Strict No-S/L)** supporting **Ironclad** and **The Silent**.
+An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack for **Slay the Spire 2 (`v0.114.0`, Ascension 10, Strict No-S/L)** supporting **Ironclad**, **The Silent**, and **The Fool**.
 
 ## Highlights
 
-- **High-Fidelity C++20 Simulator (`cpp/`)**: Modular combat, macro run engine, map/shop/event/relic/potion/power simulation for Ironclad & Silent, zero external dependencies, built with `-O3`.
+- **High-Fidelity C++20 Simulator (`cpp/`)**: Modular combat, macro run engine, map/shop/event/relic/potion/power simulation for **Ironclad**, **The Silent**, and **The Fool** (including Arrow/Impaled slots, Wah/Cho/Ki melodies, Sadness/Tarot/Orb systems), zero external dependencies, built with `-O3`.
 - **Entity Transformer Architecture (`python/sts2/model/`)**: Unified E2E v3.1 entity-token Transformer (`v3_d384` / `v3_d256` / `v3_d512`) covering both combat and macro decisions, with asymmetric privileged critic (`V_win`, two-hot `V_mile` & `V_combat`, `aux_hp`).
 - **Distributed PPO & Online MCTS Self-Distillation (`python/sts2/train/`)**:
   - Multi-worker DDP PPO with `HybridMuonAdamW`, BF16, `torch.compile`, CUDA Graph rollout acceleration, Triton fused dual-timescale GAE, combat-practice curriculum, and optional 1-turn lethal-assisted training (`--lethal-assist-prob`).
   - Online iterative MCTS Self-Distillation (`distill.py`) backed by a batched C++20 hybrid planner (exact heal-preserving 1-turn lethal solver + batched PIMC-DAG-MCTS with transposition tables and loop fast-forwarding).
-- **Windows Steam MOD (`mod/`)**: Dual-character real-time in-game advisor overlay (`.NET 9` + Godot HUD + read-only Harmony hooks + static-linked AVX2/FMA C++20 `sts2_mcts.dll`), supporting both **Ironclad** and **The Silent**, pure-policy (~5 ms/eval) and PIMC-MCTS + 1-turn LethalSolver combat modes, and full zh-CN localization compatibility.
+- **Windows Steam MOD (`mod/`)**: Tri-character real-time in-game advisor overlay (`.NET 9` + Godot HUD + read-only Harmony hooks + static-linked AVX2/FMA C++20 `sts2_mcts.dll`), supporting **Ironclad**, **The Silent**, and **The Fool**, pure-policy (~5 ms/eval) and PIMC-MCTS + 1-turn LethalSolver combat modes, and full zh-CN localization compatibility.
 - **Verified Real-Game Performance (`sts2.dll v0.114.0`, Ascension 10, Strict No-S/L, Pure Policy `mctsSims=0`)**:
   - **Ironclad**: **80.00% win rate** (`99.72%` lockstep combat parity, `100.00%` action mapping).
   - **The Silent**: **89.00% win rate** (100 real full runs, 95% Wilson CI `[81.4%, 93.8%]`, Act 2+ `96.0%`, Act 3+ `95.0%`, Act 3 Boss conversion `93.7%`, avg floor `47.36/49`, `99.20%` lockstep combat parity, `100.00%` action mapping).
+  - **The Fool (Preview)**: **68.00% win rate** (100 real full runs, 95% Wilson CI `[58.3%, 76.3%]`, Act 2+ `96.0%`, Act 3+ `90.0%`, avg floor `46.43/49`, `98.25%` lockstep argmax agreement, `100.00%` action mapping).
 
 ---
 
@@ -29,7 +30,7 @@ An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack fo
 │   │   ├── search/               # Batched PIMC-DAG-MCTS hybrid planner
 │   │   └── infer/                # Standalone C++20 STSN v25 neural inference (FP32 / Hybrid INT8)
 │   ├── src/                      # C API entry points (env_c_api, search_c_api, infer_c_api)
-│   └── tests/                    # C++ unit & regression test suite (6 test binaries)
+│   └── tests/                    # C++ unit & regression test suite (7 test binaries)
 ├── python/sts2/
 │   ├── env/                      # ctypes wrappers for vectorized env & batched search
 │   ├── model/                    # E2Ev3EntityTransformer, layers, presets, STSN v25 .bin exporter
@@ -85,6 +86,7 @@ Pretrained native STSN v25 `.bin` weights are published in [GitHub Releases](htt
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Ironclad** | A10 | **80.00%** | STSN v25 (`.bin`, `v3_d384`) | `ironclad_a10_e2e_v31_stsn25.bin` | [`v3.1-ironclad-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-ironclad-a10) |
 | **The Silent** | A10 | **89.00%** | STSN v25 (`.bin`, `v3_d384`) | `silent_a10_e2e_v31_stsn25.bin` | [`v3.1.1-silent-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.1-silent-a10) |
+| **The Fool** | A10 | **68.00%** *(preview)* | STSN v25 (`.bin`, `v3_d384`) | `fool_a10_e2e_v31_stsn25.bin` | [`v3.1-fool-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-fool-a10) |
 
 To export your own PyTorch `.pt` checkpoint to the compact binary STSN v25 `.bin` format:
 
@@ -102,6 +104,7 @@ See [mod/README.md](mod/README.md) for prerequisites and in-game hotkeys (`F8` t
 python mod\deploy\deploy_mod.py `
     --bin checkpoints\ironclad_a10_e2e_v31_stsn25.bin `
     --silent-bin checkpoints\silent_a10_e2e_v31_stsn25.bin `
+    --fool-bin checkpoints\fool_a10_e2e_v31_stsn25.bin `
     --game-dir "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64" `
     --mod-dir  "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\mods\Sts2CombatAI"
 ```

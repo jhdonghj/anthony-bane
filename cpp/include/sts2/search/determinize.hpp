@@ -55,7 +55,7 @@ inline void run_clone_determinized_strict_v3(const RunState& src, RunState& dst,
         auto& draw = dst.combat.player.draw;
         const int n = static_cast<int>(draw.count);
         if (n > 1) {
-            if (dst.combat.choice.mode == CHOICE_DROPLET_PRECOG) {
+            if (dst.combat.choice.mode == CHOICE_DROPLET_PRECOG || dst.combat.choice.mode == CHOICE_LOCKED_IN) {
                 uint8_t order[MAX_PILE];
                 uint8_t inv_perm[MAX_PILE];
                 for (int i = 0; i < n; ++i) order[i] = static_cast<uint8_t>(i);
@@ -74,6 +74,13 @@ inline void run_clone_determinized_strict_v3(const RunState& src, RunState& dst,
                     if (old_idx < n) {
                         dst.combat.choice.candidates[k] = inv_perm[old_idx];
                     }
+                }
+            } else if (dst.combat.choice.mode == CHOICE_KICHANT) {
+                // Top k = min(n, pending_draw) cards are already revealed to the player; only shuffle hidden [k..n-1]!
+                const int k_rev = std::min<int>(n, static_cast<int>(dst.combat.choice.pending_draw));
+                if (n - k_rev > 1) {
+                    std::sort(draw.cards + k_rev, draw.cards + n, card_instance_less);
+                    dst.combat.shuffle_rng.unstable_shuffle(draw.cards + k_rev, n - k_rev);
                 }
             } else {
                 std::sort(draw.cards, draw.cards + n, card_instance_less);
@@ -253,7 +260,9 @@ inline uint64_t hash_combat_enemies(const CombatState& s) noexcept {
         const uint64_t e3 =
             static_cast<uint64_t>(static_cast<uint16_t>(e.saved_steam_dmg)) |
             (static_cast<uint64_t>(static_cast<uint16_t>(e.stolen_stat)) << 16) |
-            (static_cast<uint64_t>(e.slot_idx) << 32);
+            (static_cast<uint64_t>(e.slot_idx) << 32) |
+            (static_cast<uint64_t>(e.impaled_arrows) << 40) |
+            (static_cast<uint64_t>(e.impaled_hit_ctr) << 48);
         hash_combine(h, e0);
         hash_combine(h, e1);
         hash_combine(h, e2);
@@ -366,7 +375,7 @@ inline uint64_t hash_combat_state_full(const RunState& r) noexcept {
     hash_combine(h, hash_pile_multiset(p.discard.cards, p.discard.count));
     hash_combine(h, hash_pile_multiset(p.exhaust.cards, p.exhaust.count));
     hash_combine(h, hash_combat_enemies(s));
-    if (p.character == CHAR_SILENT || p.nightmare_count > 0) {
+    if (p.character == CHAR_SILENT || p.nightmare_count > 0 || p.shivs_played_turn > 0 || p.cards_drawn_combat > 0) {
         const uint64_t psil =
             static_cast<uint64_t>(p.silent_relic_mask) |
             (static_cast<uint64_t>(p.cards_drawn_combat) << 16) |
@@ -377,6 +386,48 @@ inline uint64_t hash_combat_state_full(const RunState& r) noexcept {
         hash_combine(h, psil);
         for (int ni = 0; ni < p.nightmare_count && ni < MAX_NIGHTMARE_SLOTS; ++ni) {
             hash_combine(h, hash_card_canonical(p.nightmare_slots[ni].card) ^ (static_cast<uint64_t>(p.nightmare_slots[ni].copies) << 56));
+        }
+    }
+    if (p.character == CHAR_FOOL || p.arrow_slots_total > 0 || p.orb_slot_count > 0 || p.showoff_count > 0) {
+        // At normal decision points (CHOICE_NONE), only melody presence (wah>0, cho>0, ki>0) affects future plays;
+        // omit raw first_*_ordinal so transposed melody orders merge cleanly in the TT!
+        const uint8_t mel_bits = static_cast<uint8_t>(
+            (p.wah_started_turn > 0 ? 1u : 0u) |
+            (p.cho_started_turn > 0 ? 2u : 0u) |
+            (p.ki_started_turn > 0 ? 4u : 0u));
+        const uint64_t pf0 =
+            static_cast<uint64_t>(p.fool_relic_mask) |
+            (static_cast<uint64_t>(p.arrow_slots_total) << 16) |
+            (static_cast<uint64_t>(p.arrow_slots_avail) << 24) |
+            (static_cast<uint64_t>(p.sadness_generated_combat) << 32) |
+            (static_cast<uint64_t>(mel_bits) << 48) |
+            (static_cast<uint64_t>(p.ennui_sadness_amt) << 56);
+        const uint64_t pf1 =
+            static_cast<uint64_t>(p.fool_turn_flags) |
+            (static_cast<uint64_t>(p.encore_played_since) << 8) |
+            (static_cast<uint64_t>(p.showoff_count) << 16) |
+            (static_cast<uint64_t>(p.orb_slot_count) << 24) |
+            (static_cast<uint64_t>(p.orb_count) << 32);
+        hash_combine(h, pf0);
+        hash_combine(h, pf1);
+        if (s.choice.mode != CHOICE_NONE) {
+            const uint64_t pf_ch =
+                static_cast<uint64_t>(p.melody_play_ordinal) |
+                (static_cast<uint64_t>(p.first_wah_ordinal) << 16) |
+                (static_cast<uint64_t>(p.first_cho_ordinal) << 32) |
+                (static_cast<uint64_t>(p.first_ki_ordinal) << 48);
+            hash_combine(h, pf_ch);
+        }
+        for (int si = 0; si < p.showoff_count && si < MAX_SHOWOFF_SLOTS; ++si) {
+            const uint64_t sw = static_cast<uint64_t>(p.showoff_slots[si].deck_slot) |
+                                (static_cast<uint64_t>(p.showoff_slots[si].aim_inc) << 8) |
+                                (static_cast<uint64_t>(p.showoff_slots[si].card_sort_key) << 16);
+            hash_combine(h, sw ^ 0x3C6EF372FE94F82BULL);
+        }
+        for (int oi = 0; oi < p.orb_count && oi < MAX_ORBS; ++oi) {
+            const uint64_t ow = static_cast<uint64_t>(p.orbs[oi].type) |
+                                (static_cast<uint64_t>(static_cast<uint16_t>(p.orbs[oi].charge)) << 8);
+            hash_combine(h, ow ^ (static_cast<uint64_t>(oi + 1) * 0x517CC1B727220A95ULL));
         }
     }
     return h;
@@ -432,7 +483,7 @@ inline uint64_t hash_lethal_state(const CombatState& s) noexcept {
     hash_combine(h, hash_pile_multiset(p.discard.cards, p.discard.count));
     hash_combine(h, hash_pile_multiset(p.exhaust.cards, p.exhaust.count));
     hash_combine(h, hash_combat_enemies(s));
-    if (p.character == CHAR_SILENT || p.nightmare_count > 0) {
+    if (p.character == CHAR_SILENT || p.nightmare_count > 0 || p.shivs_played_turn > 0 || p.cards_drawn_combat > 0) {
         const uint64_t psil =
             static_cast<uint64_t>(p.silent_relic_mask) |
             (static_cast<uint64_t>(p.cards_drawn_combat) << 16) |
@@ -443,6 +494,48 @@ inline uint64_t hash_lethal_state(const CombatState& s) noexcept {
         hash_combine(h, psil);
         for (int ni = 0; ni < p.nightmare_count && ni < MAX_NIGHTMARE_SLOTS; ++ni) {
             hash_combine(h, hash_card_canonical(p.nightmare_slots[ni].card) ^ (static_cast<uint64_t>(p.nightmare_slots[ni].copies) << 56));
+        }
+    }
+    if (p.character == CHAR_FOOL || p.arrow_slots_total > 0 || p.orb_slot_count > 0 || p.showoff_count > 0) {
+        // At normal decision points (CHOICE_NONE), only melody presence (wah>0, cho>0, ki>0) affects future plays;
+        // omit raw first_*_ordinal so transposed melody orders merge cleanly in the TT!
+        const uint8_t mel_bits = static_cast<uint8_t>(
+            (p.wah_started_turn > 0 ? 1u : 0u) |
+            (p.cho_started_turn > 0 ? 2u : 0u) |
+            (p.ki_started_turn > 0 ? 4u : 0u));
+        const uint64_t pf0 =
+            static_cast<uint64_t>(p.fool_relic_mask) |
+            (static_cast<uint64_t>(p.arrow_slots_total) << 16) |
+            (static_cast<uint64_t>(p.arrow_slots_avail) << 24) |
+            (static_cast<uint64_t>(p.sadness_generated_combat) << 32) |
+            (static_cast<uint64_t>(mel_bits) << 48) |
+            (static_cast<uint64_t>(p.ennui_sadness_amt) << 56);
+        const uint64_t pf1 =
+            static_cast<uint64_t>(p.fool_turn_flags) |
+            (static_cast<uint64_t>(p.encore_played_since) << 8) |
+            (static_cast<uint64_t>(p.showoff_count) << 16) |
+            (static_cast<uint64_t>(p.orb_slot_count) << 24) |
+            (static_cast<uint64_t>(p.orb_count) << 32);
+        hash_combine(h, pf0);
+        hash_combine(h, pf1);
+        if (s.choice.mode != CHOICE_NONE) {
+            const uint64_t pf_ch =
+                static_cast<uint64_t>(p.melody_play_ordinal) |
+                (static_cast<uint64_t>(p.first_wah_ordinal) << 16) |
+                (static_cast<uint64_t>(p.first_cho_ordinal) << 32) |
+                (static_cast<uint64_t>(p.first_ki_ordinal) << 48);
+            hash_combine(h, pf_ch);
+        }
+        for (int si = 0; si < p.showoff_count && si < MAX_SHOWOFF_SLOTS; ++si) {
+            const uint64_t sw = static_cast<uint64_t>(p.showoff_slots[si].deck_slot) |
+                                (static_cast<uint64_t>(p.showoff_slots[si].aim_inc) << 8) |
+                                (static_cast<uint64_t>(p.showoff_slots[si].card_sort_key) << 16);
+            hash_combine(h, sw ^ 0x3C6EF372FE94F82BULL);
+        }
+        for (int oi = 0; oi < p.orb_count && oi < MAX_ORBS; ++oi) {
+            const uint64_t ow = static_cast<uint64_t>(p.orbs[oi].type) |
+                                (static_cast<uint64_t>(static_cast<uint16_t>(p.orbs[oi].charge)) << 8);
+            hash_combine(h, ow ^ (static_cast<uint64_t>(oi + 1) * 0x517CC1B727220A95ULL));
         }
     }
     return h;
@@ -469,6 +562,7 @@ inline bool has_anti_infinite_mechanic(const CombatState& s) noexcept {
             case PowerId::NO_DRAW_POWER:
             case PowerId::HEX_POWER:
             case PowerId::TANGLED_POWER:
+            case PowerId::ENCORE_POWER:
                 return true;
             default:
                 break;

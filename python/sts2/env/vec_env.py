@@ -60,6 +60,10 @@ def bind_e2e_v3_api(lib: ctypes.CDLL) -> None:
         lib.e2e_v3_vec_get_last_lethal_flags.argtypes = [vp, u8_p, u8_p]
         lib.e2e_v3_vec_get_last_lethal_flags.restype = None
 
+    if hasattr(lib, "e2e_v3_vec_set_dense_reward"):
+        lib.e2e_v3_vec_set_dense_reward.argtypes = [vp, i32]
+        lib.e2e_v3_vec_set_dense_reward.restype = None
+
     lib.e2e_v3_vec_reset_all.argtypes = [vp, u64]
     lib.e2e_v3_vec_reset_all.restype = None
 
@@ -115,7 +119,45 @@ CHARACTER_MODE_MAP: dict[str, int] = {
     "ironclad": 0,
     "silent": 1,
     "mixed": 2,
+    "fool": 3,
+    "mixed_all": 4,
 }
+
+CHARACTER_MEMBER_SETS: dict[str, frozenset[str]] = {
+    "ironclad": frozenset({"ironclad"}),
+    "silent": frozenset({"silent"}),
+    "mixed": frozenset({"ironclad", "silent"}),
+    "fool": frozenset({"fool"}),
+    "mixed_all": frozenset({"ironclad", "silent", "fool"}),
+}
+
+
+def validate_ckpt_character(
+    ckpt: object,
+    requested_character: str,
+    ckpt_label: str = "checkpoint",
+    allow_subset: bool = True,
+) -> str | None:
+    """Validate checkpoint character tag (with args['character'] fallback) against requested_character."""
+    if not isinstance(ckpt, dict):
+        return None
+    ckpt_char = ckpt.get("character")
+    if ckpt_char is None and isinstance(ckpt.get("args"), dict):
+        ckpt_char = ckpt["args"].get("character")
+    if ckpt_char is None:
+        return None
+    ckpt_char_s = str(ckpt_char)
+    if ckpt_char_s == requested_character:
+        return ckpt_char_s
+    if allow_subset:
+        ckpt_set = CHARACTER_MEMBER_SETS.get(ckpt_char_s)
+        req_set = CHARACTER_MEMBER_SETS.get(requested_character)
+        if ckpt_set is not None and req_set is not None and req_set.issubset(ckpt_set):
+            return ckpt_char_s
+    raise ValueError(
+        f"Character mismatch: {ckpt_label} has character={ckpt_char_s!r}, "
+        f"but --character={requested_character!r} was requested."
+    )
 
 
 class E2Ev3VectorEnv:
@@ -529,6 +571,13 @@ class E2Ev3VectorEnv:
         self.lib.e2e_v3_vec_set_lethal(self._vec, p, int(max_expansions))
         self.lethal_overridden.zero_()
         self.lethal_found.zero_()
+
+    def set_dense_reward(self, enabled: bool) -> None:
+        if not hasattr(self.lib, "e2e_v3_vec_set_dense_reward"):
+            if enabled:
+                raise RuntimeError("Loaded libsts2_env does not export e2e_v3_vec_set_dense_reward")
+            return
+        self.lib.e2e_v3_vec_set_dense_reward(self._vec, 1 if enabled else 0)
 
     def set_character(self, character: str) -> None:
         if character not in CHARACTER_MODE_MAP:

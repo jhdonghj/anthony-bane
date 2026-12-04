@@ -41,7 +41,7 @@ build/libsts2_infer.so: cpp/src/infer_c_api.cpp $(HEADERS)
 	@mkdir -p build
 	$(CXX) $(SO_FLAGS) $< -o $@.tmp && mv -f $@.tmp $@
 
-tests: build/test_sim_audit build/test_env_and_pools build/test_env_unit build/test_search_unit build/test_silent build/test_wiki_audit_fixes
+tests: build/test_sim_audit build/test_env_and_pools build/test_env_unit build/test_search_unit build/test_silent build/test_fool build/test_wiki_audit_fixes
 
 build/test_sim_audit: cpp/tests/test_sim_audit.cpp $(HEADERS)
 	@mkdir -p build
@@ -63,6 +63,10 @@ build/test_silent: cpp/tests/test_silent.cpp $(HEADERS)
 	@mkdir -p build
 	$(CXX) $(BASE_FLAGS) $< -o $@.tmp && mv -f $@.tmp $@
 
+build/test_fool: cpp/tests/test_fool.cpp $(HEADERS)
+	@mkdir -p build
+	$(CXX) $(BASE_FLAGS) $< -o $@.tmp && mv -f $@.tmp $@
+
 build/test_wiki_audit_fixes: cpp/tests/test_wiki_audit_fixes.cpp $(HEADERS)
 	@mkdir -p build
 	$(CXX) $(BASE_FLAGS) $< -o $@.tmp && mv -f $@.tmp $@
@@ -73,12 +77,14 @@ test: tests
 	./build/test_env_unit
 	./build/test_search_unit
 	./build/test_silent
+	./build/test_fool
 	./build/test_wiki_audit_fixes
 
 test-py: libs tests
 	$(PYTHON) tests/test_e2e_stack.py
 	$(PYTHON) tests/test_native_infer.py
 	$(PYTHON) tests/test_silent_e2e.py
+	$(PYTHON) tests/test_fool_e2e.py
 
 test-all: test test-py
 

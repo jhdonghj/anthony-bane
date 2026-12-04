@@ -307,6 +307,28 @@ public static unsafe partial class E2Ev3ModAdvisor
         public fixed byte nightmare_copies[8];
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct LiveFoolExtra
+    {
+        public byte arrow_slots_total;
+        public byte arrow_slots_avail;
+        public byte wah_started_turn;
+        public byte cho_started_turn;
+        public byte ki_started_turn;
+        public byte fool_turn_flags;
+        public byte encore_played_since;
+        public byte ennui_sadness_amt;
+        public byte orb_slot_count;
+        public byte orb_count;
+        public fixed byte enemy_impaled_arrows[6];
+        public fixed byte enemy_impaled_hit_ctr[6];
+        public fixed byte orb_types[10];
+        public fixed short orb_charges[10];
+        public fixed short deck_misc[80];
+        public byte sadness_generated_combat;
+        public fixed byte _pad[3];
+    }
+
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern int e2e_v3_live_v31_extra_size();
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
@@ -315,6 +337,10 @@ public static unsafe partial class E2Ev3ModAdvisor
     static extern int e2e_v3_live_silent_extra_size();
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern void e2e_v3_set_silent_extra(IntPtr runState, ref LiveSilentExtra extra);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v3_live_fool_extra_size();
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v3_set_fool_extra(IntPtr runState, ref LiveFoolExtra extra);
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern int e2e_v2_get_deck_group(IntPtr runState, int groupIdx, out int outCardId, out int outUpgraded, out int outEnchId, out int outEnchAmt, out int outCount, out int outFirstDeckIdx);
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
@@ -470,6 +496,10 @@ public static unsafe partial class E2Ev3ModAdvisor
             {
                 int cost = c.EnergyCost.GetWithModifiers(CostModifiers.Local);
                 return (short)Math.Clamp(cost - 1, 0, 20);
+            }
+            if (c is MegaCrit.Sts2.Core.Models.Cards.ShowOff so)
+            {
+                return (short)Math.Clamp(so.IncreasedAim, 0, 30000);
             }
             if (entry == "GOLD_AXE")
             {
@@ -906,9 +936,11 @@ public static unsafe partial class E2Ev3ModAdvisor
                 e2e_v2_set_combat_extra(rsPtr, histLastAtk, manualCp, paelsCd, fakeFlower, fakeTea, pollCore, dHand, dDraw, dDisc);
             }
 
-            // Sync Silent character flag, Silent combat counters, Sly masks, Nightmare queued cards, and FULL untruncated powers!
+            // Sync character flag (0=Ironclad, 1=Silent, 2=Fool), Silent combat counters, Sly masks, Nightmare queued cards, and FULL untruncated powers!
             LiveSilentExtra sx = default;
-            sx.character = string.Equals(me.Character?.Id.Entry, "SILENT", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            sx.character = string.Equals(me.Character?.Id.Entry, "SILENT", StringComparison.OrdinalIgnoreCase)
+                ? 1
+                : (string.Equals(me.Character?.Id.Entry, "FOOL", StringComparison.OrdinalIgnoreCase) ? 2 : 0);
             if (cb != IntPtr.Zero && liveCs != null && me.PlayerCombatState is { } pcsS)
             {
                 var csS = liveCs;
@@ -1014,6 +1046,147 @@ public static unsafe partial class E2Ev3ModAdvisor
                 }
             }
             e2e_v3_set_silent_extra(rsPtr, ref sx);
+
+            // Sync Fool combat & deck-misc extra state (arrows, melodies, orbs, impaled, lullaby/yah/baton/encore/ennui, ShowOff misc)
+            LiveFoolExtra fx = default;
+            for (int di = 0; di < me.Deck.Cards.Count && di < 80; di++)
+            {
+                fx.deck_misc[di] = CardMiscOf(me.Deck.Cards[di], 0);
+            }
+            if (cb != IntPtr.Zero && liveCs != null && me.PlayerCombatState is { } pcsF)
+            {
+                var csF = liveCs;
+                fx.arrow_slots_total = (byte)Math.Clamp(pcsF.Arrows.Count, 0, 20);
+                fx.arrow_slots_avail = (byte)Math.Clamp(pcsF.AvailableArrowCount, 0, 20);
+
+                int wahT = 0, choT = 0, kiT = 0, sadGen = 0;
+                foreach (var h in CombatManager.Instance.History.Entries)
+                {
+                    if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayStartedEntry cpsF &&
+                        cpsF.CardPlay.Card.Owner == me && cpsF.HappenedThisTurn(csF))
+                    {
+                        var ccF = cpsF.CardPlay.Card;
+                        if (ccF.Tags.Contains(CardTag.Wah)) wahT++;
+                        if (ccF.Tags.Contains(CardTag.Cho)) choT++;
+                        if (ccF.Tags.Contains(CardTag.Ki)) kiT++;
+                    }
+                    else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardGeneratedEntry cgF &&
+                             cgF.Card.Id.Entry == "SADNESS" && (cgF.Creator == me || cgF.Card.Owner == me))
+                    {
+                        sadGen++;
+                    }
+                }
+                fx.wah_started_turn = (byte)Math.Clamp(wahT, 0, 255);
+                fx.cho_started_turn = (byte)Math.Clamp(choT, 0, 255);
+                fx.ki_started_turn = (byte)Math.Clamp(kiT, 0, 255);
+                fx.sadness_generated_combat = (byte)Math.Clamp(sadGen, 0, 255);
+
+                byte ftf = 0;
+                foreach (var pw in me.Creature.Powers)
+                {
+                    if (pw is MegaCrit.Sts2.Core.Models.Powers.LullabyPower lp)
+                    {
+                        var lf = lp.GetType().GetField("_proccdThisTurn", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                        if (lf != null && lf.GetValue(lp) is bool lb && lb) ftf |= 1;
+                    }
+                    else if (pw is MegaCrit.Sts2.Core.Models.Powers.YahPower yp)
+                    {
+                        try
+                        {
+                            object? ydata = PowerInternalDataField?.GetValue(yp);
+                            if (ydata != null)
+                            {
+                                var tf = ydata.GetType().GetField("triggeredThisTurn", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                if (tf != null && tf.GetValue(ydata) is bool tb && tb) ftf |= 2;
+                            }
+                        }
+                        catch { }
+                    }
+                    else if (pw is MegaCrit.Sts2.Core.Models.Powers.EncorePower ep)
+                    {
+                        try
+                        {
+                            object? edata = PowerInternalDataField?.GetValue(ep);
+                            if (edata != null)
+                            {
+                                var nf = edata.GetType().GetField("numberOfCardsPlayedSinceApplied", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                if (nf != null && nf.GetValue(edata) is int played)
+                                    fx.encore_played_since = (byte)Math.Clamp(played, 0, 255);
+                            }
+                        }
+                        catch { }
+                    }
+                    else if (pw is MegaCrit.Sts2.Core.Models.Powers.EnnuiPower enp)
+                    {
+                        if (enp.DynamicVars.TryGetValue("Cards", out var cv))
+                            fx.ennui_sadness_amt = (byte)Math.Clamp((int)Math.Round(cv.BaseValue), 0, 255);
+                    }
+                }
+                foreach (var rel in me.Relics)
+                {
+                    if (rel is MegaCrit.Sts2.Core.Models.Relics.ConductorsBaton cbRel)
+                    {
+                        var bf = cbRel.GetType().GetField("_triggeredThisTurn", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                        if (bf != null && bf.GetValue(cbRel) is bool btb && btb) ftf |= 4;
+                    }
+                }
+                fx.fool_turn_flags = ftf;
+
+                if (pcsF.OrbQueue != null)
+                {
+                    fx.orb_slot_count = (byte)Math.Clamp(pcsF.OrbQueue.Capacity, 0, 10);
+                    int oc = 0;
+                    foreach (var orb in pcsF.OrbQueue.Orbs)
+                    {
+                        if (oc >= 10) break;
+                        byte ot = 0;
+                        short chg = 0;
+                        if (orb is MegaCrit.Sts2.Core.Models.Orbs.LightningOrb) { ot = 1; chg = 0; }
+                        else if (orb is MegaCrit.Sts2.Core.Models.Orbs.FrostOrb) { ot = 2; chg = 0; }
+                        else if (orb is MegaCrit.Sts2.Core.Models.Orbs.DarkOrb dorb)
+                        {
+                            ot = 3;
+                            var evf = dorb.GetType().GetField("_evokeVal", BindingFlags.Instance | BindingFlags.NonPublic);
+                            chg = (short)Math.Clamp((int)Math.Round(evf?.GetValue(dorb) is decimal dv ? dv : dorb.EvokeVal), 0, 30000);
+                        }
+                        else if (orb is MegaCrit.Sts2.Core.Models.Orbs.PlasmaOrb) { ot = 4; chg = 0; }
+                        else if (orb is MegaCrit.Sts2.Core.Models.Orbs.GlassOrb gorb)
+                        {
+                            ot = 5;
+                            var pvf = gorb.GetType().GetField("_passiveVal", BindingFlags.Instance | BindingFlags.NonPublic);
+                            chg = (short)Math.Clamp((int)Math.Round(pvf?.GetValue(gorb) is decimal pv ? pv : gorb.PassiveVal), 0, 30000);
+                        }
+                        if (ot > 0)
+                        {
+                            fx.orb_types[oc] = ot;
+                            fx.orb_charges[oc] = chg;
+                            oc++;
+                        }
+                    }
+                    fx.orb_count = (byte)oc;
+                }
+
+                bool filterDeadF = csF.Enemies.Count > 6;
+                int neiF = 0;
+                foreach (var crE in csF.Enemies)
+                {
+                    if (neiF >= 6) break;
+                    if (filterDeadF && !crE.IsAlive &&
+                        crE.Monster is not MegaCrit.Sts2.Core.Models.Monsters.TestSubject &&
+                        crE.Monster is not MegaCrit.Sts2.Core.Models.Monsters.DecimillipedeSegment)
+                        continue;
+                    foreach (var pw in crE.Powers)
+                    {
+                        if (pw is MegaCrit.Sts2.Core.Models.Powers.ImpaledPower ip)
+                        {
+                            fx.enemy_impaled_arrows[neiF] = (byte)Math.Clamp(ip.Arrows.Count, 0, 250);
+                            fx.enemy_impaled_hit_ctr[neiF] = (byte)Math.Clamp(ip.HitCounter, 0, 10);
+                        }
+                    }
+                    neiF++;
+                }
+            }
+            e2e_v3_set_fool_extra(rsPtr, ref fx);
         }
         catch { }
     }

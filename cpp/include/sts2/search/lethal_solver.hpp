@@ -11,9 +11,10 @@ namespace sts2::search {
 //     so FEED (+MaxHP/+HP) and NOT_YET (+10/+13 HP) are ALWAYS preserved!
 // ============================================================================
 struct LethalScoreV3 {
-    int32_t value = -1000000;      // final_hp + 3 * max_hp_gain + 15 * the_hunt_gain
+    int32_t value = -1000000;      // final_hp + 3 * max_hp_gain + 15 * the_hunt_gain + 5 * showoff_gain
     int32_t max_hp_gain = 0;       // FEED fatal max HP gained
     int32_t the_hunt_gain = 0;     // THE_HUNT fatal extra Rare card rewards earned
+    int32_t showoff_gain = 0;      // SHOW_OFF fatal permanent Aim gained
     int32_t final_hp = -1000000;   // Exact post-combat player HP (incl. NOT_YET, FEED, BurningBlood, MeatOnTheBone)
     int32_t neg_self_dmg = 0;      // -(raw self damage cards / HP lost)
     int32_t neg_depth = 0;         // Prefer shorter clean lethal sequence on exact tie
@@ -22,6 +23,7 @@ struct LethalScoreV3 {
         if (value != o.value) return value > o.value;
         if (the_hunt_gain != o.the_hunt_gain) return the_hunt_gain > o.the_hunt_gain;
         if (max_hp_gain != o.max_hp_gain) return max_hp_gain > o.max_hp_gain;
+        if (showoff_gain != o.showoff_gain) return showoff_gain > o.showoff_gain;
         if (final_hp != o.final_hp) return final_hp > o.final_hp;
         if (neg_self_dmg != o.neg_self_dmg) return neg_self_dmg > o.neg_self_dmg;
         return neg_depth > o.neg_depth;
@@ -31,18 +33,16 @@ struct LethalScoreV3 {
 inline bool is_self_dmg_card(CardId cid) noexcept {
     return cid == CardId::HEMOKINESIS || cid == CardId::BLOODLETTING ||
            cid == CardId::BREAKTHROUGH || cid == CardId::BLOOD_WALL ||
-           cid == CardId::BRAND || cid == CardId::OFFERING || cid == CardId::BRIGHTEST_FLAME;
+           cid == CardId::BRAND || cid == CardId::OFFERING || cid == CardId::BRIGHTEST_FLAME ||
+           cid == CardId::THE_HANGED_MAN;
 }
 
 inline bool is_vuln_card(CardId cid) noexcept {
     return cid == CardId::BASH || cid == CardId::SHOCKWAVE || cid == CardId::UPPERCUT ||
-           cid == CardId::THUNDERCLAP || cid == CardId::TREMBLE || cid == CardId::TAUNT ||
-           cid == CardId::SQUASH || cid == CardId::BREAK_ID || cid == CardId::ASSASSINATE ||
-           cid == CardId::EXPOSE;
-}
-
-inline bool is_vuln_payoff_card(CardId cid) noexcept {
-    return cid == CardId::MOLTEN_FIST || cid == CardId::DOMINATE;
+           cid == CardId::THUNDERCLAP || cid == CardId::TREMBLE || cid == CardId::DOMINATE ||
+           cid == CardId::BREAK_ID || cid == CardId::ASSASSINATE || cid == CardId::EXPOSE ||
+           cid == CardId::WAH_TOUCH || cid == CardId::HOBBLING_SHOT || cid == CardId::UPROOT ||
+           cid == CardId::NAIL || cid == CardId::THE_EMPRESS;
 }
 
 inline int lethal_move_priority(const CombatState& s, int hand_idx) noexcept {
@@ -51,13 +51,19 @@ inline int lethal_move_priority(const CombatState& s, int hand_idx) noexcept {
     const CardType ct = get_effective_card_type(c, m);
     if (c.id == CardId::NOT_YET && s.player.hp < s.player.max_hp) return 100;
     if (c.id == CardId::BLOODLETTING || c.id == CardId::LUMINESCE || c.id == CardId::PRODUCTION || c.id == CardId::FORGOTTEN_RITUAL ||
-        c.id == CardId::ADRENALINE || c.id == CardId::TACTICIAN) return 90;
-    if (c.id == CardId::FEED || c.id == CardId::THE_HUNT) return 85;
+        c.id == CardId::ADRENALINE || c.id == CardId::TACTICIAN ||
+        c.id == CardId::JOY || c.id == CardId::THE_EMPEROR || c.id == CardId::EPIC_RETRIEVAL ||
+        c.id == CardId::RECALL || c.id == CardId::UPROOT || c.id == CardId::WREST || c.id == CardId::BOW_SMACK) return 90;
+    if (c.id == CardId::FEED || c.id == CardId::THE_HUNT || c.id == CardId::SHOW_OFF) return 85;
     if (is_vuln_card(c.id)) return 80;
     if (ct == CT_POWER) return 75;
     if (c.id == CardId::ONE_TWO_PUNCH || c.id == CardId::RAGE || c.id == CardId::APOTHEOSIS ||
         c.id == CardId::BURST || c.id == CardId::BLADE_DANCE || c.id == CardId::KNIFE_TRAP ||
-        c.id == CardId::OUTBREAK || c.id == CardId::CLOAK_AND_DAGGER || c.id == CardId::STORM_OF_STEEL) return 72;
+        c.id == CardId::OUTBREAK || c.id == CardId::CLOAK_AND_DAGGER || c.id == CardId::STORM_OF_STEEL ||
+        c.id == CardId::NOCK || c.id == CardId::QUIETUS || c.id == CardId::BRACE ||
+        c.id == CardId::KI_VERSE || c.id == CardId::DISLIKE_YOU || c.id == CardId::JUDGEMENT ||
+        c.id == CardId::CODA || c.id == CardId::TIMBER || c.id == CardId::HEAVY_SHOT ||
+        c.id == CardId::SKY_SHOT || c.id == CardId::DIVINE_SHOT || c.id == CardId::THE_SHOT) return 72;
     if (ct == CT_ATTACK) return 65;
     if (m.base_blk > 0 || m.upg_blk > 0) return 45;
     return 30;
@@ -79,15 +85,29 @@ inline int32_t solve_deterministic_lethal_1turn(
     bool any_playable = false;
     bool has_feed_in_hand = false;
     bool has_hunt_in_hand = false;
+    bool has_showoff_in_hand = false;
     bool has_heal_in_hand = false;
     for (int h = 0; h < root.player.hand.count; ++h) {
         const CardInstance& hc = root.player.hand.cards[h];
         if (hc.id == CardId::FEED) has_feed_in_hand = true;
         if (hc.id == CardId::THE_HUNT) has_hunt_in_hand = true;
+        if (hc.id == CardId::SHOW_OFF) has_showoff_in_hand = true;
         if (hc.id == CardId::NOT_YET && root.player.hp < root.player.max_hp) has_heal_in_hand = true;
         if (can_play_card_untargeted(root, h)) any_playable = true;
     }
     if (!any_playable) return -1;
+
+    auto sum_showoff_misc = [](const CombatState& cs) noexcept -> int32_t {
+        int32_t tot = 0;
+        auto scan = [&](const auto& pile) {
+            for (int i = 0; i < pile.count; ++i) {
+                if (pile.cards[i].id == CardId::SHOW_OFF) tot += pile.cards[i].misc;
+            }
+        };
+        scan(cs.player.hand); scan(cs.player.draw); scan(cs.player.discard); scan(cs.player.exhaust);
+        return tot;
+    };
+    const int32_t root_showoff_misc = has_showoff_in_hand ? sum_showoff_misc(root) : 0;
 
     // Upper bound on post-combat HP without playing NOT_YET or FEED (for fast optimal early-exit)
     int32_t post_heal_ub = 0;
@@ -218,11 +238,13 @@ inline int32_t solve_deterministic_lethal_1turn(
                 const int32_t sd = self_dmg_cnt + (is_self_dmg_card(played_card.id) ? 1 : 0);
                 const int32_t mhp_gain = static_cast<int32_t>(nxt.player.max_hp) - root_max_hp;
                 const int32_t hunt_gain = std::max<int32_t>(0, static_cast<int32_t>(nxt.player.powers.get(PowerId::THE_HUNT_POWER)) - root_hunt);
+                const int32_t so_gain = has_showoff_in_hand ? std::max<int32_t>(0, sum_showoff_misc(nxt) - root_showoff_misc) : 0;
                 const int32_t fhp = static_cast<int32_t>(nxt.player.hp);
                 LethalScoreV3 sc{};
-                sc.value = fhp + 3 * mhp_gain + 15 * hunt_gain;
+                sc.value = fhp + 3 * mhp_gain + 15 * hunt_gain + 5 * so_gain;
                 sc.max_hp_gain = mhp_gain;
                 sc.the_hunt_gain = hunt_gain;
+                sc.showoff_gain = so_gain;
                 sc.final_hp = fhp;
                 sc.neg_self_dmg = -sd;
                 sc.neg_depth = -(depth + 1);
@@ -232,9 +254,10 @@ inline int32_t solve_deterministic_lethal_1turn(
                     found = true;
                     best_score = sc;
                     best_first_act = fa;
-                    // Fast optimal early exit when no FEED/THE_HUNT/NOT_YET reward can improve further and 0 HP lost
+                    // Fast optimal early exit when no FEED/THE_HUNT/SHOW_OFF/NOT_YET reward can improve further and 0 HP lost
                     if ((!has_feed_in_hand || mhp_gain > 0) &&
                         (!has_hunt_in_hand || hunt_gain > 0) &&
+                        (!has_showoff_in_hand || so_gain > 0) &&
                         (!has_heal_in_hand || fhp >= nxt.player.max_hp) &&
                         fhp >= clean_hp_target && sd == 0) {
                         early_stop = true;

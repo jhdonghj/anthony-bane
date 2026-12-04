@@ -29,19 +29,26 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
     if (c.done || c.choice.mode != CHOICE_NONE || c.player.hand.count <= 0) return false;
     int32_t total_ehp = 0;
     bool any_vuln = false;
+    bool any_dislike = false;
     for (int e = 0; e < c.num_enemies && e < MAX_ENEMIES; ++e) {
         const EnemyState& en = c.enemies[e];
         if (!en.alive || (en.flags & EF_REVIVING)) continue;
         total_ehp += static_cast<int32_t>(en.hp) + static_cast<int32_t>(en.block);
         if (en.powers.get(PowerId::VULNERABLE_POWER) > 0) any_vuln = true;
+        if (en.powers.get(PowerId::DISLIKE_YOU_POWER) > 0) any_dislike = true;
     }
     if (total_ehp <= 0) return false;
 
     const int32_t str = std::max<int32_t>(0, c.player.powers.get(PowerId::STRENGTH_POWER));
     const int32_t acc = std::max<int32_t>(0, c.player.powers.get(PowerId::ACCURACY_POWER));
+    const int32_t aim = std::max<int32_t>(0, c.player.powers.get(PowerId::AIM_POWER));
+    const int32_t quietus = std::max<int32_t>(0, c.player.powers.get(PowerId::QUIETUS_POWER));
+    const int32_t honing = std::max<int32_t>(0, c.player.powers.get(PowerId::HONING_POWER));
+    const int32_t serrated = std::max<int32_t>(0, c.player.powers.get(PowerId::SERRATED_ARROWS_POWER));
     bool any_playable = false;
     bool has_vuln_card = any_vuln;
-    bool has_burst = (c.player.powers.get(PowerId::BURST_POWER) > 0);
+    bool has_burst = (c.player.powers.get(PowerId::BURST_POWER) > 0 || c.player.powers.get(PowerId::KI_VERSE_POWER) > 0 ||
+                      quietus > 0 || honing > 0 || serrated > 0 || any_dislike);
     bool has_high_burst_card = false;
     int32_t dmg_ub = 24; // cushion for relics/powers (Panache/LetterOpener/Tingsha/Thorns/etc.)
 
@@ -50,19 +57,28 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
         if (can_play_card_untargeted(c, h)) any_playable = true;
         const CardId cid = hc.id;
         if (search::is_vuln_card(cid)) has_vuln_card = true;
-        if (cid == CardId::BURST || cid == CardId::ONE_TWO_PUNCH) has_burst = true;
+        if (cid == CardId::BURST || cid == CardId::ONE_TWO_PUNCH || cid == CardId::KI_VERSE ||
+            cid == CardId::QUIETUS || cid == CardId::DISLIKE_YOU) has_burst = true;
         if (cid == CardId::GRAND_FINALE || cid == CardId::FINISHER || cid == CardId::SKEWER ||
             cid == CardId::MURDER || cid == CardId::FLECHETTES || cid == CardId::OUTBREAK ||
             cid == CardId::STORM_OF_STEEL || cid == CardId::KNIFE_TRAP || cid == CardId::BLADE_DANCE ||
             cid == CardId::WHIRLWIND || cid == CardId::BODY_SLAM || cid == CardId::FIEND_FIRE ||
-            cid == CardId::THE_HUNT || cid == CardId::FEED) {
+            cid == CardId::THE_HUNT || cid == CardId::FEED ||
+            cid == CardId::JUDGEMENT || cid == CardId::HEAVY_SHOT || cid == CardId::RAIN_SHOT ||
+            cid == CardId::WAH_SYMPHONY || cid == CardId::WAH_HAMMER ||
+            cid == CardId::ANGUISH || cid == CardId::TIMBER || cid == CardId::CODA ||
+            cid == CardId::REPEAT_SHOT || cid == CardId::MELODIC_SHOT || cid == CardId::SKY_SHOT ||
+            cid == CardId::DIVINE_SHOT || cid == CardId::THE_TOWER || cid == CardId::THE_SHOT ||
+            cid == CardId::THE_MOON || cid == CardId::CHO_CHORUS || cid == CardId::SHOW_OFF) {
             has_high_burst_card = true;
         }
         const CardMeta m = get_card_meta(cid);
         const CardType ct = get_effective_card_type(hc, m);
         if (ct == CT_ATTACK) {
             int32_t bd = std::max<int32_t>({static_cast<int32_t>(m.base_dmg), static_cast<int32_t>(m.upg_dmg), 12});
-            dmg_ub += (bd + str + acc) * 3;
+            int32_t aim_b = is_shoot_card(cid) ? (cid == CardId::HEAVY_SHOT ? aim * 4 : aim) : 0;
+            int32_t q_mult = is_shoot_card(cid) ? std::max<int32_t>(1, quietus) : 1;
+            dmg_ub += (bd + str + acc + aim_b) * 3 * q_mult;
         } else {
             dmg_ub += 28;
         }
@@ -126,6 +142,8 @@ STS2_API E2Ev3VectorEnv* e2e_v3_vec_create(
     v->combat_lethal_active.assign(n, 0);
     v->last_lethal_overridden.assign(n, 0);
     v->last_lethal_found.assign(n, 0);
+    v->full_combat_start_hp.assign(n, 80);
+    v->full_combat_start_max_hp.assign(n, 80);
     v->seeds.resize(n);
     v->ascension = static_cast<uint8_t>(std::clamp(ascension, 0, 10));
     v->auto_reset = auto_reset ? 1 : 0;
@@ -166,7 +184,7 @@ STS2_API void e2e_v3_vec_set_curriculum(
 
 STS2_API void e2e_v3_vec_set_character(E2Ev3VectorEnv* v, int32_t character_mode) {
     if (!v) return;
-    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 2));
+    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 4));
     for (int p = 0; p < 4; ++p) {
         v->pools[p].cursor = 0;
         v->pools[p].count = 0;
@@ -204,6 +222,11 @@ STS2_API void e2e_v3_vec_get_last_lethal_flags(E2Ev3VectorEnv* v, uint8_t* out_o
     const size_t n = v->envs.size();
     if (out_overridden) std::memcpy(out_overridden, v->last_lethal_overridden.data(), n);
     if (out_found)      std::memcpy(out_found,      v->last_lethal_found.data(),      n);
+}
+
+STS2_API void e2e_v3_vec_set_dense_reward(E2Ev3VectorEnv* v, int32_t enabled) {
+    if (!v) return;
+    v->dense_reward_shaping = enabled ? 1 : 0;
 }
 
 STS2_API void e2e_v3_vec_reset_all(E2Ev3VectorEnv* v, uint64_t base_seed) {
@@ -322,6 +345,7 @@ STS2_API void e2e_v3_vec_step_batch(
 
             const uint8_t prev_phase = r.phase;
             const uint8_t prev_prac  = r.is_combat_practice;
+            const uint8_t prev_room_type = r.current_room_type;
             const int8_t  cur_pool   = v->practice_pool_id[i];
 
             uint8_t l_found = 0;
@@ -409,8 +433,35 @@ STS2_API void e2e_v3_vec_step_batch(
                 }
             }
 
+            float rew_m_final = sres.rew_mile;
+            if (v->dense_reward_shaping && !prev_prac) {
+                if (sres.combat_ended && sres.combat_won) {
+                    if (prev_room_type == MPT_ELITE) {
+                        rew_m_final += 0.08f; // SpireNet +0.02 scaled 4x to match Win=+4.0
+                    }
+                    const int16_t end_hp = sres.combat_end_hp;
+                    const int16_t end_mhp = std::max<int16_t>(1, sres.combat_end_max_hp);
+                    const float sf = std::clamp(
+                        static_cast<float>(v->full_combat_start_hp[i]) /
+                        static_cast<float>(std::max<int16_t>(1, v->full_combat_start_max_hp[i])),
+                        0.0f, 1.0f);
+                    const float ef = std::clamp(
+                        static_cast<float>(std::max<int16_t>(0, end_hp)) / static_cast<float>(end_mhp),
+                        0.0f, 1.0f);
+                    const float df = ef - sf;
+                    rew_m_final += (df < 0.0f) ? (0.40f * df) : (0.20f * df);
+                }
+                if (r.done && !r.won) {
+                    rew_m_final -= 0.40f; // SpireNet -0.10 scaled 4x to match Win=+4.0
+                }
+            }
+            if (!r.done && r.phase == PHASE_COMBAT && (prev_phase != PHASE_COMBAT || sres.combat_ended)) {
+                v->full_combat_start_hp[i] = r.combat.player.hp;
+                v->full_combat_start_max_hp[i] = std::max<int16_t>(1, r.combat.player.max_hp);
+            }
+
             rewards_win[i]          = sres.rew_win;
-            rewards_mile[i]         = sres.rew_mile;
+            rewards_mile[i]         = rew_m_final;
             dones[i]                = r.done;
             wons[i]                 = r.won;
             was_practice[i]         = (prev_prac > 0) ? 1 : 0;

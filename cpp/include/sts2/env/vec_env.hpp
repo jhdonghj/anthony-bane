@@ -80,12 +80,15 @@ struct E2Ev3VectorEnv {
     std::vector<uint8_t>  combat_lethal_active;
     std::vector<uint8_t>  last_lethal_overridden;
     std::vector<uint8_t>  last_lethal_found;
+    std::vector<int16_t>  full_combat_start_hp;
+    std::vector<int16_t>  full_combat_start_max_hp;
 
     std::vector<uint64_t> seeds;
     uint8_t ascension = 10;
     uint8_t auto_reset = 1;
     uint8_t emit_priv = 1;
     uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed
+    uint8_t dense_reward_shaping = 0; // 1=SpireNet-style permanent Elite/Death/Combat-HP dense shaping in rew_mile
     float   warmup_inject_prob = 0.0f;
     float   combat_practice_prob = 0.50f;
     float   lethal_assist_prob = 0.0f;
@@ -108,6 +111,8 @@ static inline uint8_t draw_lethal_active_bit(uint64_t seed_val, uint64_t salt, f
 static inline uint8_t resolve_env_character(uint8_t mode, uint64_t sd) noexcept {
     if (mode == 1) return CHAR_SILENT;
     if (mode == 2) return (sd & 1ULL) ? CHAR_SILENT : CHAR_IRONCLAD;
+    if (mode == 3) return CHAR_FOOL;
+    if (mode == 4) return static_cast<uint8_t>(sd % 3ULL); // 0=IC, 1=Silent, 2=Fool
     return CHAR_IRONCLAD;
 }
 
