@@ -45,16 +45,21 @@ public sealed class AdvisorOverlay
     Button? _hlBtn;
     Button? _mctsBtn;
     Button? _expandBtn;
-    Label? _winLbl;
-    ColorRect? _winBarFill;
+    HBoxContainer? _autoBar;
+    Button? _autoOffBtn;
+    Button? _autoCombatBtn;
+    Button? _autoGlobalBtn;
+    Label? _autoStatusLbl;
     Label? _statusLbl;
     Label? _footerLbl;
     readonly OptionRowUi[] _rows = new OptionRowUi[MaxRows];
 
     readonly SceneHighlighter _highlighter = new();
+    readonly CombatAutoPlayer _autoPlayer = new();
     SceneTree? _tree;
     bool _subscribed;
 
+    ulong _lastFrameMs;
     ulong _lastPollMs;
     ulong _lastEvalMs;
     bool _visible = true;
@@ -65,17 +70,21 @@ public sealed class AdvisorOverlay
 
     bool _dragging;
     Vector2 _dragOffset;
-    Vector2 _savedPos = new(18, 92);
+    Vector2 _savedPos = new(-1f, 92f);
+    bool _hasCustomPos;
+    bool _defaultRightPositioned;
     string _posFilePath = "";
 
-    float _prevVWin = -1f;
-    float _displayDelta = 0f;
-    int _lastRunHash = 0;
-
+    bool _prevF4;
+    bool _prevF5;
+    bool _prevF6;
+    bool _prevEsc;
     bool _prevF7;
     bool _prevF8;
     bool _prevF9;
     bool _prevF10;
+
+    static readonly FieldInfo? FHandSelected = typeof(NPlayerHand).GetField("_selectedCards", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 
     public bool IsAttached => _layer != null && GodotObject.IsInstanceValid(_layer);
 
@@ -110,7 +119,7 @@ public sealed class AdvisorOverlay
         _panel = new PanelContainer
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            Position = _savedPos,
+            Position = _hasCustomPos ? _savedPos : new Vector2(1500, 92),
             CustomMinimumSize = new Vector2(360, 0),
             Visible = false,
         };
@@ -184,40 +193,33 @@ public sealed class AdvisorOverlay
         _expandBtn = CreatePillButton("+全部", OnToggleExpand);
         headerHbox.AddChild(_expandBtn);
 
-        // --- Win Rate Row ---
-        var winRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        winRow.AddThemeConstantOverride("separation", 8);
-        mainVbox.AddChild(winRow);
+        // --- Auto-Play Mode Selector (Off / Combat Only / Global Auto) ---
+        _autoBar = new HBoxContainer
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = true,
+        };
+        _autoBar.AddThemeConstantOverride("separation", 6);
+        _autoOffBtn = CreatePillButton("不接管", () => OnSelectAutoMode(AutoPlayMode.Idle));
+        _autoCombatBtn = CreatePillButton("仅接管战斗", () => OnSelectAutoMode(AutoPlayMode.CombatAuto));
+        _autoGlobalBtn = CreatePillButton("全局接管", () => OnSelectAutoMode(AutoPlayMode.GlobalAuto));
+        _autoOffBtn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _autoCombatBtn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _autoGlobalBtn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _autoBar.AddChild(_autoOffBtn);
+        _autoBar.AddChild(_autoCombatBtn);
+        _autoBar.AddChild(_autoGlobalBtn);
+        mainVbox.AddChild(_autoBar);
 
-        _winLbl = new Label
+        _autoStatusLbl = new Label
         {
             Text = "",
             MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
         };
-        _winLbl.AddThemeColorOverride("font_color", new Color(0.85f, 0.92f, 0.98f));
-        _winLbl.AddThemeFontSizeOverride("font_size", 13);
-        winRow.AddChild(_winLbl);
-
-        var winBarTrack = new ColorRect
-        {
-            Color = new Color(0.16f, 0.20f, 0.28f, 0.90f),
-            CustomMinimumSize = new Vector2(80, 6),
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-        };
-        winRow.AddChild(winBarTrack);
-
-        _winBarFill = new ColorRect
-        {
-            Color = new Color(0.32f, 0.85f, 0.56f, 0.95f),
-            AnchorLeft = 0f,
-            AnchorTop = 0f,
-            AnchorBottom = 1f,
-            AnchorRight = 0.5f,
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-        };
-        winBarTrack.AddChild(_winBarFill);
+        _autoStatusLbl.AddThemeColorOverride("font_color", new Color(0.98f, 0.85f, 0.42f));
+        _autoStatusLbl.AddThemeFontSizeOverride("font_size", 12);
+        mainVbox.AddChild(_autoStatusLbl);
 
         // --- Status / Message Label (used for enemy turn / waiting / errors) ---
         _statusLbl = new Label
@@ -391,7 +393,12 @@ public sealed class AdvisorOverlay
 
     void OnToggleMcts()
     {
-        _mctsSims = _mctsSims == 0 ? 64 : 0;
+        _mctsSims = _mctsSims switch
+        {
+            0 => 32,
+            32 => 64,
+            _ => 0,
+        };
         _forceRefresh = true;
         _lastPollMs = 0;
         RefreshButtonLabels();
@@ -405,6 +412,51 @@ public sealed class AdvisorOverlay
         RefreshButtonLabels();
     }
 
+    void OnSelectAutoMode(AutoPlayMode mode)
+    {
+        _autoPlayer.SetMode(mode);
+        RefreshButtonLabels();
+    }
+
+    void OnAutoSingleStep()
+    {
+        _autoPlayer.RequestSingleStep();
+        RefreshButtonLabels();
+    }
+
+    void OnCycleAutoMode()
+    {
+        _autoPlayer.CycleMode();
+        RefreshButtonLabels();
+    }
+
+    static void ApplyModePillStyle(Button btn, bool active, Color activeBg, Color activeBorder, Color activeText)
+    {
+        var sb = new StyleBoxFlat
+        {
+            BgColor = active ? activeBg : new Color(0.14f, 0.18f, 0.27f, 0.85f),
+            BorderColor = active ? activeBorder : new Color(0.30f, 0.42f, 0.58f, 0.45f),
+            BorderWidthLeft = active ? 2 : 1,
+            BorderWidthRight = active ? 2 : 1,
+            BorderWidthTop = active ? 2 : 1,
+            BorderWidthBottom = active ? 2 : 1,
+            CornerRadiusTopLeft = 4,
+            CornerRadiusTopRight = 4,
+            CornerRadiusBottomLeft = 4,
+            CornerRadiusBottomRight = 4,
+            ContentMarginLeft = 6,
+            ContentMarginRight = 6,
+            ContentMarginTop = 3,
+            ContentMarginBottom = 3,
+        };
+        var hover = (StyleBoxFlat)sb.Duplicate();
+        hover.BgColor = active ? activeBg.Lightened(0.08f) : new Color(0.22f, 0.30f, 0.44f, 0.92f);
+        btn.AddThemeStyleboxOverride("normal", sb);
+        btn.AddThemeStyleboxOverride("hover", hover);
+        btn.AddThemeStyleboxOverride("pressed", hover);
+        btn.AddThemeColorOverride("font_color", active ? activeText : new Color(0.72f, 0.78f, 0.86f));
+    }
+
     void RefreshButtonLabels()
     {
         if (_hlBtn != null)
@@ -413,6 +465,38 @@ public sealed class AdvisorOverlay
             _mctsBtn.Text = _mctsSims > 0 ? $"MCTS:{_mctsSims}" : E2Ev3Loc.T("纯策略", "Policy");
         if (_expandBtn != null)
             _expandBtn.Text = _expanded ? E2Ev3Loc.T("-精简", "-Top3") : E2Ev3Loc.T("+全部", "+All");
+
+        var mode = _autoPlayer.Mode;
+        if (_autoOffBtn != null)
+        {
+            _autoOffBtn.Text = E2Ev3Loc.T("不接管", "Off");
+            ApplyModePillStyle(_autoOffBtn, mode == AutoPlayMode.Idle,
+                new Color(0.24f, 0.28f, 0.36f, 0.95f),
+                new Color(0.62f, 0.72f, 0.86f, 0.90f),
+                new Color(0.95f, 0.97f, 1.0f));
+        }
+        if (_autoCombatBtn != null)
+        {
+            _autoCombatBtn.Text = E2Ev3Loc.T("仅接管战斗", "Combat");
+            ApplyModePillStyle(_autoCombatBtn, mode == AutoPlayMode.CombatAuto,
+                new Color(0.12f, 0.30f, 0.44f, 0.95f),
+                new Color(0.38f, 0.82f, 1.0f, 0.95f),
+                new Color(0.65f, 0.95f, 1.0f));
+        }
+        if (_autoGlobalBtn != null)
+        {
+            _autoGlobalBtn.Text = E2Ev3Loc.T("全局接管", "Global");
+            ApplyModePillStyle(_autoGlobalBtn, mode == AutoPlayMode.GlobalAuto,
+                new Color(0.12f, 0.34f, 0.22f, 0.95f),
+                new Color(0.42f, 0.95f, 0.58f, 0.95f),
+                new Color(0.55f, 1.0f, 0.70f));
+        }
+        if (_autoStatusLbl != null && GodotObject.IsInstanceValid(_autoStatusLbl))
+        {
+            bool showSt = !string.IsNullOrEmpty(_autoPlayer.StatusText);
+            _autoStatusLbl.Visible = showSt;
+            if (showSt) _autoStatusLbl.Text = _autoPlayer.StatusText;
+        }
     }
 
     void OnHeaderGuiInput(InputEvent @event)
@@ -428,6 +512,7 @@ public sealed class AdvisorOverlay
             else if (_dragging)
             {
                 _dragging = false;
+                _hasCustomPos = true;
                 SaveCurrentPosition();
             }
         }
@@ -440,7 +525,19 @@ public sealed class AdvisorOverlay
             next.Y = Math.Clamp(next.Y, 4f, Math.Max(4f, vp.Y - 60f));
             _panel.Position = next;
             _savedPos = next;
+            _hasCustomPos = true;
         }
+    }
+
+    void EnsureDefaultRightPosition()
+    {
+        if (_hasCustomPos || _defaultRightPositioned || _panel == null || _root == null) return;
+        Vector2 vp = _root.GetViewportRect().Size;
+        if (vp.X < 400f) return;
+        float w = Math.Max(360f, _panel.Size.X);
+        _savedPos = new Vector2(Math.Max(18f, vp.X - w - 18f), 92f);
+        _panel.Position = _savedPos;
+        _defaultRightPositioned = true;
     }
 
     void LoadSavedPosition()
@@ -452,6 +549,7 @@ public sealed class AdvisorOverlay
             float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float y))
         {
             _savedPos = new Vector2(Math.Max(4f, x), Math.Max(4f, y));
+            _hasCustomPos = true;
         }
     }
 
@@ -468,10 +566,26 @@ public sealed class AdvisorOverlay
 
     void PollHotkeys()
     {
+        bool f4 = Input.IsKeyPressed(Key.F4);
+        bool f5 = Input.IsKeyPressed(Key.F5);
+        bool f6 = Input.IsKeyPressed(Key.F6);
+        bool esc = Input.IsKeyPressed(Key.Escape);
         bool f7 = Input.IsKeyPressed(Key.F7);
         bool f8 = Input.IsKeyPressed(Key.F8);
         bool f9 = Input.IsKeyPressed(Key.F9);
         bool f10 = Input.IsKeyPressed(Key.F10);
+
+        if (f4 && !_prevF4)
+            OnCycleAutoMode();
+        if (f5 && !_prevF5)
+            OnAutoSingleStep();
+        if (f6 && !_prevF6)
+            OnSelectAutoMode(_autoPlayer.Mode == AutoPlayMode.CombatAuto ? AutoPlayMode.Idle : AutoPlayMode.CombatAuto);
+        if (esc && !_prevEsc && _autoPlayer.Mode != AutoPlayMode.Idle)
+        {
+            _autoPlayer.Stop(E2Ev3Loc.T("已按 Esc 切回不接管", "Auto-play OFF (Esc)"));
+            RefreshButtonLabels();
+        }
 
         if (f7 && !_prevF7)
             OnToggleHighlight();
@@ -499,6 +613,10 @@ public sealed class AdvisorOverlay
             _lastPollMs = 0;
         }
 
+        _prevF4 = f4;
+        _prevF5 = f5;
+        _prevF6 = f6;
+        _prevEsc = esc;
         _prevF7 = f7;
         _prevF8 = f8;
         _prevF9 = f9;
@@ -584,6 +702,8 @@ public sealed class AdvisorOverlay
             {
                 hc.Add(hand.IsInCardSelection);
                 hc.Add((int)hand.CurrentMode);
+                if (hand.IsInCardSelection && FHandSelected?.GetValue(hand) is System.Collections.ICollection selCol)
+                    hc.Add(selCol.Count);
             }
         }
         else if (s.CurrentRoom is RestSiteRoom rsr)
@@ -601,13 +721,25 @@ public sealed class AdvisorOverlay
             hc.Add(NRestSiteRoom.Instance != null);
             hc.Add(NRestSiteRoom.Instance?.ProceedButton?.IsEnabled == true);
         }
-        else if (s.CurrentRoom is EventRoom)
+        else if (s.CurrentRoom is EventRoom evRoom)
         {
-            var localEv = RunManager.Instance.EventSynchronizer?.GetLocalEvent();
+            var localEv = RunManager.Instance.EventSynchronizer?.GetLocalEvent() ?? evRoom.LocalMutableEvent;
+            hc.Add(localEv?.GetType().Name ?? "");
             if (localEv?.CurrentOptions != null)
             {
                 hc.Add(localEv.CurrentOptions.Count);
                 foreach (var o in localEv.CurrentOptions) { hc.Add(o.TextKey); hc.Add(o.IsLocked); }
+            }
+            if (localEv is MegaCrit.Sts2.Core.Models.Events.FakeMerchant fmEv)
+            {
+                hc.Add(fmEv.StartedFight);
+                var finv = fmEv.Inventory ?? RunManager.Instance.MerchantSynchronizer?.GetLocalInventory();
+                hc.Add(finv != null);
+                if (finv != null)
+                {
+                    hc.Add(finv.AllEntries.Count);
+                    foreach (var e in finv.AllEntries) hc.Add(e.IsStocked);
+                }
             }
             try
             {
@@ -626,12 +758,20 @@ public sealed class AdvisorOverlay
         {
             hc.Add(NMerchantRoom.Instance?.Inventory?.IsOpen == true);
             var inv = RunManager.Instance.MerchantSynchronizer?.GetLocalInventory();
+            hc.Add(inv != null);
             if (inv != null)
+            {
+                hc.Add(inv.AllEntries.Count);
                 foreach (var e in inv.AllEntries) hc.Add(e.IsStocked);
+            }
         }
         else if (s.CurrentRoom is TreasureRoom)
         {
-            hc.Add(RunManager.Instance.TreasureRoomRelicSynchronizer?.CurrentRelics?.Count ?? 0);
+            hc.Add(RunManager.Instance?.TreasureRoomRelicSynchronizer?.CurrentRelics?.Count ?? 0);
+            var trNode = MegaCrit.Sts2.Core.Nodes.NRun.Instance?.TreasureRoom;
+            hc.Add(trNode != null);
+            hc.Add(E2Ev3ModAdvisor.IsTreasureChestUnopened(trNode));
+            hc.Add(trNode?.ProceedButton?.IsEnabled == true);
         }
         return hc.ToHashCode();
     }
@@ -641,30 +781,7 @@ public sealed class AdvisorOverlay
         for (int i = 0; i < MaxRows; i++) _rows[i].Box.Visible = false;
     }
 
-    void SetWinDisplay(float vWin)
-    {
-        if (_winLbl == null || _winBarFill == null) return;
-        if (vWin < 0f)
-        {
-            _winLbl.Text = E2Ev3Loc.T("规则建议", "Rule Advice");
-            _winLbl.AddThemeColorOverride("font_color", new Color(0.68f, 0.85f, 1.0f));
-            _winBarFill.AnchorRight = 0f;
-            return;
-        }
-
-        string deltaStr = "";
-        if (Math.Abs(_displayDelta) >= 0.005f)
-            deltaStr = _displayDelta > 0f ? $" (+{_displayDelta:P1})" : $" ({_displayDelta:P1})";
-
-        _winLbl.Text = E2Ev3Loc.T($"胜率 {vWin:P1}{deltaStr}", $"Win {vWin:P1}{deltaStr}");
-
-        Color winColor = vWin >= 0.65f
-            ? new Color(0.36f, 0.90f, 0.58f)
-            : (vWin >= 0.40f ? new Color(1.0f, 0.82f, 0.34f) : new Color(1.0f, 0.48f, 0.42f));
-        _winLbl.AddThemeColorOverride("font_color", winColor);
-        _winBarFill.Color = winColor;
-        _winBarFill.AnchorRight = Math.Clamp(vWin, 0.01f, 1.0f);
-    }
+    static Control? GetVisibleTopOverlay() => E2Ev3ModAdvisor.GetVisibleTopOverlay();
 
     void OnProcessFrame()
     {
@@ -677,6 +794,44 @@ public sealed class AdvisorOverlay
         }
 
         PollHotkeys();
+
+        ulong nowMs = Time.GetTicksMsec();
+        double dt = _lastFrameMs == 0 ? 0.016 : Math.Clamp((nowMs - _lastFrameMs) / 1000.0, 0.0, 0.25);
+        _lastFrameMs = nowMs;
+
+        // Tick global auto-player every frame (Combat + ALL Macro screens; works even if HUD is hidden via F8)
+        try
+        {
+            var runForAuto = RunManager.Instance?.DebugOnlyGetState();
+            bool inRunNow = runForAuto?.Players is { Count: > 0 };
+            if (_autoBar != null && GodotObject.IsInstanceValid(_autoBar))
+                _autoBar.Visible = inRunNow;
+
+            if (inRunNow && E2Ev3ModAdvisor.IsReady && runForAuto?.Players is { Count: > 0 } autoPlayers)
+            {
+                var meAuto = autoPlayers[0];
+                Control? topOvAuto = GetVisibleTopOverlay();
+                NPlayerHand? handAuto = (NCombatRoom.Instance ?? NEventRoom.Instance?.EmbeddedCombatRoom)?.Ui?.Hand;
+                if (_autoPlayer.Update(dt, runForAuto, meAuto, topOvAuto, handAuto, _mctsSims))
+                {
+                    _forceRefresh = true;
+                    _lastPollMs = 0;
+                    RefreshButtonLabels();
+                }
+            }
+            else if (_autoPlayer.Mode != AutoPlayMode.Idle)
+            {
+                _autoPlayer.Stop("");
+                RefreshButtonLabels();
+            }
+        }
+        catch (Exception exAuto)
+        {
+            GD.Print($"[Sts2CombatAI] AutoPlay exception: {exAuto}");
+            _autoPlayer.Stop(E2Ev3Loc.T($"托管异常: {exAuto.Message}", $"Auto-play error: {exAuto.Message}"));
+            RefreshButtonLabels();
+        }
+
         if (!_visible)
         {
             if (_panel.Visible) _panel.Visible = false;
@@ -687,7 +842,13 @@ public sealed class AdvisorOverlay
         // Smooth 60 FPS tracking for active in-scene highlights
         _highlighter.UpdateFrame();
 
-        ulong nowMs = Time.GetTicksMsec();
+        // Immediately refresh HUD on the exact frame a background MCTS search completes!
+        if (E2Ev3ModAdvisor.ConsumeFreshMctsFlag())
+        {
+            _forceRefresh = true;
+            _lastPollMs = 0;
+        }
+
         if (_lastPollMs != 0 && nowMs - _lastPollMs < 180) return;
         _lastPollMs = nowMs;
 
@@ -711,24 +872,14 @@ public sealed class AdvisorOverlay
             {
                 _panel.Visible = false;
                 _lastFingerprint = long.MinValue;
-                _prevVWin = -1f;
-                _displayDelta = 0f;
                 _highlighter.Clear();
                 return;
             }
 
-            // Reset win-rate delta when starting a new run
-            int runHash = HashCode.Combine(s.Players[0].Character?.Id.Entry ?? "", s.Rng?.StringSeed ?? "");
-            if (runHash != _lastRunHash)
-            {
-                _lastRunHash = runHash;
-                _prevVWin = -1f;
-                _displayDelta = 0f;
-            }
-
             _panel.Visible = true;
+            EnsureDefaultRightPosition();
             var me = s.Players[0];
-            Control? topOverlay = NOverlayStack.Instance?.Peek() as Control;
+            Control? topOverlay = GetVisibleTopOverlay();
             NPlayerHand? hand = (NCombatRoom.Instance ?? NEventRoom.Instance?.EmbeddedCombatRoom)?.Ui?.Hand;
             bool isPlayPhase = IsCombatPlayPhase(s);
 
@@ -744,7 +895,7 @@ public sealed class AdvisorOverlay
             string charStr = E2Ev3ModAdvisor.GetCharacterLabel(me);
 
             // Quiet mode during enemy turn in combat
-            if (CombatManager.Instance.IsInProgress && topOverlay == null && !isPlayPhase)
+            if (CombatManager.Instance?.IsInProgress == true && topOverlay == null && !isPlayPhase)
             {
                 _titleLbl.Text = $"{charStr} · {E2Ev3Loc.T("敌方回合", "Enemy Turn")}";
                 HideAllRows();
@@ -768,13 +919,6 @@ public sealed class AdvisorOverlay
                 return;
             }
 
-            if (res.VWin >= 0f)
-            {
-                if (_prevVWin >= 0f && Math.Abs(res.VWin - _prevVWin) >= 0.004f)
-                    _displayDelta = res.VWin - _prevVWin;
-                _prevVWin = res.VWin;
-            }
-            SetWinDisplay(res.VWin);
             _titleLbl.Text = $"{charStr} · {res.ScreenTag}";
 
             // Update in-scene highlights
@@ -791,7 +935,8 @@ public sealed class AdvisorOverlay
 
             _statusLbl.Visible = false;
             int totalOpts = Math.Min(MaxRows, res.Options.Count);
-            int limit = _expanded ? totalOpts : Math.Min(CompactMaxRows, totalOpts);
+            bool isRewardsScreen = topOverlay is MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen;
+            int limit = (_expanded || isRewardsScreen) ? totalOpts : Math.Min(CompactMaxRows, totalOpts);
             int shown = 0;
 
             for (int i = 0; i < MaxRows; i++)
@@ -800,8 +945,8 @@ public sealed class AdvisorOverlay
                 if (i < limit)
                 {
                     var o = res.Options[i];
-                    // In compact mode, hide low-probability (<2%) noise for non-primary rows
-                    if (!_expanded && i > 0 && o.Prob > 0f && o.Prob < CompactMinProb)
+                    // In compact mode, hide low-probability (<2%) noise for non-primary rows (never hide on Rewards screen)
+                    if (!_expanded && !isRewardsScreen && i > 0 && o.Prob > 0f && o.Prob < CompactMinProb)
                     {
                         row.Box.Visible = false;
                         continue;

@@ -43,7 +43,7 @@ namespace Sts2CombatAI;
 /// </summary>
 public sealed class SceneHighlighter
 {
-    static readonly BindingFlags BF = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+    const BindingFlags BF = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
     // Reflection caches verified against sts2.dll v0.114.0
     static readonly PropertyInfo? PMapPoint = typeof(NMapPoint).GetProperty("Point", BF);

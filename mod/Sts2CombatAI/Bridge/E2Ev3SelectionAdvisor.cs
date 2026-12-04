@@ -74,8 +74,8 @@ public static unsafe partial class E2Ev3ModAdvisor
     static readonly List<CardModel> _handList = new(16);
     static readonly List<Creature> _enemyList = new(8);
 
-    // Cached reflection for sts2.dll selection screens (zero per-frame lookup)
-    static readonly BindingFlags BF = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+    // Cached reflection for sts2.dll selection screens (const BindingFlags so partial-class static init order never sees 0!)
+    const BindingFlags BF = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
     static readonly FieldInfo? FGridCards = typeof(NCardGridSelectionScreen).GetField("_cards", BF);
     static readonly FieldInfo? FChooseCards = typeof(NChooseACardSelectionScreen).GetField("_cards", BF);
     static readonly FieldInfo? FChooseCanSkip = typeof(NChooseACardSelectionScreen).GetField("_canSkip", BF);
@@ -210,6 +210,20 @@ public static unsafe partial class E2Ev3ModAdvisor
                 return (FDeckEnchSelected?.GetValue(enchScr) as IEnumerable<CardModel>)?.Count() ?? 0;
             if (topOverlay is NDeckCardSelectScreen deckScr)
                 return (FDeckSelected?.GetValue(deckScr) as IEnumerable<CardModel>)?.Count() ?? 0;
+            if (topOverlay is MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen rewScr &&
+                FRewardsSet?.GetValue(rewScr) is MegaCrit.Sts2.Core.Rewards.RewardsSet rset && rset.Rewards != null)
+            {
+                int btnCnt = (FRewardsButtons?.GetValue(rewScr) as System.Collections.ICollection)?.Count ?? -1;
+                int skipCnt = (FRewardsSkippedButtons?.GetValue(rewScr) as System.Collections.ICollection)?.Count ?? -1;
+                int mask = rset.Rewards.Count * 97 + btnCnt * 31 + skipCnt * 7;
+                int bit = 1;
+                foreach (var rw in rset.Rewards)
+                {
+                    if (!rw.SuccessfullySelected) mask ^= bit;
+                    bit <<= 1;
+                }
+                return mask;
+            }
         }
         catch { }
         return 0;
@@ -217,14 +231,15 @@ public static unsafe partial class E2Ev3ModAdvisor
 
     static string CardLabel(CardModel c) => E2Ev3Loc.CardName(c);
 
-    static void SyncCombatIntoRun(RunState s, Player me, CombatState cs)
+    static void SyncCombatIntoRun(RunState s, Player me, CombatState cs, IntPtr targetRsPtr = default)
     {
+        if (targetRsPtr == IntPtr.Zero) targetRsPtr = _rsPtr;
         LiveSyncState cb = default;
         LiveSyncStateExt ext = default;
         FillCombat(s, me, cs, ref cb, ref ext, _handList, _enemyList);
         LiveRunSyncState r = default;
         FillRunBase(s, me, ref r, 0); // PHASE_COMBAT = 0
-        SyncLiveRun(_rsPtr, s, me, ref r, (IntPtr)(&cb), (IntPtr)(&ext));
+        SyncLiveRun(targetRsPtr, s, me, ref r, (IntPtr)(&cb), (IntPtr)(&ext));
     }
 
     /// <summary>
@@ -292,7 +307,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             return EvaluateCombatDiscover(s, me, cs, cards, selected, prefs.Cancelable || prefs.MinSelect == 0, ctx);
         }
 
-        // 4. Out-of-combat CardReward (3/4-pick-1 + Driftwood Reroll + PaelsWing / SingingBowl)
+        // 4. Out-of-combat CardReward (3/4-pick-1 + Driftwood Reroll + Skip / PaelsWing)
         if (topOverlay is NCardRewardSelectionScreen rewScr)
         {
             var opts = (FRewardOpts?.GetValue(rewScr) as IReadOnlyList<CardCreationResult>) ?? Array.Empty<CardCreationResult>();
@@ -300,7 +315,19 @@ public static unsafe partial class E2Ev3ModAdvisor
             var cards = opts.Select(o => o.Card).Where(c => c != null).ToList();
             bool canReroll = extra.Any(a => (a.OptionId ?? "").ToUpperInvariant().Contains("REROLL"));
             bool canSkip = extra.Count > 0;
-            return EvaluateCardOffersAnyCount(s, me, cards, Array.Empty<CardModel>(), canSkip, canReroll, 1, E2Ev3Loc.T("选牌奖励", "Card Reward"));
+            string? altSkipLabel = null;
+            foreach (var a in extra)
+            {
+                string oid = (a.OptionId ?? "").ToUpperInvariant();
+                if (oid.Contains("REROLL") || oid.Contains("SKIP")) continue;
+                string t = E2Ev3Loc.FormatLoc(a.Title);
+                if (!string.IsNullOrEmpty(t))
+                {
+                    altSkipLabel = E2Ev3Loc.T($"跳过 / {t}", $"Skip / {t}");
+                    break;
+                }
+            }
+            return EvaluateCardOffersAnyCount(s, me, cards, Array.Empty<CardModel>(), canSkip, canReroll, 1, E2Ev3Loc.T("选牌奖励", "Card Reward"), altSkipLabel);
         }
 
         // 5. Out-of-combat ChooseACard / SimpleCardSelect (BrainLeech 5-pick-1, RoomFullOfCheese 8-pick-2, etc.)
@@ -397,6 +424,15 @@ public static unsafe partial class E2Ev3ModAdvisor
         ActiveSelectContext? ctx,
         bool forceUpgrade = false)
     {
+        // If we have already selected MaxSelect cards (waiting for manual confirmation button),
+        // immediately recommend Confirm so neither HUD nor auto-play swaps/ping-pongs selected cards!
+        if (prefs.MaxSelect > 0 && alreadySelected.Count >= prefs.MaxSelect)
+        {
+            string confirmLbl = E2Ev3Loc.T("确认提交选择", "Confirm Selection");
+            return new AdviceResult(E2Ev3Loc.T("手牌选择", "Hand Choice"), -1f, confirmLbl,
+                new List<RankedOption> { new(confirmLbl, 100f, 1.0f, EnvActId: 310, IsSkipOrDone: true) });
+        }
+
         LiveSyncState cb = default;
         LiveSyncStateExt ext = default;
         FillCombat(s, me, cs, ref cb, ref ext, _handList, _enemyList);
@@ -477,6 +513,12 @@ public static unsafe partial class E2Ev3ModAdvisor
             if (filter != null && !filter(hc)) continue;
             chs.candidates[nCand++] = (byte)hi;
             candByHandIdx[hi] = hc;
+        }
+        if (nCand == 0 && (canFinish || alreadySelected.Count > 0))
+        {
+            string confirmLbl = E2Ev3Loc.T("确认提交选择", "Confirm Selection");
+            return new AdviceResult(E2Ev3Loc.HandChoiceModeTag(mode), -1f, confirmLbl,
+                new List<RankedOption> { new(confirmLbl, 100f, 1.0f, EnvActId: 310, IsSkipOrDone: true) });
         }
         if (canFinish && (mode == 5 || mode == 6 || prefs.MaxSelect > 1 || prefs.MinSelect == 0))
             chs.candidates[nCand++] = 0xFF;
@@ -702,7 +744,7 @@ public static unsafe partial class E2Ev3ModAdvisor
     public static AdviceResult EvaluateCardOffersAnyCount(
         RunState s, Player me,
         IReadOnlyList<CardModel> offers, IEnumerable<CardModel> alreadySelected,
-        bool canSkip, bool canReroll, int remainingPicks, string tag)
+        bool canSkip, bool canReroll, int remainingPicks, string tag, string? skipLabelOverride = null)
     {
         var selSet = new HashSet<CardModel>(alreadySelected, ReferenceEqualityComparer.Instance);
         var avail = offers.Where(c => !selSet.Contains(c)).ToList();
@@ -733,7 +775,7 @@ public static unsafe partial class E2Ev3ModAdvisor
                 else if (act == 411 && canReroll)
                     ranked.Add(new RankedOption(E2Ev3Loc.T("重随选牌", "Reroll Cards"), _candLogits[k], _candProbs[k], EnvActId: act, IsReroll: true));
                 else if (act == 123 && canSkip)
-                    ranked.Add(new RankedOption(E2Ev3Loc.T("跳过 / 献祭 / 歌颂碗", "Skip / Alternative"), _candLogits[k], _candProbs[k], EnvActId: act, IsSkipOrDone: true));
+                    ranked.Add(new RankedOption(skipLabelOverride ?? E2Ev3Loc.T("跳过", "Skip"), _candLogits[k], _candProbs[k], EnvActId: act, IsSkipOrDone: true));
             }
         }
         else
@@ -771,7 +813,7 @@ public static unsafe partial class E2Ev3ModAdvisor
                 }
             }
             if (canSkip)
-                ranked.Add(new RankedOption(E2Ev3Loc.T("跳过 / 完成", "Skip / Done"), 0f, 0f, EnvActId: 123, IsSkipOrDone: true));
+                ranked.Add(new RankedOption(skipLabelOverride ?? E2Ev3Loc.T("跳过", "Skip"), 0f, 0f, EnvActId: 123, IsSkipOrDone: true));
             NormalizeSoftmax(ranked);
         }
 

@@ -24,7 +24,7 @@ $out = Join-Path $buildDir "sts2_mcts.dll"
     -I $inc `
     $src -o $out `
     -static-libgcc -static-libstdc++ `
-    "-Wl,-Bstatic" -lwinpthread "-Wl,-Bdynamic"
+    "-Wl,-Bstatic" -lstdc++ -lgcc -lwinpthread "-Wl,-Bdynamic"
 
 if ($LASTEXITCODE -ne 0) {
     throw "g++ compilation failed with exit code $LASTEXITCODE"

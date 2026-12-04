@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
@@ -35,17 +36,65 @@ namespace Sts2CombatAI;
 public static unsafe partial class E2Ev3ModAdvisor
 {
     static IntPtr _mctsPool = IntPtr.Zero;
+    static IntPtr _mctsStagePtr = IntPtr.Zero;
+    static IntPtr _mctsWorkPtr = IntPtr.Zero;
+    static readonly object _mctsLock = new();
     static readonly float[] _mctsVisits = new float[112];
     static readonly float[] _mctsQ = new float[112];
+    static readonly float[] _mctsBgVisits = new float[112];
+    static readonly float[] _mctsBgQ = new float[112];
     static ulong _mctsSeedCtr = 1;
 
+    static long _mctsReadyFp = long.MinValue;
+    static int _mctsReadySims;
+    static int _mctsReadyBestAct;
+    static int _mctsReadySimsRun;
+    static float _mctsReadyRootVw;
+    static bool _mctsWorkerBusy;
+    static long _mctsActiveFp = long.MinValue;
+    static int _mctsActiveSims;
+    static bool _mctsHasPending;
+    static long _mctsPendingFp;
+    static int _mctsPendingSims;
+    static ulong _mctsPendingSeed;
+    static IntPtr _mctsPendingNet;
+    static volatile bool _mctsFreshFlag;
+
     static readonly FieldInfo? FRewardsSet = typeof(NRewardsScreen).GetField("_rewardsSet", BF);
+    static readonly FieldInfo? FRewardsButtons = typeof(NRewardsScreen).GetField("_rewardButtons", BF);
+    static readonly FieldInfo? FRewardsSkippedButtons = typeof(NRewardsScreen).GetField("_skippedRewardButtons", BF);
     static readonly FieldInfo? FCrystalEntity = typeof(NCrystalSphereScreen).GetField("_entity", BF);
     static readonly FieldInfo? FChooseRelics = typeof(NChooseARelicSelection).GetField("_relics", BF);
+    static readonly FieldInfo? FTreasureChestBtnAdv = typeof(NTreasureRoom).GetField("_chestButton", BF);
+    static readonly FieldInfo? FTreasureRelicOpenAdv = typeof(NTreasureRoom).GetField("_isRelicCollectionOpen", BF);
+    static readonly FieldInfo? FMapStartPointNodeAdv = typeof(NMapScreen).GetField("_startingPointNode", BF);
+    static readonly PropertyInfo? POverlayStackCovered = typeof(MegaCrit.Sts2.Core.Nodes.Screens.Overlays.NOverlayStack).GetProperty("StackIsCovered", BF);
+
+    public static bool IsTreasureChestUnopened(NTreasureRoom? trRoom) =>
+        trRoom != null && GodotObject.IsInstanceValid(trRoom) &&
+        FTreasureChestBtnAdv?.GetValue(trRoom) is MegaCrit.Sts2.Core.Nodes.GodotExtensions.NClickableControl cb &&
+        GodotObject.IsInstanceValid(cb) && cb.IsVisibleInTree() && cb.IsEnabled;
+
+    public static bool IsOverlayStackCovered()
+    {
+        var st = MegaCrit.Sts2.Core.Nodes.Screens.Overlays.NOverlayStack.Instance;
+        return st != null && POverlayStackCovered?.GetValue(st) is true;
+    }
+
+    public static Control? GetVisibleTopOverlay()
+    {
+        var st = MegaCrit.Sts2.Core.Nodes.Screens.Overlays.NOverlayStack.Instance;
+        if (st == null || IsOverlayStackCovered()) return null;
+        if (st.Peek() is Control c && GodotObject.IsInstanceValid(c) && c.IsVisibleInTree())
+            return c;
+        return null;
+    }
 
     // Read-only English LocTable lookup so Event regex parsing works identically on Chinese/non-English Steam clients!
-    static readonly BindingFlags ALL_BF = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+    const BindingFlags ALL_BF = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
     static readonly FieldInfo? FLocEngTables = typeof(MegaCrit.Sts2.Core.Localization.LocManager).GetField("_engTables", ALL_BF);
+    static readonly FieldInfo? FLocTableFallback = typeof(MegaCrit.Sts2.Core.Localization.LocTable).GetField("_fallback", ALL_BF);
+    static readonly MethodInfo? MLoadTablesFromPath = typeof(MegaCrit.Sts2.Core.Localization.LocManager).GetMethod("LoadTablesFromPath", ALL_BF);
     static readonly FieldInfo? FLocSmartFmt = typeof(MegaCrit.Sts2.Core.Localization.LocManager).GetField("_smartFormatter", ALL_BF);
     static readonly FieldInfo? FLocEngCulture = typeof(MegaCrit.Sts2.Core.Localization.LocManager).GetField("_englishCultureInfo", ALL_BF);
     static readonly MethodInfo? MSmartFormat = FLocSmartFmt?.FieldType.GetMethod(
@@ -54,6 +103,55 @@ public static unsafe partial class E2Ev3ModAdvisor
         null,
         new[] { typeof(IFormatProvider), typeof(string), typeof(object[]) },
         null);
+    static Dictionary<string, MegaCrit.Sts2.Core.Localization.LocTable>? _cachedEngTables;
+    static bool _engLoadAttempted;
+
+    static string SubstituteLocVars(string raw, IReadOnlyDictionary<string, object>? vars)
+    {
+        if (string.IsNullOrEmpty(raw) || vars == null || vars.Count == 0 || !raw.Contains('{')) return raw;
+        return Regex.Replace(raw, @"\{([A-Za-z0-9_]+)(?::[^}]*)?\}", m =>
+        {
+            string key = m.Groups[1].Value;
+            if (vars.TryGetValue(key, out object? v) && v != null)
+            {
+                if (v is MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVar dv) return dv.IntValue.ToString();
+                return v.ToString() ?? m.Value;
+            }
+            return m.Value;
+        });
+    }
+
+    static MegaCrit.Sts2.Core.Localization.LocTable? FindEnglishTable(MegaCrit.Sts2.Core.Localization.LocManager lm, string tableName)
+    {
+        // 1. Check LocManager._engTables (populated if English override was ever toggled)
+        if (FLocEngTables?.GetValue(lm) is Dictionary<string, MegaCrit.Sts2.Core.Localization.LocTable> engTables &&
+            engTables.TryGetValue(tableName, out var t1))
+            return t1;
+
+        // 2. Check current LocTable._fallback (sts2.dll attaches the English LocTable as _fallback on non-English locales!)
+        var curTbl = lm.GetTable(tableName);
+        if (curTbl != null && FLocTableFallback?.GetValue(curTbl) is MegaCrit.Sts2.Core.Localization.LocTable fb)
+            return fb;
+
+        // 3. Lazy-load English tables directly via LocManager.LoadTablesFromPath("eng", false) once
+        if (!_engLoadAttempted && MLoadTablesFromPath != null)
+        {
+            _engLoadAttempted = true;
+            try
+            {
+                object? tup = MLoadTablesFromPath.Invoke(lm, new object[] { "eng", false });
+                if (tup != null)
+                {
+                    var item1 = tup.GetType().GetField("Item1")?.GetValue(tup);
+                    _cachedEngTables = item1 as Dictionary<string, MegaCrit.Sts2.Core.Localization.LocTable>;
+                }
+            }
+            catch { }
+        }
+        if (_cachedEngTables != null && _cachedEngTables.TryGetValue(tableName, out var t3))
+            return t3;
+        return null;
+    }
 
     static string FormatEnglishText(MegaCrit.Sts2.Core.Localization.LocString? ls)
     {
@@ -63,19 +161,22 @@ public static unsafe partial class E2Ev3ModAdvisor
             var lm = MegaCrit.Sts2.Core.Localization.LocManager.Instance;
             if (lm != null && !string.Equals(lm.Language, "eng", StringComparison.OrdinalIgnoreCase))
             {
-                if (FLocEngTables?.GetValue(lm) is Dictionary<string, MegaCrit.Sts2.Core.Localization.LocTable> engTables &&
-                    engTables.TryGetValue(ls.LocTable, out var engTbl) &&
-                    engTbl.HasEntry(ls.LocEntryKey))
+                var engTbl = FindEnglishTable(lm, ls.LocTable);
+                if (engTbl != null && engTbl.HasEntry(ls.LocEntryKey))
                 {
                     string raw = engTbl.GetRawText(ls.LocEntryKey);
-                    object? fmt = FLocSmartFmt?.GetValue(null);
-                    object? cult = FLocEngCulture?.GetValue(null);
-                    if (fmt != null && MSmartFormat != null)
+                    try
                     {
-                        var formatted = MSmartFormat.Invoke(fmt, new object?[] { cult, raw, new object[] { ls.Variables } }) as string;
-                        if (!string.IsNullOrEmpty(formatted)) return formatted;
+                        object? fmt = FLocSmartFmt?.GetValue(null);
+                        object? cult = FLocEngCulture?.GetValue(null);
+                        if (fmt != null && MSmartFormat != null)
+                        {
+                            var formatted = MSmartFormat.Invoke(fmt, new object?[] { cult, raw, new object[] { ls.Variables } }) as string;
+                            if (!string.IsNullOrEmpty(formatted) && !formatted.Contains('{')) return formatted;
+                        }
                     }
-                    return raw;
+                    catch { }
+                    return SubstituteLocVars(raw, ls.Variables);
                 }
             }
             return ls.GetFormattedText() ?? "";
@@ -86,15 +187,150 @@ public static unsafe partial class E2Ev3ModAdvisor
         }
     }
 
-    public static void EnsureMctsPool(int numWorlds = 8)
+    public static void EnsureMctsPool(int numWorlds = 4)
     {
         if (_mctsPool == IntPtr.Zero)
             _mctsPool = mcts_create(numWorlds, 1.25f, 0.999f, 0);
+        if (_mctsStagePtr == IntPtr.Zero)
+            _mctsStagePtr = e2e_v2_run_state_create();
+        if (_mctsWorkPtr == IntPtr.Zero)
+            _mctsWorkPtr = e2e_v2_run_state_create();
     }
 
     public static void DestroyMctsPool()
     {
-        if (_mctsPool != IntPtr.Zero) { mcts_destroy(_mctsPool); _mctsPool = IntPtr.Zero; }
+        lock (_mctsLock)
+        {
+            _mctsHasPending = false;
+            _mctsReadyFp = long.MinValue;
+            if (!_mctsWorkerBusy)
+            {
+                if (_mctsPool != IntPtr.Zero) { mcts_destroy(_mctsPool); _mctsPool = IntPtr.Zero; }
+                if (_mctsStagePtr != IntPtr.Zero) { e2e_v2_run_state_destroy(_mctsStagePtr); _mctsStagePtr = IntPtr.Zero; }
+                if (_mctsWorkPtr != IntPtr.Zero) { e2e_v2_run_state_destroy(_mctsWorkPtr); _mctsWorkPtr = IntPtr.Zero; }
+            }
+        }
+    }
+
+    public static bool ConsumeFreshMctsFlag()
+    {
+        if (!_mctsFreshFlag) return false;
+        _mctsFreshFlag = false;
+        return true;
+    }
+
+    static long ComputeCombatMctsFingerprint(RunState s, Player me, CombatState cs)
+    {
+        var hc = new HashCode();
+        hc.Add(me.Character?.Id.Entry ?? "");
+        hc.Add(s.TotalFloor);
+        hc.Add(cs.RoundNumber);
+        hc.Add(me.Creature.CurrentHp);
+        hc.Add(me.Creature.Block);
+        hc.Add(me.PlayerCombatState?.Energy ?? -1);
+        hc.Add(CombatManager.Instance?.History?.Entries?.Count() ?? 0);
+        for (int i = 0; i < me.PotionSlots.Count; i++)
+            hc.Add(me.PotionSlots[i]?.Id.Entry ?? "");
+        if (me.PlayerCombatState != null)
+        {
+            var hand = me.PlayerCombatState.Hand.Cards;
+            hc.Add(hand.Count);
+            for (int i = 0; i < hand.Count; i++)
+            {
+                hc.Add(hand[i].Id.Entry);
+                hc.Add(hand[i].IsUpgraded);
+                hc.Add(hand[i].EnergyCost.GetWithModifiers(CostModifiers.All));
+            }
+            hc.Add(me.PlayerCombatState.DrawPile.Cards.Count);
+            hc.Add(me.PlayerCombatState.DiscardPile.Cards.Count);
+        }
+        foreach (var en in cs.Enemies)
+        {
+            hc.Add(en.IsAlive);
+            hc.Add(en.CurrentHp);
+            hc.Add(en.Block);
+            hc.Add(en.Monster?.NextMove?.StateId ?? "");
+        }
+        return hc.ToHashCode();
+    }
+
+    public static bool IsMctsComputingFor(RunState s, Player me, CombatState cs, int mctsSims)
+    {
+        if (mctsSims <= 0) return false;
+        long fp = ComputeCombatMctsFingerprint(s, me, cs);
+        lock (_mctsLock)
+        {
+            if (_mctsReadyFp == fp && _mctsReadySims == mctsSims && _mctsReadySimsRun > 0)
+                return false;
+            return (_mctsWorkerBusy && _mctsActiveFp == fp && _mctsActiveSims == mctsSims)
+                || (_mctsHasPending && _mctsPendingFp == fp && _mctsPendingSims == mctsSims);
+        }
+    }
+
+    static void MctsWorkerLoop()
+    {
+        while (true)
+        {
+            long fp;
+            int sims;
+            ulong seed;
+            IntPtr net;
+            IntPtr workPtr;
+            IntPtr poolPtr;
+
+            lock (_mctsLock)
+            {
+                if (!_mctsHasPending || _mctsPool == IntPtr.Zero || _mctsStagePtr == IntPtr.Zero || _mctsWorkPtr == IntPtr.Zero)
+                {
+                    _mctsWorkerBusy = false;
+                    _mctsActiveFp = long.MinValue;
+                    return;
+                }
+                // Double-buffer swap: main thread can immediately stage newer states into _mctsStagePtr without blocking!
+                (_mctsWorkPtr, _mctsStagePtr) = (_mctsStagePtr, _mctsWorkPtr);
+                workPtr = _mctsWorkPtr;
+                poolPtr = _mctsPool;
+                fp = _mctsPendingFp;
+                sims = _mctsPendingSims;
+                seed = _mctsPendingSeed;
+                net = _mctsPendingNet;
+                _mctsActiveFp = fp;
+                _mctsActiveSims = sims;
+                _mctsHasPending = false;
+            }
+
+            Array.Clear(_mctsBgVisits);
+            Array.Clear(_mctsBgQ);
+            int bestAct = 0;
+            int simsRun = 0;
+            float rootVw = 0.5f;
+            try
+            {
+                bestAct = e2e_v2_combat_search_mcts(
+                    poolPtr, workPtr, net, sims, seed, 1,
+                    _mctsBgVisits, _mctsBgQ, out simsRun, out rootVw, out _);
+            }
+            catch (Exception ex)
+            {
+                GD.Print($"[Sts2CombatAI] Background MCTS exception: {ex.Message}");
+                simsRun = 0;
+            }
+
+            lock (_mctsLock)
+            {
+                if (simsRun > 0 && !_mctsHasPending)
+                {
+                    _mctsReadyFp = fp;
+                    _mctsReadySims = sims;
+                    _mctsReadyBestAct = bestAct;
+                    _mctsReadySimsRun = simsRun;
+                    _mctsReadyRootVw = rootVw;
+                    Array.Copy(_mctsBgVisits, _mctsVisits, 112);
+                    Array.Copy(_mctsBgQ, _mctsQ, 112);
+                    _mctsFreshFlag = true;
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -106,7 +342,11 @@ public static unsafe partial class E2Ev3ModAdvisor
     {
         if (!IsReady) return null;
 
-        // 0. Ignore GameOver screen
+        // 0. Ignore hidden/covered overlays (e.g. NRewardsScreen stays on NOverlayStack underneath NMapScreen!)
+        if (topOverlay != null && (!GodotObject.IsInstanceValid(topOverlay) || !topOverlay.IsVisibleInTree() || IsOverlayStackCovered()))
+            topOverlay = null;
+
+        // 0a. Ignore GameOver screen
         if (topOverlay is MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen.NGameOverScreen) return null;
 
         // 0b. Select character-specific STSN v25 weights (Ironclad vs Silent)
@@ -125,13 +365,20 @@ public static unsafe partial class E2Ev3ModAdvisor
         if (topOverlay is NCrystalSphereScreen csScr && FCrystalEntity?.GetValue(csScr) is CrystalSphereMinigame mg)
             return EvaluateCrystalSphere(mg);
 
-        // 3. Rewards screen overlay
-        if (topOverlay is NRewardsScreen rewScr && FRewardsSet?.GetValue(rewScr) is RewardsSet rset)
-            return EvaluateRewards(s, me, rset);
+        // 3. Map screen takes priority over a completed/covered NRewardsScreen when visibly open & travelable
+        bool mapVisiblyTravelable =
+            RunManager.Instance?.IsChangingRooms != true &&
+            s.CurrentRoom != null &&
+            NMapScreen.Instance is { IsOpen: true, IsTravelEnabled: true, IsTraveling: false } mapOpenScr &&
+            mapOpenScr.IsVisibleInTree() &&
+            !(s.CurrentRoom is EventRoom evChk && !evChk.IsPreFinished && evChk.CanonicalEvent is AncientEventModel);
 
-        // 4. Map screen (when open and travelable)
-        if (NMapScreen.Instance is { IsOpen: true, IsTravelEnabled: true })
+        if (mapVisiblyTravelable && (topOverlay == null || topOverlay is NRewardsScreen))
             return EvaluateMap(s, me);
+
+        // 4. Rewards screen overlay (when visibly active on top)
+        if (topOverlay is NRewardsScreen rewScr)
+            return EvaluateRewards(s, me, FRewardsSet?.GetValue(rewScr) as RewardsSet, rewScreen: rewScr);
 
         // 5. Active Combat (normal CombatRoom or EventRoom embedded combat)
         if (CombatManager.Instance.IsInProgress)
@@ -143,6 +390,16 @@ public static unsafe partial class E2Ev3ModAdvisor
                 return EvaluateCombatPlay(s, me, cs, mctsSims);
         }
 
+        // 5b. Finished CombatRoom with Proceed button visible (after Rewards close)
+        if (s.CurrentRoom is CombatRoom && NCombatRoom.Instance?.ProceedButton is { IsEnabled: true } cbProceed && cbProceed.IsVisibleInTree())
+        {
+            return new AdviceResult(
+                E2Ev3Loc.T("战斗结束", "Combat Complete"),
+                -1f,
+                E2Ev3Loc.T("点击继续打开地图", "Click Proceed to open map"),
+                new List<RankedOption> { new(E2Ev3Loc.T("继续 / 打开地图", "Proceed / Open Map"), 1f, 1.0f, EnvActId: 1002, IsSkipOrDone: true) });
+        }
+
         // 6. Regular Shop (MerchantRoom)
         if (s.CurrentRoom is MerchantRoom)
         {
@@ -152,11 +409,19 @@ public static unsafe partial class E2Ev3ModAdvisor
         }
 
         // 7. FakeMerchant Event (6-relic fake shop vs FoulPotion fight)
-        if (s.CurrentRoom is EventRoom { CanonicalEvent: FakeMerchant })
+        if (s.CurrentRoom is EventRoom evRmFake)
         {
-            var localEv = RunManager.Instance.EventSynchronizer?.GetLocalEvent();
-            if (localEv is FakeMerchant fm && !fm.StartedFight && fm.Inventory != null)
-                return EvaluateFakeShop(s, me, fm);
+            var localEv = RunManager.Instance?.EventSynchronizer?.GetLocalEvent() ?? evRmFake.LocalMutableEvent;
+            if (localEv is FakeMerchant || evRmFake.CanonicalEvent is FakeMerchant)
+            {
+                var fmObj = localEv as FakeMerchant;
+                bool startedFight = fmObj?.StartedFight == true;
+                var fInv = fmObj?.Inventory ?? RunManager.Instance?.MerchantSynchronizer?.GetLocalInventory();
+                if (!startedFight && fInv != null)
+                    return EvaluateFakeShop(s, me, fInv);
+                if (!startedFight)
+                    return new AdviceResult(E2Ev3Loc.T("假商店", "Fake Shop"), -1f, E2Ev3Loc.T("正在加载假商店商品...", "Loading Fake Shop..."), new List<RankedOption>());
+            }
         }
 
         // 8. Event / Ancient Room
@@ -175,7 +440,7 @@ public static unsafe partial class E2Ev3ModAdvisor
     }
 
     // -------------------------------------------------------------------------
-    // Combat Play (+ Optional PIMC-MCTS Search)
+    // Combat Play (+ Non-Blocking Async Background PIMC-MCTS Search)
     // -------------------------------------------------------------------------
     public static AdviceResult EvaluateCombatPlay(RunState s, Player me, CombatState cs, int mctsSims = 0)
     {
@@ -185,29 +450,69 @@ public static unsafe partial class E2Ev3ModAdvisor
         var ranked = new List<RankedOption>();
         string modeTag = E2Ev3Loc.T("战斗", "Combat");
 
-        if (mctsSims > 0)
+        if (mctsSims > 0 && nc > 1)
         {
-            EnsureMctsPool();
-            Array.Clear(_mctsVisits);
-            Array.Clear(_mctsQ);
-            ulong seed = (ulong)s.TotalFloor * 1315423911UL + (ulong)cs.RoundNumber * 2654435761UL + (_mctsSeedCtr++);
-            int bestAct = e2e_v2_combat_search_mcts(_mctsPool, _rsPtr, _net, mctsSims, seed, 1, _mctsVisits, _mctsQ, out int simsRun, out float rootVw, out _);
-            if (simsRun > 0)
+            long combatFp = ComputeCombatMctsFingerprint(s, me, cs);
+            bool hitReady = false;
+            int bestAct = 0;
+            int simsRun = 0;
+            float rootVw = vWin;
+            float[]? snapVisits = null;
+            float[]? snapQ = null;
+
+            lock (_mctsLock)
+            {
+                if (_mctsReadyFp == combatFp && _mctsReadySims == mctsSims && _mctsReadySimsRun > 0)
+                {
+                    hitReady = true;
+                    bestAct = _mctsReadyBestAct;
+                    simsRun = _mctsReadySimsRun;
+                    rootVw = _mctsReadyRootVw;
+                    snapVisits = (float[])_mctsVisits.Clone();
+                    snapQ = (float[])_mctsQ.Clone();
+                }
+                else
+                {
+                    bool alreadyActive = _mctsWorkerBusy && _mctsActiveFp == combatFp && _mctsActiveSims == mctsSims;
+                    bool alreadyPending = _mctsHasPending && _mctsPendingFp == combatFp && _mctsPendingSims == mctsSims;
+                    if (!alreadyActive && !alreadyPending)
+                    {
+                        EnsureMctsPool(8);
+                        SyncCombatIntoRun(s, me, cs, _mctsStagePtr);
+                        _mctsPendingFp = combatFp;
+                        _mctsPendingSims = mctsSims;
+                        _mctsPendingSeed = (ulong)s.TotalFloor * 1315423911UL + (ulong)cs.RoundNumber * 2654435761UL + (_mctsSeedCtr++);
+                        _mctsPendingNet = _net;
+                        _mctsHasPending = true;
+                        if (!_mctsWorkerBusy)
+                        {
+                            _mctsWorkerBusy = true;
+                            _ = Task.Run(MctsWorkerLoop);
+                        }
+                    }
+                }
+            }
+
+            if (hitReady && snapVisits != null && snapQ != null)
             {
                 vWin = rootVw;
                 modeTag = E2Ev3Loc.T($"战斗 MCTS({simsRun})", $"Combat MCTS({simsRun})");
                 float totV = 0f;
-                for (int a = 0; a < 112; a++) totV += _mctsVisits[a];
+                for (int a = 0; a < 112; a++) totV += snapVisits[a];
                 for (int a = 0; a < 112; a++)
                 {
-                    if (_mctsVisits[a] <= 0f) continue;
+                    if (snapVisits[a] <= 0f) continue;
                     string lbl = DescribeCombatAct(a, me, out CardModel? cRef, out Creature? tRef, out int pSlot);
                     ranked.Add(new RankedOption(
-                        $"{lbl} [Q={_mctsQ[a]:P1}, N={(int)_mctsVisits[a]}]",
-                        _mctsVisits[a] + (a == bestAct ? 1e6f : 0f),
-                        totV > 0 ? _mctsVisits[a] / totV : 0f,
+                        $"{lbl} [Q={snapQ[a]:P1}, N={(int)snapVisits[a]}]",
+                        snapVisits[a] + (a == bestAct ? 1e6f : 0f),
+                        totV > 0 ? snapVisits[a] / totV : 0f,
                         Card: cRef, Target: tRef, EnvActId: a, IsSkipOrDone: a == 0, PotionSlot: pSlot));
                 }
+            }
+            else
+            {
+                modeTag = E2Ev3Loc.T($"战斗 · MCTS({mctsSims})计算中", $"Combat · MCTS({mctsSims})...");
             }
         }
 
@@ -289,6 +594,20 @@ public static unsafe partial class E2Ev3ModAdvisor
     // -------------------------------------------------------------------------
     public static AdviceResult EvaluateMap(RunState s, Player me)
     {
+        // At the start of Act 2 / Act 3, STS2 opens the map with StartingMapPoint (row 0 Ancient) as the ONLY travelable node!
+        if (NMapScreen.Instance is { } mapInst &&
+            FMapStartPointNodeAdv?.GetValue(mapInst) is NMapPoint startNode &&
+            GodotObject.IsInstanceValid(startNode) &&
+            startNode.State == MapPointState.Travelable &&
+            startNode.Point != null)
+        {
+            string startName = E2Ev3Loc.MapPointName(startNode.Point.PointType);
+            return new AdviceResult(
+                E2Ev3Loc.T("地图选路", "Map"), -1f,
+                E2Ev3Loc.T($"前往 {startName}", $"Go to {startName}"),
+                new List<RankedOption> { new(E2Ev3Loc.T($"前往 {startName}", $"Go to {startName}"), 100f, 1.0f, MapPoint: startNode.Point) });
+        }
+
         LiveRunSyncState r = default;
         FillRunBase(s, me, ref r, 1); // PHASE_MAP = 1
         SyncLiveRun(_rsPtr, s, me, ref r, IntPtr.Zero, IntPtr.Zero);
@@ -436,9 +755,8 @@ public static unsafe partial class E2Ev3ModAdvisor
     // -------------------------------------------------------------------------
     // FakeMerchant 6-Relic Shop (+ FoulPotion Fight vs Browse)
     // -------------------------------------------------------------------------
-    public static AdviceResult EvaluateFakeShop(RunState s, Player me, FakeMerchant fm)
+    public static AdviceResult EvaluateFakeShop(RunState s, Player me, MerchantInventory inv)
     {
-        var inv = fm.Inventory!;
         var fakeRelIds = new int[6];
         var fakePrices = new int[6];
         var fakeSold = new byte[6] { 1, 1, 1, 1, 1, 1 };
@@ -736,7 +1054,42 @@ public static unsafe partial class E2Ev3ModAdvisor
                 bool hasAnyRewardObj = r.ev_card_ids[i] > 0 || r.ev_relic_ids[i] > 0 || r.ev_curse_ids[i] > 0 || r.ev_ench_id[i] > 0;
                 bool handledSpecialEv = false;
 
-                if (r.cur_event_id == 22 && (r.ev_card_ids[i] > 0 || plainUp.Contains("STRIKE") || plainUp.Contains("DEFEND")))
+                if (r.cur_event_id == 8)
+                {
+                    // Exact sts2.dll TabletOfTruth (id=8): Decipher (-3/-6/-12/-24/-(MaxHP-1) MaxHP + random/all upgrade) vs Smash (+20 HP) / Give Up (Leave)
+                    if (tk.Contains("GIVE_UP") || tk.Contains("LEAVE") || ev.IsProceed)
+                    {
+                        r.ev_effect_kind[i] = 0; // EVFX_LEAVE
+                        r.ev_hp_delta[i] = 0;
+                        r.ev_max_hp_delta[i] = 0;
+                        r.ev_param[i] = 0;
+                    }
+                    else if (tk.Contains("SMASH"))
+                    {
+                        r.ev_effect_kind[i] = 1; // EVFX_STAT_TRADE
+                        r.ev_hp_delta[i] = r.ev_hp_delta[i] > 0 ? r.ev_hp_delta[i] : 20;
+                        r.ev_max_hp_delta[i] = 0;
+                        r.ev_param[i] = 0;
+                    }
+                    else
+                    {
+                        int dc = (localEv is TabletOfTruth totEv && TabletOfTruthDecipherField?.GetValue(totEv) is int dVal) ? dVal : 0;
+                        int loss = dc switch
+                        {
+                            0 => -3,
+                            1 => -6,
+                            2 => -12,
+                            3 => -24,
+                            _ => -Math.Max(1, me.Creature.MaxHp - 1),
+                        };
+                        r.ev_effect_kind[i] = 11; // EVFX_UPGRADE_RAND2
+                        r.ev_hp_delta[i] = 0;
+                        r.ev_max_hp_delta[i] = loss;
+                        r.ev_param[i] = (byte)(dc >= 4 ? 64 : 1);
+                    }
+                    handledSpecialEv = true;
+                }
+                else if (r.cur_event_id == 22 && (r.ev_card_ids[i] > 0 || plainUp.Contains("STRIKE") || plainUp.Contains("DEFEND")))
                 { r.ev_effect_kind[i] = 12; r.ev_param[i] = (byte)i; handledSpecialEv = true; }
                 else if (r.cur_event_id == 31)
                 { r.ev_effect_kind[i] = 13; r.ev_param[i] = (byte)(r.ev_curse_ids[i] > 0 || tk.Contains("SHATTER") ? 1 : 0); handledSpecialEv = true; }
@@ -807,7 +1160,7 @@ public static unsafe partial class E2Ev3ModAdvisor
 
                 if (!handledSpecialEv)
                 {
-                    if ((tk.Contains("LEAVE") || tk.Contains("IGNORE") || tk.Contains("SKIP") || tk.Contains("PASS") || tk.Contains("NOTHING") || tk.Contains("REFUSE") || plainUp.Contains("NOTHING HAPPENS")) && !hasAnyStatDelta && !hasAnyRewardObj)
+                    if ((tk.Contains("LEAVE") || tk.Contains("GIVE_UP") || tk.Contains("IGNORE") || tk.Contains("SKIP") || tk.Contains("PASS") || tk.Contains("NOTHING") || tk.Contains("REFUSE") || plainUp.Contains("NOTHING HAPPENS") || plainUp.Contains("AND LEAVE")) && !hasAnyStatDelta && !hasAnyRewardObj)
                         r.ev_effect_kind[i] = 0;
                     else if (tk.Contains("FIGHT") || tk.Contains("BATTLE") || tk.Contains("SETTING_") || plainUp.Contains("FIGHT")) r.ev_effect_kind[i] = 10;
                     else if (Regex.IsMatch(fullPlain, @"(?:Obtain|Gain)\s+(?:a|\d+)\s+random\s+(?:\w+\s+)?Relic", RegexOptions.IgnoreCase)) r.ev_effect_kind[i] = 2;
@@ -927,13 +1280,64 @@ public static unsafe partial class E2Ev3ModAdvisor
     // -------------------------------------------------------------------------
     // Rewards Screen / Treasure Room / CrystalSphere
     // -------------------------------------------------------------------------
-    public static AdviceResult EvaluateRewards(RunState s, Player me, RewardsSet? rset, IReadOnlyList<Reward>? rewardsOverride = null)
+    static void AppendActiveRewards(Reward rw, List<Reward> dest)
     {
-        var rawRewards = rewardsOverride ?? (IReadOnlyList<Reward>?)rset?.Rewards ?? Array.Empty<Reward>();
-        var rewards = rawRewards.Where(rw => !rw.SuccessfullySelected).ToList();
+        if (rw is LinkedRewardSet lrs)
+        {
+            foreach (var sub in lrs.Rewards)
+                AppendActiveRewards(sub, dest);
+        }
+        else if (!rw.SuccessfullySelected)
+        {
+            dest.Add(rw);
+        }
+    }
+
+    static List<Reward> ExtractRemainingRewards(RewardsSet? rset, IReadOnlyList<Reward>? rewardsOverride, NRewardsScreen? rewScreen)
+    {
+        var list = new List<Reward>();
+        if (rewardsOverride != null)
+        {
+            foreach (var rw in rewardsOverride) AppendActiveRewards(rw, list);
+            return list;
+        }
+        if (rewScreen != null && FRewardsButtons?.GetValue(rewScreen) is System.Collections.IEnumerable btnList)
+        {
+            var skipped = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            if (FRewardsSkippedButtons?.GetValue(rewScreen) is System.Collections.IEnumerable skList)
+                foreach (var sk in skList) if (sk != null) skipped.Add(sk);
+
+            bool foundAnyControl = false;
+            foreach (var item in btnList)
+            {
+                if (item == null || skipped.Contains(item)) continue;
+                foundAnyControl = true;
+                if (item is MegaCrit.Sts2.Core.Nodes.Rewards.NRewardButton rb && rb.Reward != null)
+                    AppendActiveRewards(rb.Reward, list);
+                else if (item is MegaCrit.Sts2.Core.Nodes.Rewards.NLinkedRewardSet nls && nls.LinkedRewardSet != null)
+                    AppendActiveRewards(nls.LinkedRewardSet, list);
+            }
+            if (foundAnyControl || list.Count > 0)
+                return list;
+        }
+        if (rset?.Rewards != null)
+        {
+            foreach (var rw in rset.Rewards) AppendActiveRewards(rw, list);
+        }
+        return list;
+    }
+
+    public static AdviceResult EvaluateRewards(
+        RunState s, Player me, RewardsSet? rset,
+        IReadOnlyList<Reward>? rewardsOverride = null,
+        NRewardsScreen? rewScreen = null)
+    {
+        var rewards = ExtractRemainingRewards(rset, rewardsOverride, rewScreen);
         var ranked = new List<RankedOption>();
         float vWinOut = 0.5f;
-        bool beltFull = me.PotionSlots.Count > 0 && me.PotionSlots.All(p => p != null);
+        bool beltFull = !me.HasOpenPotionSlots;
+        bool onlyPotionLeft = rewards.Count == 1 && rewards[0] is PotionReward;
+
         foreach (var rew in rewards)
         {
             if (rew is GoldReward gr)
@@ -968,29 +1372,120 @@ public static unsafe partial class E2Ev3ModAdvisor
                 FillRunBase(s, me, ref r, 8);
                 r.offered_potion_id = PotionIdOf(pr.Potion);
                 SyncLiveRun(_rsPtr, s, me, ref r, IntPtr.Zero, IntPtr.Zero);
-                e2e_v2_eval_run_state(_rsPtr, _net, out int bestAct, out _, out _, _candActs, _candSem, _candProbs, _candLogits, out float vw, out _, out _);
+                e2e_v2_eval_run_state(_rsPtr, _net, out int bestAct, out _, out int ncP, _candActs, _candSem, _candProbs, _candLogits, out float vw, out _, out _);
                 vWinOut = vw;
-                bool want = bestAct >= 143 && bestAct <= 147;
                 string potName = E2Ev3Loc.PotionName(pr.Potion);
-                if (want && beltFull)
+
+                var potCands = new List<(int act, float prob, float logit)>();
+                float skipProb = 0f;
+                for (int k = 0; k < Math.Min(ncP, 64); k++)
                 {
-                    int slot = bestAct - 143;
-                    var oldPot = slot < me.PotionSlots.Count ? me.PotionSlots[slot] : null;
-                    string oldName = E2Ev3Loc.PotionName(oldPot, slot);
-                    ranked.Add(new RankedOption(E2Ev3Loc.T($"丢弃 槽{slot + 1}({oldName}) → 换取 {potName}", $"Drop Slot {slot + 1} ({oldName}) → Take {potName}"), 30f, 0.85f, EnvActId: 405 + slot, PotionSlot: slot, Reward: rew));
+                    int act = _candActs[k];
+                    float p = _candProbs[k];
+                    float lg = _candLogits[k];
+                    if (act == 142) skipProb = p;
+                    potCands.Add((act, p, lg));
                 }
-                else if (want)
+                potCands.Sort((a, b) => b.prob.CompareTo(a.prob));
+
+                if (beltFull)
                 {
-                    ranked.Add(new RankedOption(E2Ev3Loc.T($"领取药水: {potName}", $"Take Potion: {potName}"), 30f, 0.85f, EnvActId: bestAct, Reward: rew));
+                    bool bestIsSkip = bestAct == 142;
+                    int shownAlts = 0;
+                    for (int ci = 0; ci < potCands.Count; ci++)
+                    {
+                        var (act, prob, _) = potCands[ci];
+                        bool isTop = act == bestAct;
+                        bool isDrink = act >= 400 && act <= 404;
+                        int repSlot = (act >= 143 && act <= 147) ? (act - 143)
+                                    : ((act >= 460 && act <= 469) ? (act - 460) : -1);
+
+                        if (act == 142)
+                        {
+                            if (isTop)
+                            {
+                                if (onlyPotionLeft)
+                                {
+                                    ranked.Add(new RankedOption(
+                                        E2Ev3Loc.T($"跳过药水: {potName} (保留现有 · 继续)", $"Skip Potion: {potName} (Keep Current · Proceed)"),
+                                        1f + prob, prob, EnvActId: 1002, IsSkipOrDone: true, Reward: null));
+                                }
+                                else
+                                {
+                                    ranked.Add(new RankedOption(
+                                        E2Ev3Loc.T($"跳过药水: {potName} (药水栏已满)", $"Skip Potion: {potName} (Belt Full)"),
+                                        -5f + prob, prob, EnvActId: 142, IsSkipOrDone: true, Reward: rew));
+                                }
+                            }
+                            else if (onlyPotionLeft || prob >= 0.05f)
+                            {
+                                ranked.Add(new RankedOption(
+                                    E2Ev3Loc.T($"跳过药水: {potName}", $"Skip Potion: {potName}"),
+                                    -6f + prob, prob, EnvActId: 142, IsSkipOrDone: true, Reward: rew));
+                            }
+                        }
+                        else if (isDrink)
+                        {
+                            int sl = act - 400;
+                            var oldPot = sl < me.PotionSlots.Count ? me.PotionSlots[sl] : null;
+                            string oldName = E2Ev3Loc.PotionName(oldPot, sl);
+                            if (isTop)
+                            {
+                                ranked.Add(new RankedOption(
+                                    E2Ev3Loc.T($"先喝 槽{sl + 1}({oldName}) → 换取 {potName}", $"Drink Slot {sl + 1} ({oldName}) → Take {potName}"),
+                                    35f + prob, prob, EnvActId: 400 + sl, PotionSlot: sl, Reward: rew));
+                            }
+                            else if (onlyPotionLeft || (prob >= 0.05f && shownAlts < 2))
+                            {
+                                shownAlts++;
+                                ranked.Add(new RankedOption(
+                                    E2Ev3Loc.T($"先喝 槽{sl + 1}({oldName}) → 换取 {potName}", $"Drink Slot {sl + 1} ({oldName}) → Take {potName}"),
+                                    (bestIsSkip ? -7f : -2f) + prob, prob, EnvActId: 400 + sl, PotionSlot: sl, Reward: rew));
+                            }
+                        }
+                        else if (repSlot >= 0)
+                        {
+                            var oldPot = repSlot < me.PotionSlots.Count ? me.PotionSlots[repSlot] : null;
+                            string oldName = E2Ev3Loc.PotionName(oldPot, repSlot);
+                            if (isTop)
+                            {
+                                ranked.Add(new RankedOption(
+                                    E2Ev3Loc.T($"丢弃 槽{repSlot + 1}({oldName}) → 换取 {potName}", $"Drop Slot {repSlot + 1} ({oldName}) → Take {potName}"),
+                                    32f + prob, prob, EnvActId: 405 + repSlot, PotionSlot: repSlot, Reward: rew));
+                            }
+                            else if (onlyPotionLeft || (prob >= 0.05f && shownAlts < 2))
+                            {
+                                shownAlts++;
+                                ranked.Add(new RankedOption(
+                                    E2Ev3Loc.T($"丢弃 槽{repSlot + 1}({oldName}) → 换取 {potName}", $"Drop Slot {repSlot + 1} ({oldName}) → Take {potName}"),
+                                    (bestIsSkip ? -7f : -2f) + prob, prob, EnvActId: 405 + repSlot, PotionSlot: repSlot, Reward: rew));
+                            }
+                        }
+                    }
                 }
                 else
                 {
-                    ranked.Add(new RankedOption(E2Ev3Loc.T($"可跳过药水: {potName}", $"Skip Potion: {potName}"), -5f, 0.15f, EnvActId: 142, IsSkipOrDone: true, Reward: rew));
+                    float bestProb = potCands.FirstOrDefault(c => c.act == bestAct).prob;
+                    if (bestProb <= 0f) bestProb = 0.85f;
+                    int repSlot = (bestAct >= 143 && bestAct <= 147) ? (bestAct - 143)
+                                : ((bestAct >= 460 && bestAct <= 469) ? (bestAct - 460) : -1);
+                    if (repSlot >= 0)
+                    {
+                        ranked.Add(new RankedOption(
+                            E2Ev3Loc.T($"领取药水: {potName}", $"Take Potion: {potName}"),
+                            30f + bestProb, bestProb, EnvActId: bestAct, Reward: rew));
+                    }
+                    else
+                    {
+                        ranked.Add(new RankedOption(
+                            E2Ev3Loc.T($"跳过药水: {potName}", $"Skip Potion: {potName}"),
+                            -5f, skipProb > 0f ? skipProb : bestProb, EnvActId: 142, IsSkipOrDone: true, Reward: rew));
+                    }
                 }
             }
         }
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
-        if (ranked.Count == 0 || ranked[0].IsSkipOrDone)
+        if (ranked.Count == 0 || (ranked[0].IsSkipOrDone && ranked[0].Reward != null))
             ranked.Insert(0, new RankedOption(E2Ev3Loc.T("继续 / 跳过剩余战利品", "Proceed / Skip Remaining"), 1f, 0.9f, EnvActId: 1002, IsSkipOrDone: true));
         string topDesc = ranked[0].Label;
         return new AdviceResult(E2Ev3Loc.T("战利品", "Rewards"), vWinOut, $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc} | {E2Ev3Loc.T("胜率", "Win")}={vWinOut:P1}", ranked);
@@ -998,10 +1493,36 @@ public static unsafe partial class E2Ev3ModAdvisor
 
     public static AdviceResult EvaluateTreasure(RunState s, Player me)
     {
-        var rels = RunManager.Instance.TreasureRoomRelicSynchronizer?.CurrentRelics;
-        if (rels == null || rels.Count == 0)
-            return new AdviceResult(E2Ev3Loc.T("宝箱", "Treasure"), 0.5f, E2Ev3Loc.T("打开宝箱", "Open Chest"), new List<RankedOption> { new(E2Ev3Loc.T("点击宝箱", "Open Chest"), 10f, 1.0f, IsChestOpen: true) });
-        return EvaluateRelicChoice(s, me, rels, E2Ev3Loc.T("宝箱", "Treasure"));
+        var trRoom = MegaCrit.Sts2.Core.Nodes.NRun.Instance?.TreasureRoom;
+        bool chestEnabled = IsTreasureChestUnopened(trRoom);
+        bool relicPanelOpen = trRoom != null && GodotObject.IsInstanceValid(trRoom) &&
+            FTreasureRelicOpenAdv?.GetValue(trRoom) is true;
+        bool proceedEnabled = trRoom != null && GodotObject.IsInstanceValid(trRoom) &&
+            trRoom.ProceedButton is { IsEnabled: true } pb && pb.IsVisibleInTree();
+
+        // 1. MUST check unopened chest FIRST! STS2 pre-populates TreasureRoomRelicSynchronizer.CurrentRelics
+        //    as soon as you enter TreasureRoom (BEFORE the chest is opened!).
+        if (chestEnabled && !relicPanelOpen)
+        {
+            return new AdviceResult(
+                E2Ev3Loc.T("宝箱", "Treasure"), -1f, E2Ev3Loc.T("打开宝箱", "Open Chest"),
+                new List<RankedOption> { new(E2Ev3Loc.T("点击宝箱", "Open Chest"), 10f, 1.0f, IsChestOpen: true) });
+        }
+
+        // 2. Chest is open and relics are available to pick
+        var rels = RunManager.Instance?.TreasureRoomRelicSynchronizer?.CurrentRelics;
+        if (rels != null && rels.Count > 0 && (relicPanelOpen || !chestEnabled))
+            return EvaluateRelicChoice(s, me, rels, E2Ev3Loc.T("宝箱", "Treasure"));
+
+        // 3. Chest already opened & relic taken -> Proceed button enabled
+        if (proceedEnabled)
+        {
+            return new AdviceResult(
+                E2Ev3Loc.T("宝箱", "Treasure"), -1f, E2Ev3Loc.T("离开宝箱房", "Leave Treasure Room"),
+                new List<RankedOption> { new(E2Ev3Loc.T("离开宝箱房 / 继续", "Leave Treasure Room / Proceed"), 1f, 1.0f, EnvActId: 1002, IsSkipOrDone: true) });
+        }
+
+        return new AdviceResult(E2Ev3Loc.T("宝箱", "Treasure"), -1f, E2Ev3Loc.T("等待宝箱动画...", "Opening chest..."), new List<RankedOption>());
     }
 
     public static AdviceResult EvaluateRelicChoice(RunState s, Player me, IReadOnlyList<RelicModel> rels, string tag)

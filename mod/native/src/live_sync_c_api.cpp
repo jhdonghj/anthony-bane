@@ -1524,7 +1524,7 @@ struct LiveMctsPool {
         , c_puct(cp > 0.0f ? cp : 1.25f)
         , gamma(gm > 0.0f && gm <= 1.0f ? gm : 0.999f)
         , world_scratch(static_cast<size_t>(std::clamp<int32_t>(nw, 1, 16)))
-        , pool(std::clamp<int32_t>(nw, 1, 8)) {}
+        , pool(std::clamp<int32_t>(nw, 1, 16)) {}
 };
 
 struct LiveMctsNode {
@@ -1775,7 +1775,7 @@ STS2_API int32_t e2e_v2_combat_search_mcts(
                 }
             }
         }
-    });
+    }, /*min_grain=*/1, /*max_grain=*/1);
 
     float agg_vis[112] = {};
     float agg_vsum[112] = {};

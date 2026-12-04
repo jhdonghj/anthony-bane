@@ -1,0 +1,1424 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Godot;
+using MegaCrit.Sts2.Core.CardSelection;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.Merchant;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.GameActions;
+using MegaCrit.Sts2.Core.Map;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Cards;
+using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
+using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using MegaCrit.Sts2.Core.Nodes.Events;
+using MegaCrit.Sts2.Core.Nodes.Events.Custom;
+using MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere;
+using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
+using MegaCrit.Sts2.Core.Nodes.Relics;
+using MegaCrit.Sts2.Core.Nodes.RestSite;
+using MegaCrit.Sts2.Core.Nodes.Rewards;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Nodes.Screens;
+using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
+using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
+
+namespace Sts2CombatAI;
+
+public enum AutoPlayMode
+{
+    Idle = 0,
+    SingleStep = 1,
+    CombatAuto = 2,
+    GlobalAuto = 3,
+}
+
+/// <summary>
+/// Full-run auto-executor (Combat + ALL Macro screens) built directly on top of E2Ev3ModAdvisor (Ironclad &amp; The Silent).
+/// Executes combat actions (cards, potions, end turn, in-combat selections) AND all macro decisions
+/// (map routing, card rewards, events/ancients, rest site, shop/fake shop, rewards, treasure, relic select,
+/// bundles, deck upgrade/remove/transform/duplicate/enchant, crystal sphere) via STS2's native UI &amp; ActionQueue.
+/// </summary>
+public sealed class CombatAutoPlayer
+{
+    const BindingFlags BF = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+
+    // NPlayerHand selection
+    static readonly MethodInfo? MHandHolderPressed = typeof(NPlayerHand).GetMethod("OnHolderPressed", BF);
+    static readonly MethodInfo? MHandConfirm = typeof(NPlayerHand).GetMethod("OnSelectModeConfirmButtonPressed", BF);
+    static readonly FieldInfo? FHandConfirmBtn = typeof(NPlayerHand).GetField("_selectModeConfirmButton", BF);
+    static readonly FieldInfo? FHandSelected = typeof(NPlayerHand).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FHandPrefs = typeof(NPlayerHand).GetField("_prefs", BF);
+    static readonly FieldInfo? FHandIsDisabled = typeof(NPlayerHand).GetField("_isDisabled", BF);
+    static readonly PropertyInfo? PEndTurnCanEnd = typeof(NEndTurnButton).GetProperty("CanTurnBeEnded", BF);
+
+    // NChooseACardSelectionScreen
+    static readonly FieldInfo? FChooseCardRow = typeof(NChooseACardSelectionScreen).GetField("_cardRow", BF);
+    static readonly FieldInfo? FChooseSkipBtn = typeof(NChooseACardSelectionScreen).GetField("_skipButton", BF);
+    static readonly FieldInfo? FChooseSelected = typeof(NChooseACardSelectionScreen).GetField("_cardSelected", BF);
+    static readonly FieldInfo? FChooseOpenedTicks = typeof(NChooseACardSelectionScreen).GetField("_openedTicks", BF);
+    static readonly FieldInfo? FChooseNoSelMs = typeof(NChooseACardSelectionScreen).GetField("_noSelectionTimeMsec", BF);
+    static readonly MethodInfo? MChooseSelectHolder = typeof(NChooseACardSelectionScreen).GetMethod("SelectHolder", BF);
+    static readonly MethodInfo? MChooseSkip = typeof(NChooseACardSelectionScreen).GetMethod("OnSkipButtonReleased", BF);
+
+    // NCombatPileCardSelectScreen
+    static readonly FieldInfo? FPileSelected = typeof(NCombatPileCardSelectScreen).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FPilePrefs = typeof(NCombatPileCardSelectScreen).GetField("_prefs", BF);
+    static readonly MethodInfo? MPileCardClicked = typeof(NCombatPileCardSelectScreen).GetMethod("OnCardClicked", BF);
+    static readonly MethodInfo? MPileComplete = typeof(NCombatPileCardSelectScreen).GetMethod("CompleteSelection", BF);
+
+    // NSimpleCardSelectScreen
+    static readonly FieldInfo? FSimpleSelected = typeof(NSimpleCardSelectScreen).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FSimplePrefs = typeof(NSimpleCardSelectScreen).GetField("_prefs", BF);
+    static readonly MethodInfo? MSimpleCardClicked = typeof(NSimpleCardSelectScreen).GetMethod("OnCardClicked", BF);
+    static readonly MethodInfo? MSimpleComplete = typeof(NSimpleCardSelectScreen).GetMethod("CompleteSelection", BF);
+
+    // NCardRewardSelectionScreen
+    static readonly FieldInfo? FCardRewAltContainer = typeof(NCardRewardSelectionScreen).GetField("_rewardAlternativesContainer", BF);
+    static readonly FieldInfo? FCardRewNoSelMs = typeof(NCardRewardSelectionScreen).GetField("_noSelectionTimeMsec", BF);
+    static readonly MethodInfo? MCardRewSelectCard = typeof(NCardRewardSelectionScreen).GetMethod("SelectCard", BF);
+    static readonly FieldInfo? FAltBtnOptName = typeof(NCardRewardAlternativeButton).GetField("_optionName", BF);
+
+    // NChooseABundleSelectionScreen
+    static readonly FieldInfo? FBundleRow = typeof(NChooseABundleSelectionScreen).GetField("_bundleRow", BF);
+    static readonly FieldInfo? FBundleSelected = typeof(NChooseABundleSelectionScreen).GetField("_selectedBundle", BF);
+    static readonly FieldInfo? FBundlePreviewConfirm = typeof(NChooseABundleSelectionScreen).GetField("_previewConfirmButton", BF);
+    static readonly FieldInfo? FBundleSkip = typeof(NChooseABundleSelectionScreen).GetField("_skipButton", BF);
+    static readonly MethodInfo? MBundleClicked = typeof(NChooseABundleSelectionScreen).GetMethod("OnBundleClicked", BF);
+
+    // Deck select screens (Upgrade, Transform, Enchant, Generic)
+    static readonly MethodInfo? MDeckCardClicked = typeof(NDeckCardSelectScreen).GetMethod("OnCardClicked", BF);
+    static readonly FieldInfo? FDeckSelected = typeof(NDeckCardSelectScreen).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FDeckPrefs = typeof(NDeckCardSelectScreen).GetField("_prefs", BF);
+    static readonly FieldInfo? FDeckPreviewCont = typeof(NDeckCardSelectScreen).GetField("_previewContainer", BF);
+    static readonly FieldInfo? FDeckPreviewConfirm = typeof(NDeckCardSelectScreen).GetField("_previewConfirmButton", BF);
+    static readonly FieldInfo? FDeckConfirm = typeof(NDeckCardSelectScreen).GetField("_confirmButton", BF);
+    static readonly FieldInfo? FDeckClose = typeof(NDeckCardSelectScreen).GetField("_closeButton", BF);
+
+    static readonly MethodInfo? MDeckUpgClicked = typeof(NDeckUpgradeSelectScreen).GetMethod("OnCardClicked", BF);
+    static readonly FieldInfo? FDeckUpgSelected = typeof(NDeckUpgradeSelectScreen).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FDeckUpgSingleCont = typeof(NDeckUpgradeSelectScreen).GetField("_upgradeSinglePreviewContainer", BF);
+    static readonly FieldInfo? FDeckUpgMultiCont = typeof(NDeckUpgradeSelectScreen).GetField("_upgradeMultiPreviewContainer", BF);
+    static readonly FieldInfo? FDeckUpgSingleConfirm = typeof(NDeckUpgradeSelectScreen).GetField("_singlePreviewConfirmButton", BF);
+    static readonly FieldInfo? FDeckUpgMultiConfirm = typeof(NDeckUpgradeSelectScreen).GetField("_multiPreviewConfirmButton", BF);
+    static readonly FieldInfo? FDeckUpgClose = typeof(NDeckUpgradeSelectScreen).GetField("_closeButton", BF);
+
+    static readonly MethodInfo? MDeckTrClicked = typeof(NDeckTransformSelectScreen).GetMethod("OnCardClicked", BF);
+    static readonly FieldInfo? FDeckTrSelected = typeof(NDeckTransformSelectScreen).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FDeckTrPrefs = typeof(NDeckTransformSelectScreen).GetField("_prefs", BF);
+    static readonly FieldInfo? FDeckTrPreviewCont = typeof(NDeckTransformSelectScreen).GetField("_previewContainer", BF);
+    static readonly FieldInfo? FDeckTrPreviewConfirm = typeof(NDeckTransformSelectScreen).GetField("_previewConfirmButton", BF);
+    static readonly FieldInfo? FDeckTrConfirm = typeof(NDeckTransformSelectScreen).GetField("_confirmButton", BF);
+    static readonly FieldInfo? FDeckTrClose = typeof(NDeckTransformSelectScreen).GetField("_closeButton", BF);
+
+    static readonly MethodInfo? MDeckEnchClicked = typeof(NDeckEnchantSelectScreen).GetMethod("OnCardClicked", BF);
+    static readonly FieldInfo? FDeckEnchSelected = typeof(NDeckEnchantSelectScreen).GetField("_selectedCards", BF);
+    static readonly FieldInfo? FDeckEnchPrefs = typeof(NDeckEnchantSelectScreen).GetField("_prefs", BF);
+    static readonly FieldInfo? FDeckEnchSingleCont = typeof(NDeckEnchantSelectScreen).GetField("_enchantSinglePreviewContainer", BF);
+    static readonly FieldInfo? FDeckEnchMultiCont = typeof(NDeckEnchantSelectScreen).GetField("_enchantMultiPreviewContainer", BF);
+    static readonly FieldInfo? FDeckEnchSingleConfirm = typeof(NDeckEnchantSelectScreen).GetField("_singlePreviewConfirmButton", BF);
+    static readonly FieldInfo? FDeckEnchMultiConfirm = typeof(NDeckEnchantSelectScreen).GetField("_multiPreviewConfirmButton", BF);
+    static readonly FieldInfo? FDeckEnchConfirm = typeof(NDeckEnchantSelectScreen).GetField("_confirmButton", BF);
+    static readonly FieldInfo? FDeckEnchClose = typeof(NDeckEnchantSelectScreen).GetField("_closeButton", BF);
+
+    // Rewards, Relic Select, Treasure, Crystal Sphere, Shop, Fake Shop, Map, Event
+    static readonly FieldInfo? FRewButtons = typeof(NRewardsScreen).GetField("_rewardButtons", BF);
+    static readonly FieldInfo? FRewSkippedButtons = typeof(NRewardsScreen).GetField("_skippedRewardButtons", BF);
+    static readonly FieldInfo? FRewProceed = typeof(NRewardsScreen).GetField("_proceedButton", BF);
+
+    static readonly FieldInfo? FChooseRelicRow = typeof(NChooseARelicSelection).GetField("_relicRow", BF);
+    static readonly FieldInfo? FChooseRelicSkip = typeof(NChooseARelicSelection).GetField("_skipButton", BF);
+    static readonly FieldInfo? FChooseRelicSelected = typeof(NChooseARelicSelection).GetField("_relicSelected", BF);
+    static readonly MethodInfo? MChooseRelicSelect = typeof(NChooseARelicSelection).GetMethod("SelectHolder", BF);
+
+    static readonly FieldInfo? FTreasureChestBtn = typeof(NTreasureRoom).GetField("_chestButton", BF);
+    static readonly FieldInfo? FTreasureRelicCol = typeof(NTreasureRoom).GetField("_relicCollection", BF);
+    static readonly MethodInfo? MTreasureChestReleased = typeof(NTreasureRoom).GetMethod("OnChestButtonReleased", BF);
+
+    static readonly FieldInfo? FCrystalCells = typeof(NCrystalSphereScreen).GetField("_cellContainer", BF);
+    static readonly FieldInfo? FCrystalProceed = typeof(NCrystalSphereScreen).GetField("_proceedButton", BF);
+
+    static readonly FieldInfo? FInvBackBtn = typeof(NMerchantInventory).GetField("_backButton", BF);
+    static readonly FieldInfo? FFakeMerchProceed = typeof(NFakeMerchant).GetField("_proceedButton", BF);
+    static readonly MethodInfo? MMerchantSlotSelected = typeof(NMerchantSlot).GetMethod("OnSelected", BF);
+
+    static readonly FieldInfo? FMapPointsDict = typeof(NMapScreen).GetField("_mapPointDictionary", BF);
+    static readonly FieldInfo? FMapStartNode = typeof(NMapScreen).GetField("_startingPointNode", BF);
+    static readonly FieldInfo? FAncientDialogueHitbox = typeof(NAncientEventLayout).GetField("_dialogueHitbox", BF);
+    static readonly PropertyInfo? PEventBtnIndex = typeof(NEventOptionButton).GetProperty("Index", BF);
+
+    public AutoPlayMode Mode { get; private set; } = AutoPlayMode.Idle;
+    public string StatusText { get; private set; } = "";
+
+    double _cooldown;
+    int _consecutiveFailures;
+    int _actionsThisTurn;
+    int _lastRound = -1;
+    object? _lastCombatId;
+    ulong _lastDiagMs;
+
+    void LogWaitDiag(string reason)
+    {
+        ulong now = Time.GetTicksMsec();
+        if (now - _lastDiagMs < 2000) return;
+        _lastDiagMs = now;
+        GD.Print($"[Sts2CombatAI] AutoWait ({Mode}): {reason}");
+    }
+
+    public void RequestSingleStep()
+    {
+        Mode = AutoPlayMode.SingleStep;
+        _cooldown = 0.0;
+        _consecutiveFailures = 0;
+        _lastDiagMs = 0;
+        StatusText = E2Ev3Loc.T("AI 单步执行中...", "AI executing 1 step...");
+        GD.Print("[Sts2CombatAI] AutoPlayMode -> SingleStep");
+    }
+
+    public void SetMode(AutoPlayMode mode)
+    {
+        if (mode == AutoPlayMode.Idle)
+        {
+            Stop("");
+            return;
+        }
+        Mode = mode;
+        _cooldown = 0.0;
+        _consecutiveFailures = 0;
+        _lastDiagMs = 0;
+        StatusText = mode switch
+        {
+            AutoPlayMode.CombatAuto => E2Ev3Loc.T("仅接管战斗 (Esc 停止)", "Combat Auto ON (Esc stop)"),
+            AutoPlayMode.GlobalAuto => E2Ev3Loc.T("全局接管已开启 (Esc 急停)", "Global Auto ON (Esc stop)"),
+            _ => "",
+        };
+        GD.Print($"[Sts2CombatAI] AutoPlayMode -> {mode}");
+    }
+
+    public void CycleMode()
+    {
+        var next = Mode switch
+        {
+            AutoPlayMode.Idle => AutoPlayMode.CombatAuto,
+            AutoPlayMode.CombatAuto => AutoPlayMode.GlobalAuto,
+            _ => AutoPlayMode.Idle,
+        };
+        SetMode(next);
+    }
+
+    public void Stop(string reason = "")
+    {
+        if (Mode != AutoPlayMode.Idle)
+            GD.Print($"[Sts2CombatAI] AutoPlayMode -> Idle ({reason})");
+        Mode = AutoPlayMode.Idle;
+        _cooldown = 0.0;
+        _consecutiveFailures = 0;
+        StatusText = reason;
+    }
+
+    static bool IsMacroOverlay(Control? topOverlay) =>
+        topOverlay is NRewardsScreen
+            or NCardRewardSelectionScreen
+            or NChooseARelicSelection
+            or NChooseABundleSelectionScreen
+            or NDeckUpgradeSelectScreen
+            or NDeckTransformSelectScreen
+            or NDeckEnchantSelectScreen
+            or NDeckCardSelectScreen
+            or NCrystalSphereScreen;
+
+    /// <summary>
+    /// Called every frame from AdvisorOverlay.OnProcessFrame. Returns true when an action was executed
+    /// so the HUD can immediately force a state refresh.
+    /// </summary>
+    public bool Update(double delta, RunState s, Player me, Control? topOverlay, NPlayerHand? hand, int mctsSims)
+    {
+        if (Mode == AutoPlayMode.Idle) return false;
+
+        // Auto-stop on Game Over
+        if (topOverlay is NGameOverScreen)
+        {
+            Stop(E2Ev3Loc.T("对局结束，已停止托管", "Run ended, auto-play stopped"));
+            return false;
+        }
+
+        if (_cooldown > 0.0)
+        {
+            _cooldown -= delta;
+            return false;
+        }
+
+        // CRITICAL: Never act while STS2 is changing rooms / transitioning between Acts!
+        // Acting on NMapScreen during Act 1 -> Act 2 transition hijacks the map vote and skips Act 2's Ancient room!
+        if (RunManager.Instance?.IsChangingRooms == true || s.CurrentRoom == null)
+        {
+            LogWaitDiag("RunManager.IsChangingRooms or CurrentRoom==null");
+            _cooldown = 0.25;
+            return false;
+        }
+
+        // Ignore overlays that are hidden/covered underneath NMapScreen (e.g. NRewardsScreen stays on NOverlayStack after Proceed!)
+        if (topOverlay != null && (!GodotObject.IsInstanceValid(topOverlay) || !topOverlay.IsVisibleInTree() || E2Ev3ModAdvisor.IsOverlayStackCovered()))
+            topOverlay = null;
+
+        var cm = CombatManager.Instance;
+        bool mapOpen = (topOverlay == null || topOverlay is NRewardsScreen) && IsMapReadyToTravel(s);
+        if (mapOpen) topOverlay = null;
+        bool isMacroOv = !mapOpen && IsMacroOverlay(topOverlay);
+        bool inCombat = !isMacroOv && !mapOpen && cm != null && cm.IsInProgress && !cm.IsOverOrEnding && !cm.IsEnding;
+
+        // CombatAuto mode stays armed outside combat without touching any macro screens!
+        if (Mode == AutoPlayMode.CombatAuto && !inCombat)
+            return false;
+
+        // Macro overlays (Rewards, CardReward, DeckSelect, RelicSelect, Bundle, CrystalSphere) and open Map
+        // MUST execute even if CombatManager.IsOverOrEnding is still true right after combat!
+        if (isMacroOv || mapOpen)
+            return ExecuteMacroStep(s, me, topOverlay, hand, mctsSims);
+
+        // Wait while combat is actively transitioning (starting/ending) with no macro overlay open
+        if (cm != null && cm.IsInProgress && (cm.IsStarting || cm.IsEnding || cm.IsOverOrEnding))
+        {
+            LogWaitDiag($"combat transitioning (starting={cm.IsStarting}, ending={cm.IsEnding}, over={cm.IsOverOrEnding})");
+            return false;
+        }
+
+        // --- A. Active Combat Path ---
+        if (inCombat)
+        {
+            CombatState? cs = (s.CurrentRoom as CombatRoom)?.CombatState;
+            if (cs == null && s.CurrentRoom is EventRoom && NEventRoom.Instance?.EmbeddedCombatRoom != null)
+                cs = cm!.DebugOnlyGetState();
+            if (cs == null)
+            {
+                LogWaitDiag("combat state null");
+                return false;
+            }
+
+            object? cid = cm!.CurrentCombatId;
+            if (!Equals(cid, _lastCombatId))
+            {
+                _lastCombatId = cid;
+                _lastRound = -1;
+                _actionsThisTurn = 0;
+            }
+
+            // A1. In-combat selection overlays MUST run even during Enemy Turn!
+            // (e.g. Knowledge Demon's Curse of Knowledge opens NChooseACardSelectionScreen during Enemy Turn!)
+            if (topOverlay != null)
+            {
+                if (topOverlay is NChooseACardSelectionScreen ||
+                    topOverlay is NCombatPileCardSelectScreen ||
+                    topOverlay is NSimpleCardSelectScreen)
+                {
+                    return ExecuteInCombatOverlaySelection(s, me, topOverlay, hand, mctsSims);
+                }
+                LogWaitDiag($"combat blocked by overlay {topOverlay.GetType().Name}");
+                return false;
+            }
+
+            // A2. In-combat hand selection (Survivor, Acrobatics, Prepared, Armaments, True Grit+, Gambling Chip, enemy-turn discard)
+            if (hand != null && hand.IsInCardSelection)
+                return ExecuteHandSelectionStep(s, me, hand, mctsSims);
+
+            if (cs.RoundNumber != _lastRound)
+            {
+                _lastRound = cs.RoundNumber;
+                _actionsThisTurn = 0;
+                // Wait briefly on brand-new turn/combat so start-of-turn relics & opening hand draw finish cleanly
+                _cooldown = 0.35;
+                return false;
+            }
+
+            if (cm.IsEnemyTurnStarted || cm.EndingPlayerTurnPhaseOne || cm.EndingPlayerTurnPhaseTwo || cm.IsPlayerReadyToEndTurn(me))
+                return false;
+            if (cs.CurrentSide != CombatSide.Player)
+                return false;
+
+            // A3. Normal combat play
+            if (cm.PlayerActionsDisabled) { LogWaitDiag("cm.PlayerActionsDisabled"); return false; }
+            var aqs = RunManager.Instance?.ActionQueueSet;
+            if (aqs != null && !aqs.IsEmpty) { LogWaitDiag("combat ActionQueueSet not empty"); return false; }
+            if (hand != null && (FHandIsDisabled?.GetValue(hand) is true || hand.InCardPlay))
+            {
+                LogWaitDiag("hand disabled or in card play");
+                return false;
+            }
+            // CRITICAL: Never act or enqueue EndPlayerTurnAction before STS2 enables EndTurnButton and finishes drawing hand holders!
+            var combatUi = (NCombatRoom.Instance ?? NEventRoom.Instance?.EmbeddedCombatRoom)?.Ui;
+            if (combatUi?.EndTurnButton is { } etb &&
+                (!etb.IsEnabled || (PEndTurnCanEnd?.GetValue(etb) is bool canEnd && !canEnd)))
+            {
+                LogWaitDiag("EndTurnButton not ready (turn starting/drawing)");
+                return false;
+            }
+            if (hand != null && me.PlayerCombatState != null &&
+                hand.ActiveHolders.Count < me.PlayerCombatState.Hand.Cards.Count)
+            {
+                LogWaitDiag($"waiting for hand draw animation ({hand.ActiveHolders.Count}/{me.PlayerCombatState.Hand.Cards.Count})");
+                return false;
+            }
+
+            if (_actionsThisTurn >= 80)
+            {
+                Stop(E2Ev3Loc.T("单回合动作过多已自动暂停", "Paused: too many actions in 1 turn"));
+                return false;
+            }
+
+            var res = E2Ev3ModAdvisor.EvaluateCurrent(s, me, null, hand, mctsSims);
+            if (mctsSims > 0 && E2Ev3ModAdvisor.IsMctsComputingFor(s, me, cs, mctsSims))
+            {
+                // Non-blocking wait while background MCTS finishes (~100-250ms) so Godot stays at 60 FPS!
+                return false;
+            }
+            if (res == null || res.Options.Count == 0)
+            {
+                _consecutiveFailures++;
+                _cooldown = 0.25;
+                if (_consecutiveFailures >= 8) Stop(E2Ev3Loc.T("无可执行动作", "No executable action"));
+                return false;
+            }
+
+            foreach (var opt in res.Options)
+            {
+                if (TryExecuteCombatOption(me, cs, hand, opt, out bool endedTurn))
+                {
+                    _consecutiveFailures = 0;
+                    _actionsThisTurn++;
+                    StatusText = E2Ev3Loc.T($"执行: {opt.Label}", $"Play: {opt.Label}");
+                    GD.Print($"[Sts2CombatAI] AutoPlay T{cs.RoundNumber}: {opt.Label} (V={res.VWin:P1})");
+
+                    if (Mode == AutoPlayMode.SingleStep)
+                        Mode = AutoPlayMode.Idle;
+
+                    _cooldown = endedTurn ? 0.90 : 0.30;
+                    return true;
+                }
+            }
+
+            _consecutiveFailures++;
+            _cooldown = 0.25;
+            if (_consecutiveFailures >= 6)
+                Stop(E2Ev3Loc.T("动作无法执行，已暂停", "Paused: action failed"));
+            return false;
+        }
+
+        // --- B. Macro (Out-of-Combat) Global Auto-Play Path ---
+        return ExecuteMacroStep(s, me, topOverlay, hand, mctsSims);
+    }
+
+    // =========================================================================
+    // Combat Execution Helpers
+    // =========================================================================
+    bool TryExecuteCombatOption(Player me, CombatState cs, NPlayerHand? hand, RankedOption opt, out bool endedTurn)
+    {
+        endedTurn = false;
+        int act = opt.EnvActId;
+
+        if (act == 0 || opt.IsSkipOrDone)
+        {
+            var sync = RunManager.Instance?.ActionQueueSynchronizer;
+            if (sync == null) return false;
+            sync.RequestEnqueue(new EndPlayerTurnAction(me, cs.RoundNumber));
+            endedTurn = true;
+            return true;
+        }
+
+        if (act >= 1 && act <= 60 && opt.Card != null)
+        {
+            if (hand != null && hand.GetCardHolder(opt.Card) == null)
+                return false;
+            Creature? tgt = opt.Card.TargetType == TargetType.AnyEnemy ? opt.Target : null;
+            if (opt.Card.TargetType == TargetType.AnyEnemy && (tgt == null || !tgt.IsAlive))
+                return false;
+            return opt.Card.TryManualPlay(tgt);
+        }
+
+        if ((act >= 61 && act <= 78) || (act >= 100 && act <= 111))
+        {
+            if (RunManager.Instance?.IsPotionUseLocked == true) return false;
+            int pSlot = act <= 78 ? (act - 61) / 6 : 3 + (act - 100) / 6;
+            if (pSlot < 0 || pSlot >= me.PotionSlots.Count) return false;
+            PotionModel? pot = me.PotionSlots[pSlot];
+            if (pot == null || pot.IsQueued || pot.HasBeenRemovedFromState || !pot.PassesCustomUsabilityCheck)
+                return false;
+            Creature? tgt = pot.TargetType switch
+            {
+                TargetType.AnyEnemy => opt.Target,
+                TargetType.Self or TargetType.AnyPlayer or TargetType.AllAllies => me.Creature,
+                _ => null,
+            };
+            if (pot.TargetType == TargetType.AnyEnemy && (tgt == null || !tgt.IsAlive))
+                return false;
+            if (!pot.IsValidTarget(tgt))
+            {
+                // Fallback: try me.Creature or null if STS2 expects the opposite for a self/untargeted potion
+                if (tgt != me.Creature && pot.IsValidTarget(me.Creature)) tgt = me.Creature;
+                else if (tgt != null && pot.IsValidTarget(null)) tgt = null;
+                else return false;
+            }
+            pot.EnqueueManualUse(tgt);
+            return true;
+        }
+
+        return false;
+    }
+
+    bool ExecuteHandSelectionStep(RunState s, Player me, NPlayerHand hand, int mctsSims)
+    {
+        var selectedList = FHandSelected?.GetValue(hand) as IReadOnlyList<CardModel>;
+        var selSet = selectedList != null
+            ? new HashSet<CardModel>(selectedList, ReferenceEqualityComparer.Instance)
+            : new HashSet<CardModel>(ReferenceEqualityComparer.Instance);
+        var prefs = FHandPrefs?.GetValue(hand) is CardSelectorPrefs hp ? hp : default;
+
+        if (prefs.MaxSelect > 0 && selSet.Count >= prefs.MaxSelect)
+        {
+            if (MHandConfirm != null && FHandConfirmBtn?.GetValue(hand) is NButton cBtn && cBtn.IsEnabled)
+            {
+                MHandConfirm.Invoke(hand, new object[] { cBtn });
+                FinishStep(E2Ev3Loc.T("确认提交", "Confirm"), 0.30);
+                return true;
+            }
+            _cooldown = 0.15;
+            return false;
+        }
+
+        var res = E2Ev3ModAdvisor.EvaluateCurrent(s, me, null, hand, mctsSims);
+        if (res == null || res.Options.Count == 0) { _cooldown = 0.20; return false; }
+
+        foreach (var opt in res.Options)
+        {
+            if (opt.IsSkipOrDone)
+            {
+                if (MHandConfirm != null && FHandConfirmBtn?.GetValue(hand) is NButton btn && btn.IsEnabled)
+                {
+                    MHandConfirm.Invoke(hand, new object[] { btn });
+                    FinishStep(opt.Label, 0.30);
+                    return true;
+                }
+            }
+            else if (opt.Card != null && !selSet.Contains(opt.Card) && MHandHolderPressed != null)
+            {
+                var holder = hand.GetCardHolder(opt.Card);
+                if (holder != null)
+                {
+                    MHandHolderPressed.Invoke(hand, new object[] { holder });
+                    FinishStep(opt.Label, 0.28);
+                    return true;
+                }
+            }
+        }
+
+        _cooldown = 0.20;
+        return false;
+    }
+
+    bool ExecuteInCombatOverlaySelection(RunState s, Player me, Control topOverlay, NPlayerHand? hand, int mctsSims)
+    {
+        if (topOverlay is NChooseACardSelectionScreen chooseScr)
+        {
+            if (!IsChooseCardReady(chooseScr)) { _cooldown = 0.15; return false; }
+        }
+        else if (topOverlay is NCombatPileCardSelectScreen pileCheck)
+        {
+            if (CountSelected(FPileSelected?.GetValue(pileCheck)) is int selCnt &&
+                FPilePrefs?.GetValue(pileCheck) is CardSelectorPrefs pp && pp.MaxSelect > 0 && selCnt >= pp.MaxSelect &&
+                MPileComplete != null)
+            {
+                MPileComplete.Invoke(pileCheck, null);
+                FinishStep(E2Ev3Loc.T("确认牌堆选择", "Confirm Pile"), 0.32);
+                return true;
+            }
+        }
+        else if (topOverlay is NSimpleCardSelectScreen simpleCheck)
+        {
+            if (CountSelected(FSimpleSelected?.GetValue(simpleCheck)) is int selCnt &&
+                FSimplePrefs?.GetValue(simpleCheck) is CardSelectorPrefs sp && sp.MaxSelect > 0 && selCnt >= sp.MaxSelect &&
+                MSimpleComplete != null)
+            {
+                MSimpleComplete.Invoke(simpleCheck, null);
+                FinishStep(E2Ev3Loc.T("确认选牌", "Confirm"), 0.32);
+                return true;
+            }
+        }
+
+        var res = E2Ev3ModAdvisor.EvaluateCurrent(s, me, topOverlay, hand, mctsSims);
+        if (res == null || res.Options.Count == 0) { _cooldown = 0.20; return false; }
+
+        foreach (var opt in res.Options)
+        {
+            if (TryExecuteCardSelectOverlay(topOverlay, opt))
+                return true;
+        }
+
+        _cooldown = 0.20;
+        return false;
+    }
+
+    // =========================================================================
+    // Macro (Out-of-Combat) Execution
+    // =========================================================================
+    bool ExecuteMacroStep(RunState s, Player me, Control? topOverlay, NPlayerHand? hand, int mctsSims)
+    {
+        // NOTE: Do NOT gate macro screens on RunManager.ActionQueueSet.IsEmpty!
+        // In STS2, Events, Rewards, Card Rewards, and Deck Selections pause an action in ActionQueueSet
+        // (PauseActionForPlayerChoice) while waiting for the player to click a UI button.
+
+        // 1. Check 2-step preview confirmation buttons on deck/bundle selection overlays BEFORE re-evaluating!
+        if (topOverlay != null && TryClickPendingOverlayConfirm(topOverlay))
+            return true;
+
+        // 2. Check Crystal Sphere completion proceed button
+        if (topOverlay is NCrystalSphereScreen csCheck)
+        {
+            if (TryClickButton(FCrystalProceed?.GetValue(csCheck) as NClickableControl, E2Ev3Loc.T("离开水晶球", "Leave Crystal Sphere"), 0.45))
+                return true;
+        }
+
+        var res = E2Ev3ModAdvisor.EvaluateCurrent(s, me, topOverlay, hand, mctsSims);
+
+        // Handle finished rooms whose Proceed button is ready (CombatRoom after Rewards close, Event single Proceed, RestSite/Shop/Treasure Proceed)
+        if ((res == null || res.Options.Count == 0) && topOverlay == null)
+        {
+            if (TryClickRoomProceed(s))
+                return true;
+        }
+
+        if (res == null || res.Options.Count == 0)
+        {
+            LogWaitDiag($"macro no options (ov={topOverlay?.GetType().Name ?? "null"}, room={s.CurrentRoom?.GetType().Name ?? "null"}, mapOpen={NMapScreen.Instance?.IsOpen})");
+            _cooldown = 0.30;
+            return false;
+        }
+
+        // A. Active Overlays
+        if (topOverlay != null)
+        {
+            // A1. Card Reward screen
+            if (topOverlay is NCardRewardSelectionScreen rewCardScr)
+            {
+                if (!IsCardRewardReady(rewCardScr)) { _cooldown = 0.15; return false; }
+                foreach (var opt in res.Options)
+                {
+                    if (opt.Card != null && MCardRewSelectCard != null)
+                    {
+                        var holder = FindCardHolderInTree(rewCardScr, opt.Card);
+                        if (holder != null)
+                        {
+                            MCardRewSelectCard.Invoke(rewCardScr, new object[] { holder });
+                            FinishStep(opt.Label, 0.45);
+                            return true;
+                        }
+                    }
+                    else if (opt.IsReroll || opt.IsSkipOrDone)
+                    {
+                        Node altRoot = (FCardRewAltContainer?.GetValue(rewCardScr) as Node) ?? rewCardScr;
+                        var altBtns = new List<NCardRewardAlternativeButton>();
+                        CollectDescendants(altRoot, altBtns);
+                        NCardRewardAlternativeButton? picked = null;
+                        foreach (var ab in altBtns)
+                        {
+                            if (!ab.IsVisibleInTree() || !ab.IsEnabled) continue;
+                            string onm = (FAltBtnOptName?.GetValue(ab) as string ?? "").ToUpperInvariant();
+                            bool isRerollBtn = onm.Contains("REROLL") || onm.Contains("DRIFTWOOD");
+                            if (opt.IsReroll && isRerollBtn) { picked = ab; break; }
+                            if (!opt.IsReroll && !isRerollBtn) { picked = ab; break; }
+                        }
+                        if (TryClickButton(picked, opt.Label, 0.45))
+                            return true;
+                    }
+                }
+                _cooldown = 0.25;
+                return false;
+            }
+
+            // A2. ChooseACard / SimpleCardSelect / CombatPile overlays
+            if (topOverlay is NChooseACardSelectionScreen ||
+                topOverlay is NSimpleCardSelectScreen ||
+                topOverlay is NCombatPileCardSelectScreen)
+            {
+                if (topOverlay is NChooseACardSelectionScreen cc && !IsChooseCardReady(cc))
+                {
+                    _cooldown = 0.15;
+                    return false;
+                }
+                foreach (var opt in res.Options)
+                {
+                    if (TryExecuteCardSelectOverlay(topOverlay, opt))
+                        return true;
+                }
+                _cooldown = 0.25;
+                return false;
+            }
+
+            // A3. Bundle Selection (ScrollBoxes)
+            if (topOverlay is NChooseABundleSelectionScreen bundleScr)
+            {
+                foreach (var opt in res.Options)
+                {
+                    if (opt.IsSkipOrDone)
+                    {
+                        if (TryClickButton(FBundleSkip?.GetValue(bundleScr) as NClickableControl, opt.Label, 0.45))
+                            return true;
+                    }
+                    else if (opt.BundleIndex >= 0 && MBundleClicked != null)
+                    {
+                        Node searchRoot = (FBundleRow?.GetValue(bundleScr) as Node) ?? bundleScr;
+                        var bundles = new List<NCardBundle>();
+                        CollectDescendants(searchRoot, bundles);
+                        if (opt.BundleIndex < bundles.Count)
+                        {
+                            MBundleClicked.Invoke(bundleScr, new object[] { bundles[opt.BundleIndex] });
+                            FinishStep(opt.Label, 0.38);
+                            return true;
+                        }
+                    }
+                }
+                _cooldown = 0.25;
+                return false;
+            }
+
+            // A4. Deck Selection screens (Upgrade / Transform / Enchant / Generic Remove/Duplicate)
+            if (topOverlay is NDeckUpgradeSelectScreen ||
+                topOverlay is NDeckTransformSelectScreen ||
+                topOverlay is NDeckEnchantSelectScreen ||
+                topOverlay is NDeckCardSelectScreen)
+            {
+                foreach (var opt in res.Options)
+                {
+                    if (TryExecuteDeckSelectOverlay(topOverlay, opt))
+                        return true;
+                }
+                _cooldown = 0.25;
+                return false;
+            }
+
+            // A5. Rewards Screen
+            if (topOverlay is NRewardsScreen rewScr)
+            {
+                var skippedSet = new HashSet<object>(ReferenceEqualityComparer.Instance);
+                if (FRewSkippedButtons?.GetValue(rewScr) is IEnumerable skipList)
+                    foreach (var sk in skipList) if (sk != null) skippedSet.Add(sk);
+
+                var rBtns = new List<NRewardButton>();
+                if (FRewButtons?.GetValue(rewScr) is IEnumerable list)
+                {
+                    foreach (var item in list)
+                    {
+                        if (item == null || skippedSet.Contains(item)) continue;
+                        if (item is NRewardButton rb && GodotObject.IsInstanceValid(rb))
+                            rBtns.Add(rb);
+                        else if (item is Node linkedNode && GodotObject.IsInstanceValid(linkedNode))
+                            CollectDescendants(linkedNode, rBtns);
+                    }
+                }
+                if (rBtns.Count == 0) CollectDescendants(rewScr, rBtns);
+
+                foreach (var opt in res.Options)
+                {
+                    if (opt.EnvActId >= 400 && opt.EnvActId <= 404 && opt.PotionSlot >= 0)
+                    {
+                        if (TryUsePotionOoc(me, opt.PotionSlot, opt.Label))
+                            return true;
+                    }
+                    else if (opt.EnvActId >= 405 && opt.EnvActId <= 409 && opt.PotionSlot >= 0)
+                    {
+                        if (TryDiscardPotionOoc(me, opt.PotionSlot, opt.Label))
+                            return true;
+                    }
+                    else if (opt.IsSkipOrDone && opt.Reward == null)
+                    {
+                        if (TryClickButton(FRewProceed?.GetValue(rewScr) as NClickableControl, opt.Label, 0.48))
+                            return true;
+                    }
+                    else if (opt.Reward != null && !opt.IsSkipOrDone)
+                    {
+                        var match = rBtns.FirstOrDefault(b => b.IsVisibleInTree() && b.IsEnabled && !skippedSet.Contains(b) && ReferenceEquals(b.Reward, opt.Reward))
+                            ?? rBtns.FirstOrDefault(b => b.IsVisibleInTree() && b.IsEnabled && !skippedSet.Contains(b) && b.Reward?.GetType() == opt.Reward.GetType());
+                        if (TryClickButton(match, opt.Label, 0.45))
+                            return true;
+                    }
+                }
+                // All remaining rewards are recommended to skip -> click Proceed
+                if (TryClickButton(FRewProceed?.GetValue(rewScr) as NClickableControl, E2Ev3Loc.T("跳过剩余奖励", "Proceed Rewards"), 0.48))
+                    return true;
+                LogWaitDiag($"NRewardsScreen unable to click (btns={rBtns.Count}, top={res.Options[0].Label})");
+                _cooldown = 0.30;
+                return false;
+            }
+
+            // A6. Multi-Relic Selection
+            if (topOverlay is NChooseARelicSelection relScr)
+            {
+                if (FChooseRelicSelected?.GetValue(relScr) is true) { _cooldown = 0.20; return false; }
+                foreach (var opt in res.Options)
+                {
+                    if (opt.IsSkipOrDone)
+                    {
+                        if (TryClickButton(FChooseRelicSkip?.GetValue(relScr) as NClickableControl, opt.Label, 0.45))
+                            return true;
+                    }
+                    else if (opt.Relic != null && MChooseRelicSelect != null)
+                    {
+                        Node rowRoot = (FChooseRelicRow?.GetValue(relScr) as Node) ?? relScr;
+                        var holder = FindDescendant<NRelicBasicHolder>(rowRoot, h =>
+                            h.IsVisibleInTree() && (ReferenceEquals(h.Relic?.Model, opt.Relic) || h.Relic?.Model?.Id.Entry == opt.Relic.Id.Entry));
+                        if (holder != null)
+                        {
+                            MChooseRelicSelect.Invoke(relScr, new object[] { holder });
+                            FinishStep(opt.Label, 0.45);
+                            return true;
+                        }
+                    }
+                }
+                _cooldown = 0.25;
+                return false;
+            }
+
+            // A7. Crystal Sphere
+            if (topOverlay is NCrystalSphereScreen csScr)
+            {
+                foreach (var opt in res.Options)
+                {
+                    if (opt.GridX >= 0 && opt.GridY >= 0)
+                    {
+                        Node cellRoot = (FCrystalCells?.GetValue(csScr) as Node) ?? csScr;
+                        var cell = FindDescendant<NCrystalSphereCell>(cellRoot, c =>
+                            c.IsVisibleInTree() && c.Entity != null && c.Entity.X == opt.GridX && c.Entity.Y == opt.GridY);
+                        if (TryClickButton(cell, opt.Label, 0.38))
+                            return true;
+                    }
+                }
+                _cooldown = 0.30;
+                return false;
+            }
+
+            // Unknown modal overlay (e.g. Pause/Settings/DeckView) -> wait cleanly
+            _cooldown = 0.30;
+            return false;
+        }
+
+        // B. Map Screen (STRICTLY guarded: never travel during room/Act transitions or unfinished Ancient/Event rooms!)
+        if (IsMapReadyToTravel(s) && NMapScreen.Instance is { } mapScr)
+        {
+            foreach (var opt in res.Options)
+            {
+                if (opt.EnvActId >= 400 && opt.EnvActId <= 404 && opt.PotionSlot >= 0)
+                {
+                    if (TryUsePotionOoc(me, opt.PotionSlot, opt.Label)) return true;
+                }
+                else if (opt.EnvActId >= 405 && opt.EnvActId <= 409 && opt.PotionSlot >= 0)
+                {
+                    if (TryDiscardPotionOoc(me, opt.PotionSlot, opt.Label)) return true;
+                }
+                else if (opt.MapPoint != null)
+                {
+                    var mpNode = FindMapPointNode(mapScr, opt.MapPoint);
+                    if (mpNode != null && GodotObject.IsInstanceValid(mpNode) &&
+                        mpNode.IsVisibleInTree() && mpNode.State == MapPointState.Travelable && mpNode.IsEnabled)
+                    {
+                        mpNode.ForceClick();
+                        FinishStep(opt.Label, 1.05);
+                        return true;
+                    }
+                }
+            }
+            LogWaitDiag($"MapScreen waiting for travelable node (top={res.Options[0].Label})");
+            _cooldown = 0.30;
+            return false;
+        }
+
+        // C. Regular Shop (NMerchantRoom)
+        if (s.CurrentRoom is MerchantRoom && NMerchantRoom.Instance is { } shopRoom &&
+            GodotObject.IsInstanceValid(shopRoom) && shopRoom.IsVisibleInTree())
+        {
+            var inv = shopRoom.Inventory;
+            bool invOpen = inv != null && GodotObject.IsInstanceValid(inv) && inv.IsOpen;
+            foreach (var opt in res.Options)
+            {
+                if (opt.EnvActId >= 400 && opt.EnvActId <= 404 && opt.PotionSlot >= 0)
+                {
+                    if (TryUsePotionOoc(me, opt.PotionSlot, opt.Label)) return true;
+                }
+                else if (opt.EnvActId >= 405 && opt.EnvActId <= 409 && opt.PotionSlot >= 0)
+                {
+                    if (TryDiscardPotionOoc(me, opt.PotionSlot, opt.Label)) return true;
+                }
+                else if (opt.EnvActId == 141 || opt.IsSkipOrDone)
+                {
+                    if (invOpen && inv != null)
+                    {
+                        if (TryClickButton(FInvBackBtn?.GetValue(inv) as NClickableControl, E2Ev3Loc.T("关闭货架", "Close Shop"), 0.45))
+                            return true;
+                    }
+                    else if (TryClickButton(shopRoom.ProceedButton, opt.Label, 0.55))
+                        return true;
+                }
+                else if (opt.ShopEntry != null)
+                {
+                    if (!invOpen)
+                    {
+                        if (TryClickButton(shopRoom.MerchantButton, E2Ev3Loc.T("打开商店", "Open Shop"), 0.50))
+                            return true;
+                    }
+                    else if (inv != null && MMerchantSlotSelected != null)
+                    {
+                        var slot = FindDescendant<NMerchantSlot>(inv, sl =>
+                            sl.IsVisibleInTree() && ReferenceEquals(sl.Entry, opt.ShopEntry) &&
+                            sl.Entry != null && sl.Entry.IsStocked && sl.Entry.EnoughGold);
+                        if (slot != null)
+                        {
+                            MMerchantSlotSelected.Invoke(slot, null);
+                            FinishStep(opt.Label, 0.48);
+                            return true;
+                        }
+                    }
+                }
+            }
+            _cooldown = 0.30;
+            return false;
+        }
+
+        // D. Fake Shop (NFakeMerchant)
+        if (NEventRoom.Instance?.CustomEventNode is NFakeMerchant fmRoom &&
+            GodotObject.IsInstanceValid(fmRoom) && fmRoom.IsVisibleInTree())
+        {
+            var inv = fmRoom.Inventory;
+            bool invOpen = inv != null && GodotObject.IsInstanceValid(inv) && inv.IsOpen;
+            foreach (var opt in res.Options)
+            {
+                if (opt.EnvActId >= 400 && opt.EnvActId <= 404 && opt.PotionSlot >= 0)
+                {
+                    if (TryUsePotionOoc(me, opt.PotionSlot, opt.Label)) return true;
+                }
+                else if (opt.EnvActId == 141 || opt.IsSkipOrDone)
+                {
+                    if (invOpen && inv != null)
+                    {
+                        if (TryClickButton(FInvBackBtn?.GetValue(inv) as NClickableControl, E2Ev3Loc.T("关闭假商店", "Close Fake Shop"), 0.45))
+                            return true;
+                    }
+                    else if (TryClickButton(FFakeMerchProceed?.GetValue(fmRoom) as NClickableControl, opt.Label, 0.55))
+                        return true;
+                }
+                else if (opt.ShopEntry != null)
+                {
+                    if (!invOpen)
+                    {
+                        if (TryClickButton(fmRoom.MerchantButton, E2Ev3Loc.T("打开假商店", "Open Fake Shop"), 0.50))
+                            return true;
+                    }
+                    else if (inv != null && MMerchantSlotSelected != null)
+                    {
+                        var slot = FindDescendant<NMerchantSlot>(inv, sl =>
+                            sl.IsVisibleInTree() && ReferenceEquals(sl.Entry, opt.ShopEntry) &&
+                            sl.Entry != null && sl.Entry.IsStocked && sl.Entry.EnoughGold);
+                        if (slot != null)
+                        {
+                            MMerchantSlotSelected.Invoke(slot, null);
+                            FinishStep(opt.Label, 0.48);
+                            return true;
+                        }
+                    }
+                }
+            }
+            _cooldown = 0.30;
+            return false;
+        }
+
+        // E. Rest Site (NRestSiteRoom)
+        if (s.CurrentRoom is RestSiteRoom && NRestSiteRoom.Instance is { } restRoom &&
+            GodotObject.IsInstanceValid(restRoom) && restRoom.IsVisibleInTree())
+        {
+            foreach (var opt in res.Options)
+            {
+                if (opt.EnvActId == 124 || opt.IsSkipOrDone)
+                {
+                    if (TryClickButton(restRoom.ProceedButton, opt.Label, 0.55))
+                        return true;
+                }
+                else if (opt.RestOption != null)
+                {
+                    var btn = FindDescendant<NRestSiteButton>(restRoom, b =>
+                        b.IsVisibleInTree() && b.IsEnabled &&
+                        (ReferenceEquals(b.Option, opt.RestOption) || b.Option?.GetType() == opt.RestOption.GetType()));
+                    if (TryClickButton(btn, opt.Label, 0.55))
+                        return true;
+                }
+            }
+            _cooldown = 0.30;
+            return false;
+        }
+
+        // F. Event / Ancient Room (NEventRoom)
+        if (s.CurrentRoom is EventRoom && NEventRoom.Instance is { } evRoom &&
+            GodotObject.IsInstanceValid(evRoom) && evRoom.IsVisibleInTree())
+        {
+            // Ancient rooms show a dialogue box before the 3 relic option buttons appear — advance dialogue automatically!
+            if (evRoom.Layout is NAncientEventLayout ancLayout &&
+                FAncientDialogueHitbox?.GetValue(ancLayout) is NClickableControl dlgBox &&
+                GodotObject.IsInstanceValid(dlgBox) && dlgBox.IsVisibleInTree() && dlgBox.IsEnabled)
+            {
+                if (TryClickButton(dlgBox, E2Ev3Loc.T("继续先古对话", "Advance Ancient Dialogue"), 0.45))
+                    return true;
+            }
+
+            var btns = GetVisibleEventButtons(evRoom);
+            foreach (var opt in res.Options)
+            {
+                NEventOptionButton? matched = null;
+                if (opt.EventOption != null)
+                {
+                    matched = btns.FirstOrDefault(b => ReferenceEquals(b.Option, opt.EventOption))
+                        ?? btns.FirstOrDefault(b => !string.IsNullOrEmpty(opt.EventOption.TextKey) && b.Option?.TextKey == opt.EventOption.TextKey);
+                }
+                if (matched == null && opt.EnvActId >= 119)
+                {
+                    int idx = opt.EnvActId - 119;
+                    matched = btns.FirstOrDefault(b => PEventBtnIndex?.GetValue(b) is int bi && bi == idx)
+                        ?? (idx >= 0 && idx < btns.Count ? btns[idx] : null);
+                }
+                if (TryClickButton(matched, opt.Label, 0.55))
+                    return true;
+            }
+            _cooldown = 0.30;
+            return false;
+        }
+
+        // G. Treasure Room (NTreasureRoom)
+        if (s.CurrentRoom is TreasureRoom)
+        {
+            var trRoom = NRun.Instance?.TreasureRoom;
+            if (trRoom == null || !GodotObject.IsInstanceValid(trRoom) || !trRoom.IsVisibleInTree())
+                trRoom = NGame.Instance != null ? FindDescendant<NTreasureRoom>(NGame.Instance, t => t.IsVisibleInTree()) : null;
+            if (trRoom != null && GodotObject.IsInstanceValid(trRoom))
+            {
+                foreach (var opt in res.Options)
+                {
+                    if (opt.IsChestOpen)
+                    {
+                        var chestBtn = FTreasureChestBtn?.GetValue(trRoom) as NClickableControl;
+                        if (chestBtn != null && GodotObject.IsInstanceValid(chestBtn) && chestBtn.IsVisibleInTree() && chestBtn.IsEnabled)
+                        {
+                            chestBtn.ForceClick();
+                            // If ForceClick's Released signal wasn't enough to trigger OnChestButtonReleased, invoke directly
+                            if (chestBtn.IsEnabled && MTreasureChestReleased != null)
+                                MTreasureChestReleased.Invoke(trRoom, new object[] { chestBtn });
+                            FinishStep(opt.Label, 0.85);
+                            return true;
+                        }
+                    }
+                    else if (opt.IsSkipOrDone)
+                    {
+                        if (TryClickButton(trRoom.ProceedButton, opt.Label, 0.65))
+                            return true;
+                    }
+                    else if (opt.Relic != null)
+                    {
+                        var relCol = FTreasureRelicCol?.GetValue(trRoom) as NTreasureRoomRelicCollection;
+                        var holder = relCol?.HoldersInUse?.FirstOrDefault(h =>
+                            GodotObject.IsInstanceValid(h) && h.IsVisibleInTree() && h.IsEnabled &&
+                            (ReferenceEquals(h.Relic?.Model, opt.Relic) || h.Relic?.Model?.Id.Entry == opt.Relic.Id.Entry));
+                        if (TryClickButton(holder, opt.Label, 0.65))
+                            return true;
+                    }
+                }
+                // Fallback: if chest is already opened and Proceed is enabled, leave Treasure Room
+                if (TryClickButton(trRoom.ProceedButton, E2Ev3Loc.T("离开宝箱房", "Leave Treasure Room"), 0.65))
+                    return true;
+                LogWaitDiag($"TreasureRoom waiting (top={res.Options[0].Label}, procEn={trRoom.ProceedButton?.IsEnabled})");
+            }
+            _cooldown = 0.30;
+            return false;
+        }
+
+        // H. Finished Combat Room (Proceed button visible after Rewards screen closes)
+        if (s.CurrentRoom is CombatRoom && CombatManager.Instance?.IsInProgress != true)
+        {
+            if (TryClickButton(NCombatRoom.Instance?.ProceedButton, E2Ev3Loc.T("继续 / 打开地图", "Proceed / Open Map"), 0.65))
+                return true;
+        }
+
+        _cooldown = 0.30;
+        return false;
+    }
+
+    // =========================================================================
+    // Low-Level UI Helpers
+    // =========================================================================
+    static bool IsContainerVisible(object? obj) =>
+        obj is Control c && GodotObject.IsInstanceValid(c) && c.IsVisibleInTree();
+
+    static bool HasSelectedEnough(object? selectedObj, object? prefsObj)
+    {
+        int cnt = CountSelected(selectedObj);
+        if (cnt <= 0) return false;
+        if (prefsObj is CardSelectorPrefs p)
+        {
+            int target = p.MaxSelect > 0 ? p.MaxSelect : Math.Max(1, p.MinSelect);
+            return cnt >= target;
+        }
+        return true;
+    }
+
+    bool TryClickPendingOverlayConfirm(Control topOverlay)
+    {
+        if (topOverlay is NChooseABundleSelectionScreen bScr && FBundleSelected?.GetValue(bScr) != null)
+        {
+            if (TryClickButton(FBundlePreviewConfirm?.GetValue(bScr) as NClickableControl, E2Ev3Loc.T("确认卡包", "Confirm Bundle"), 0.45))
+                return true;
+        }
+        else if (topOverlay is NDeckUpgradeSelectScreen du)
+        {
+            int sel = CountSelected(FDeckUpgSelected?.GetValue(du));
+            if (sel > 0 && IsContainerVisible(FDeckUpgSingleCont?.GetValue(du)) &&
+                TryClickButton(FDeckUpgSingleConfirm?.GetValue(du) as NClickableControl, E2Ev3Loc.T("确认升级", "Confirm Upgrade"), 0.45)) return true;
+            if (sel > 0 && IsContainerVisible(FDeckUpgMultiCont?.GetValue(du)) &&
+                TryClickButton(FDeckUpgMultiConfirm?.GetValue(du) as NClickableControl, E2Ev3Loc.T("确认升级", "Confirm Upgrade"), 0.45)) return true;
+        }
+        else if (topOverlay is NDeckTransformSelectScreen dt)
+        {
+            var selObj = FDeckTrSelected?.GetValue(dt);
+            if (CountSelected(selObj) > 0 && IsContainerVisible(FDeckTrPreviewCont?.GetValue(dt)) &&
+                TryClickButton(FDeckTrPreviewConfirm?.GetValue(dt) as NClickableControl, E2Ev3Loc.T("确认变化", "Confirm Transform"), 0.45)) return true;
+            if (HasSelectedEnough(selObj, FDeckTrPrefs?.GetValue(dt)) &&
+                TryClickButton(FDeckTrConfirm?.GetValue(dt) as NClickableControl, E2Ev3Loc.T("确认变化", "Confirm Transform"), 0.45)) return true;
+        }
+        else if (topOverlay is NDeckEnchantSelectScreen de)
+        {
+            var selObj = FDeckEnchSelected?.GetValue(de);
+            if (CountSelected(selObj) > 0 && IsContainerVisible(FDeckEnchSingleCont?.GetValue(de)) &&
+                TryClickButton(FDeckEnchSingleConfirm?.GetValue(de) as NClickableControl, E2Ev3Loc.T("确认附魔", "Confirm Enchant"), 0.45)) return true;
+            if (CountSelected(selObj) > 0 && IsContainerVisible(FDeckEnchMultiCont?.GetValue(de)) &&
+                TryClickButton(FDeckEnchMultiConfirm?.GetValue(de) as NClickableControl, E2Ev3Loc.T("确认附魔", "Confirm Enchant"), 0.45)) return true;
+            if (HasSelectedEnough(selObj, FDeckEnchPrefs?.GetValue(de)) &&
+                TryClickButton(FDeckEnchConfirm?.GetValue(de) as NClickableControl, E2Ev3Loc.T("确认附魔", "Confirm Enchant"), 0.45)) return true;
+        }
+        else if (topOverlay is NDeckCardSelectScreen dc)
+        {
+            var selObj = FDeckSelected?.GetValue(dc);
+            if (CountSelected(selObj) > 0 && IsContainerVisible(FDeckPreviewCont?.GetValue(dc)) &&
+                TryClickButton(FDeckPreviewConfirm?.GetValue(dc) as NClickableControl, E2Ev3Loc.T("确认选择", "Confirm"), 0.45)) return true;
+            if (HasSelectedEnough(selObj, FDeckPrefs?.GetValue(dc)) &&
+                TryClickButton(FDeckConfirm?.GetValue(dc) as NClickableControl, E2Ev3Loc.T("确认选择", "Confirm"), 0.45)) return true;
+        }
+        return false;
+    }
+
+    bool TryExecuteCardSelectOverlay(Control topOverlay, RankedOption opt)
+    {
+        if (topOverlay is NChooseACardSelectionScreen choose)
+        {
+            if (opt.IsSkipOrDone)
+            {
+                if (MChooseSkip != null && FChooseSkipBtn?.GetValue(choose) is NButton skipBtn && skipBtn.IsEnabled)
+                {
+                    MChooseSkip.Invoke(choose, new object[] { skipBtn });
+                    FinishStep(opt.Label, 0.35);
+                    return true;
+                }
+            }
+            else if (opt.Card != null && MChooseSelectHolder != null && FChooseCardRow?.GetValue(choose) is Control row)
+            {
+                foreach (Node child in row.GetChildren())
+                {
+                    if (child is NCardHolder holder && ReferenceEquals(holder.CardModel, opt.Card))
+                    {
+                        MChooseSelectHolder.Invoke(choose, new object[] { holder });
+                        FinishStep(opt.Label, 0.35);
+                        return true;
+                    }
+                }
+            }
+        }
+        else if (topOverlay is NCombatPileCardSelectScreen pileScr)
+        {
+            if (opt.IsSkipOrDone && MPileComplete != null)
+            {
+                MPileComplete.Invoke(pileScr, null);
+                FinishStep(opt.Label, 0.35);
+                return true;
+            }
+            if (opt.Card != null && MPileCardClicked != null)
+            {
+                MPileCardClicked.Invoke(pileScr, new object[] { opt.Card });
+                FinishStep(opt.Label, 0.30);
+                return true;
+            }
+        }
+        else if (topOverlay is NSimpleCardSelectScreen simpleScr)
+        {
+            if (opt.IsSkipOrDone && MSimpleComplete != null)
+            {
+                MSimpleComplete.Invoke(simpleScr, null);
+                FinishStep(opt.Label, 0.35);
+                return true;
+            }
+            if (opt.Card != null && MSimpleCardClicked != null)
+            {
+                MSimpleCardClicked.Invoke(simpleScr, new object[] { opt.Card });
+                FinishStep(opt.Label, 0.30);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool TryExecuteDeckSelectOverlay(Control topOverlay, RankedOption opt)
+    {
+        if (opt.IsSkipOrDone)
+        {
+            NClickableControl? btn = topOverlay switch
+            {
+                NDeckCardSelectScreen dc => (FDeckConfirm?.GetValue(dc) as NClickableControl) ?? (FDeckClose?.GetValue(dc) as NClickableControl),
+                NDeckTransformSelectScreen dt => (FDeckTrConfirm?.GetValue(dt) as NClickableControl) ?? (FDeckTrClose?.GetValue(dt) as NClickableControl),
+                NDeckEnchantSelectScreen de => (FDeckEnchConfirm?.GetValue(de) as NClickableControl) ?? (FDeckEnchClose?.GetValue(de) as NClickableControl),
+                NDeckUpgradeSelectScreen du => FDeckUpgClose?.GetValue(du) as NClickableControl,
+                _ => null,
+            };
+            return TryClickButton(btn, opt.Label, 0.45);
+        }
+
+        if (opt.Card == null) return false;
+
+        MethodInfo? clickMethod = topOverlay switch
+        {
+            NDeckUpgradeSelectScreen => MDeckUpgClicked,
+            NDeckTransformSelectScreen => MDeckTrClicked,
+            NDeckEnchantSelectScreen => MDeckEnchClicked,
+            NDeckCardSelectScreen => MDeckCardClicked,
+            _ => null,
+        };
+        if (clickMethod == null) return false;
+        clickMethod.Invoke(topOverlay, new object[] { opt.Card });
+        FinishStep(opt.Label, 0.35);
+        return true;
+    }
+
+    bool TryUsePotionOoc(Player me, int slot, string label)
+    {
+        if (RunManager.Instance?.IsPotionUseLocked == true) return false;
+        if (slot < 0 || slot >= me.PotionSlots.Count) return false;
+        PotionModel? pot = me.PotionSlots[slot];
+        if (pot == null || pot.IsQueued || pot.HasBeenRemovedFromState || !pot.PassesCustomUsabilityCheck)
+            return false;
+        Creature? tgt = pot.TargetType is TargetType.Self or TargetType.AnyPlayer or TargetType.AllAllies
+            ? me.Creature
+            : null;
+        if (!pot.IsValidTarget(tgt))
+        {
+            if (tgt != me.Creature && pot.IsValidTarget(me.Creature)) tgt = me.Creature;
+            else if (tgt != null && pot.IsValidTarget(null)) tgt = null;
+            else return false;
+        }
+        pot.EnqueueManualUse(tgt);
+        FinishStep(label, 0.45);
+        return true;
+    }
+
+    bool TryDiscardPotionOoc(Player me, int slot, string label)
+    {
+        if (slot < 0 || slot >= me.PotionSlots.Count || me.PotionSlots[slot] == null) return false;
+        var sync = RunManager.Instance?.ActionQueueSynchronizer;
+        if (sync == null) return false;
+        sync.RequestEnqueue(new DiscardPotionGameAction(me, (uint)slot, false));
+        FinishStep(label, 0.40);
+        return true;
+    }
+
+    static bool IsMapReadyToTravel(RunState s)
+    {
+        if (RunManager.Instance?.IsChangingRooms == true || s.CurrentRoom == null)
+            return false;
+        var mapScr = NMapScreen.Instance;
+        if (mapScr == null || !GodotObject.IsInstanceValid(mapScr) ||
+            !mapScr.IsOpen || !mapScr.IsTravelEnabled || mapScr.IsTraveling || !mapScr.IsVisibleInTree())
+            return false;
+
+        // Never travel off an unfinished Ancient/Event room!
+        // (During Act 1 -> Act 2 transition, NMapScreen can momentarily have IsOpen && IsTravelEnabled before Ancient loads.)
+        if (s.CurrentRoom is EventRoom evRoom && !evRoom.IsPreFinished)
+        {
+            var localEv = RunManager.Instance?.EventSynchronizer?.GetLocalEvent() ?? evRoom.LocalMutableEvent;
+            if (evRoom.CanonicalEvent is MegaCrit.Sts2.Core.Models.AncientEventModel ||
+                (localEv?.CurrentOptions != null && localEv.CurrentOptions.Any(o => !o.IsProceed && !o.IsLocked)))
+                return false;
+        }
+        return true;
+    }
+
+    bool TryClickRoomProceed(RunState s)
+    {
+        if (RunManager.Instance?.IsChangingRooms == true) return false;
+
+        if (s.CurrentRoom is EventRoom)
+            return TryClickSingleEventProceed();
+
+        if (s.CurrentRoom is CombatRoom && CombatManager.Instance?.IsInProgress != true)
+            return TryClickButton(NCombatRoom.Instance?.ProceedButton, E2Ev3Loc.T("继续 / 打开地图", "Proceed / Open Map"), 0.65);
+
+        if (s.CurrentRoom is RestSiteRoom && NRestSiteRoom.Instance is { } restRoom &&
+            GodotObject.IsInstanceValid(restRoom) && restRoom.IsVisibleInTree())
+            return TryClickButton(restRoom.ProceedButton, E2Ev3Loc.T("离开篝火", "Leave Rest Site"), 0.60);
+
+        if (s.CurrentRoom is MerchantRoom && NMerchantRoom.Instance is { } merchRoom &&
+            GodotObject.IsInstanceValid(merchRoom) && merchRoom.IsVisibleInTree() &&
+            merchRoom.Inventory?.IsOpen != true)
+            return TryClickButton(merchRoom.ProceedButton, E2Ev3Loc.T("离开商店", "Leave Shop"), 0.60);
+
+        if (s.CurrentRoom is TreasureRoom)
+        {
+            var trRoom = NRun.Instance?.TreasureRoom;
+            if (trRoom == null || !GodotObject.IsInstanceValid(trRoom) || !trRoom.IsVisibleInTree())
+                trRoom = NGame.Instance != null ? FindDescendant<NTreasureRoom>(NGame.Instance, t => t.IsVisibleInTree()) : null;
+            if (trRoom != null)
+                return TryClickButton(trRoom.ProceedButton, E2Ev3Loc.T("离开宝箱房", "Leave Treasure Room"), 0.60);
+        }
+
+        return false;
+    }
+
+    bool TryClickSingleEventProceed()
+    {
+        if (NEventRoom.Instance is not { } evRoom || !GodotObject.IsInstanceValid(evRoom) || !evRoom.IsVisibleInTree())
+            return false;
+        if (evRoom.Layout is NAncientEventLayout ancLayout &&
+            FAncientDialogueHitbox?.GetValue(ancLayout) is NClickableControl dlgBox &&
+            GodotObject.IsInstanceValid(dlgBox) && dlgBox.IsVisibleInTree() && dlgBox.IsEnabled)
+            return TryClickButton(dlgBox, E2Ev3Loc.T("继续先古对话", "Advance Ancient Dialogue"), 0.45);
+        var btns = GetVisibleEventButtons(evRoom);
+        if (btns.Count == 1 && btns[0].Option?.IsProceed == true)
+            return TryClickButton(btns[0], E2Ev3Loc.T("继续事件", "Proceed Event"), 0.55);
+        return false;
+    }
+
+    bool TryClickButton(NClickableControl? btn, string label, double cooldownSec)
+    {
+        if (btn == null || !GodotObject.IsInstanceValid(btn) || !btn.IsVisibleInTree() || !btn.IsEnabled)
+            return false;
+        btn.ForceClick();
+        FinishStep(label, cooldownSec);
+        return true;
+    }
+
+    void FinishStep(string label, double cooldownSec)
+    {
+        _consecutiveFailures = 0;
+        StatusText = E2Ev3Loc.T($"执行: {label}", $"Auto: {label}");
+        GD.Print($"[Sts2CombatAI] AutoStep: {label}");
+        if (Mode == AutoPlayMode.SingleStep)
+            Mode = AutoPlayMode.Idle;
+        _cooldown = cooldownSec;
+    }
+
+    static bool IsChooseCardReady(NChooseACardSelectionScreen scr)
+    {
+        if (FChooseSelected?.GetValue(scr) is true) return false;
+        if (FChooseOpenedTicks?.GetValue(scr) is ulong opened &&
+            FChooseNoSelMs?.GetValue(scr) is ulong delay &&
+            Time.GetTicksMsec() - opened < delay + 60)
+            return false;
+        return true;
+    }
+
+    static bool IsCardRewardReady(NCardRewardSelectionScreen scr)
+    {
+        if (FCardRewNoSelMs?.GetValue(scr) is ulong noSelTicks &&
+            noSelTicks > 0 &&
+            Time.GetTicksMsec() < noSelTicks + 60)
+            return false;
+        return true;
+    }
+
+    static int CountSelected(object? obj)
+    {
+        if (obj is ICollection col) return col.Count;
+        if (obj is IEnumerable en)
+        {
+            int c = 0;
+            foreach (var _ in en) c++;
+            return c;
+        }
+        return 0;
+    }
+
+    static List<NEventOptionButton> GetVisibleEventButtons(NEventRoom evRoom)
+    {
+        var btns = new List<NEventOptionButton>();
+        try
+        {
+            if (evRoom.Layout?.OptionButtons != null)
+            {
+                foreach (var b in evRoom.Layout.OptionButtons)
+                    if (b != null && GodotObject.IsInstanceValid(b) && b.IsVisibleInTree() && b.IsEnabled)
+                        btns.Add(b);
+            }
+        }
+        catch { }
+        if (btns.Count == 0)
+        {
+            CollectDescendants(evRoom, btns);
+            btns = btns.Where(b => GodotObject.IsInstanceValid(b) && b.IsVisibleInTree() && b.IsEnabled).ToList();
+        }
+        return btns;
+    }
+
+    static NMapPoint? FindMapPointNode(NMapScreen mapScr, MapPoint target)
+    {
+        try
+        {
+            if (FMapStartNode?.GetValue(mapScr) is NMapPoint spNode && GodotObject.IsInstanceValid(spNode) &&
+                (ReferenceEquals(spNode.Point, target) || (spNode.Point != null && spNode.Point.coord == target.coord)))
+                return spNode;
+            if (FMapPointsDict?.GetValue(mapScr) is IDictionary dict)
+            {
+                foreach (DictionaryEntry de in dict)
+                {
+                    if (de.Value is NMapPoint nmp && GodotObject.IsInstanceValid(nmp) &&
+                        (ReferenceEquals(nmp.Point, target) || (nmp.Point != null && nmp.Point.coord == target.coord)))
+                        return nmp;
+                }
+            }
+        }
+        catch { }
+        return FindDescendant<NMapPoint>(mapScr, nmp =>
+            nmp.IsVisibleInTree() && (ReferenceEquals(nmp.Point, target) || (nmp.Point != null && nmp.Point.coord == target.coord)));
+    }
+
+    static NCardHolder? FindCardHolderInTree(Node root, CardModel card)
+    {
+        return FindDescendant<NCardHolder>(root, h => h.IsVisibleInTree() && ReferenceEquals(h.CardModel, card))
+            ?? FindDescendant<NCardHolder>(root, h => h.IsVisibleInTree() && h.CardModel?.Id.Entry == card.Id.Entry && h.CardModel?.IsUpgraded == card.IsUpgraded);
+    }
+
+    static T? FindDescendant<T>(Node root, Func<T, bool> pred) where T : Node
+    {
+        if (root is T matched && pred(matched)) return matched;
+        foreach (Node child in root.GetChildren())
+        {
+            var found = FindDescendant(child, pred);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    static void CollectDescendants<T>(Node root, List<T> results) where T : Node
+    {
+        if (root is T matched) results.Add(matched);
+        foreach (Node child in root.GetChildren())
+            CollectDescendants(child, results);
+    }
+}
