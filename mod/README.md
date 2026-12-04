@@ -4,7 +4,7 @@ Standalone dual-character Windows Steam MOD (`.NET 9` + Godot HUD + read-only Ha
 
 - Verified on real **`sts2.dll v0.114.0`** Ascension 10 full runs (pure policy `mctsSims=0`, Strict No-S/L):
   - **Ironclad**: **80.00% win rate**, **99.72%** lockstep combat parity, **100.00%** action mapping.
-  - **The Silent**: **83.00% win rate**, **99.20%** lockstep combat parity, **99.48%** obs argmax agreement, **100.00%** action mapping.
+  - **The Silent**: **89.00% win rate** (`89/100`, Act 3+ `95.0%`, avg floor `47.36/49`), **99.20%** lockstep combat parity, **100.00%** action mapping.
 
 ---
 
@@ -44,7 +44,7 @@ mod/
 - Python 3 (standard library only; no PyTorch required)
 - Exported STSN v25 `.bin` checkpoint(s) from [GitHub Releases](https://github.com/waaadreamer/anthony-bane/releases) (put one or both in `checkpoints/`):
   - **Ironclad (Ascension 10)**: `ironclad_a10_e2e_v31_stsn25.bin` (`v3.1-ironclad-a10`)
-  - **The Silent (Ascension 10)**: `silent_a10_e2e_v31_stsn25.bin` (`v3.1-silent-a10`)
+  - **The Silent (Ascension 10)**: `silent_a10_e2e_v31_stsn25.bin` (`v3.1.1-silent-a10`)
 
 ### One-Click Build & Deploy
 

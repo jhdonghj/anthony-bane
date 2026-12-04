@@ -12,7 +12,7 @@ An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack fo
 - **Windows Steam MOD (`mod/`)**: Dual-character real-time in-game advisor overlay (`.NET 9` + Godot HUD + read-only Harmony hooks + static-linked AVX2/FMA C++20 `sts2_mcts.dll`), supporting both **Ironclad** and **The Silent**, pure-policy (~5 ms/eval) and PIMC-MCTS + 1-turn LethalSolver combat modes, and full zh-CN localization compatibility.
 - **Verified Real-Game Performance (`sts2.dll v0.114.0`, Ascension 10, Strict No-S/L, Pure Policy `mctsSims=0`)**:
   - **Ironclad**: **80.00% win rate** (`99.72%` lockstep combat parity, `100.00%` action mapping).
-  - **The Silent**: **83.00% win rate** (100 real full runs, Act 2+ `96.0%`, Act 3+ `90.0%`, avg floor `46.11/49`, `99.20%` lockstep combat parity, `99.48%` obs argmax agreement, `100.00%` action mapping).
+  - **The Silent**: **89.00% win rate** (100 real full runs, 95% Wilson CI `[81.4%, 93.8%]`, Act 2+ `96.0%`, Act 3+ `95.0%`, Act 3 Boss conversion `93.7%`, avg floor `47.36/49`, `99.20%` lockstep combat parity, `100.00%` action mapping).
 
 ---
 
@@ -84,7 +84,7 @@ Pretrained native STSN v25 `.bin` weights are published in [GitHub Releases](htt
 | Character | Ascension | Real-Game A10 WR | Format | Release Asset | Release Tag |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Ironclad** | A10 | **80.00%** | STSN v25 (`.bin`, `v3_d384`) | `ironclad_a10_e2e_v31_stsn25.bin` | [`v3.1-ironclad-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-ironclad-a10) |
-| **The Silent** | A10 | **83.00%** | STSN v25 (`.bin`, `v3_d384`) | `silent_a10_e2e_v31_stsn25.bin` | [`v3.1-silent-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-silent-a10) |
+| **The Silent** | A10 | **89.00%** | STSN v25 (`.bin`, `v3_d384`) | `silent_a10_e2e_v31_stsn25.bin` | [`v3.1.1-silent-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.1-silent-a10) |
 
 To export your own PyTorch `.pt` checkpoint to the compact binary STSN v25 `.bin` format:
 
