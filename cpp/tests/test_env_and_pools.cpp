@@ -274,14 +274,42 @@ static void test_fail_seed_and_card_ban() {
             if (is_card_banned(r, r.card_offers[i].id)) ban_zero_leaks = false;
         }
     }
+    // 4c. Multi-Group Card-Pool Banning: samples across 2 disjoint groups and leaks 0 cards from active group
+    const int32_t flat_groups[5] = {
+        static_cast<int32_t>(CardId::FOOTWORK),
+        static_cast<int32_t>(CardId::BACKFLIP),
+        static_cast<int32_t>(CardId::NOXIOUS_FUMES),
+        static_cast<int32_t>(CardId::DEADLY_POISON),
+        static_cast<int32_t>(CardId::ACCELERANT),
+    };
+    const int32_t gsizes[2] = {2, 3};
+    e2e_v3_vec_set_card_ban_groups(v, 1.0f, flat_groups, gsizes, 2);
+    int saw_g0 = 0, saw_g1 = 0;
+    bool multi_ok = true;
+    for (int trial = 0; trial < 40; ++trial) {
+        e2e_v3_vec_reset_all(v, 99000ULL + trial * 131ULL);
+        RunState& rt = v->envs[0];
+        if (rt.ban_count == 2 && is_card_banned(rt, CardId::FOOTWORK) && is_card_banned(rt, CardId::BACKFLIP) && !is_card_banned(rt, CardId::NOXIOUS_FUMES)) {
+            saw_g0++;
+        } else if (rt.ban_count == 3 && is_card_banned(rt, CardId::NOXIOUS_FUMES) && is_card_banned(rt, CardId::DEADLY_POISON) && is_card_banned(rt, CardId::ACCELERANT) && !is_card_banned(rt, CardId::FOOTWORK)) {
+            saw_g1++;
+        } else {
+            multi_ok = false;
+        }
+        populate_card_reward(rt, trial % 3);
+        for (int i = 0; i < rt.num_card_offers; ++i) {
+            if (is_card_banned(rt, rt.card_offers[i].id)) multi_ok = false;
+        }
+    }
+    multi_ok = multi_ok && saw_g0 > 0 && saw_g1 > 0;
     // Disabling card ban restores ban_count == 0 on reset
-    e2e_v3_vec_set_card_ban(v, 0.0f, nullptr, 0);
+    e2e_v3_vec_set_card_ban_groups(v, 0.0f, nullptr, nullptr, 0);
     e2e_v3_vec_reset_all(v, 88888ULL);
     bool unban_ok = (v->envs[0].ban_count == 0);
     e2e_v3_vec_destroy(v);
 
-    check(basic_ok && win_evict_ok && uses2_ok && max_evict_ok && cap_ok && ban_zero_leaks && unban_ok,
-          "4. FailedSeedPoolV3 eviction invariants & Card-Pool Banning zero-leak across rewards/shops");
+    check(basic_ok && win_evict_ok && uses2_ok && max_evict_ok && cap_ok && ban_zero_leaks && multi_ok && unban_ok,
+          "4. FailedSeedPoolV3 eviction invariants & Multi-Group Card-Pool Banning zero-leak across rewards/shops");
 }
 
 int main() {

@@ -300,7 +300,7 @@ def main() -> None:
     p.add_argument("--fail-seed-max-uses", type=int, default=4, help="Max failed replay attempts before evicting an unsaveable seed")
     p.add_argument("--fail-seed-stop-steps", type=int, default=0, help="Global step to anneal fail-seed replay to 0 for unbiased cooldown (0=never)")
     p.add_argument("--card-ban-prob", type=float, default=0.0, help="Prob of banning --card-ban-cards on full-run resets to force Plan-B archetype exploration")
-    p.add_argument("--card-ban-cards", type=str, default="", help="Comma-separated CardId names to ban during banned runs (e.g. FOOTWORK,NOXIOUS_FUMES,ACCELERANT,BACKFLIP)")
+    p.add_argument("--card-ban-cards", type=str, default="", help="Comma-separated CardId names (or ';'-separated ban groups) to ban during banned runs")
     p.add_argument("--card-ban-stop-steps", type=int, default=0, help="Global step to anneal card-pool ban prob to 0 for unbiased cooldown (0=never)")
     p.add_argument("--lethal-assist-prob", type=float, default=0.0, help="Per-combat prob of 1-turn exact lethal assist to strengthen Critic (0.50 recommended)")
     p.add_argument("--lethal-max-expansions", type=int, default=128, help="DFS expansion budget for training lethal assist")
@@ -640,18 +640,24 @@ def main() -> None:
     use_gpu_fast = bool(use_gpu_buf and device.type == "cuda" and HAS_TRITON)
     use_cudagraph = bool(use_gpu_fast and args.cudagraph)
 
-    ban_card_ids: list[int] = []
+    ban_card_groups: list[list[int]] = []
     if args.card_ban_cards.strip():
         from sts2.generated_ids import CARD_NAME_TO_ID
-        for raw_nm in args.card_ban_cards.split(","):
-            nm = raw_nm.strip().upper()
-            if not nm:
-                continue
-            if nm not in CARD_NAME_TO_ID:
-                raise ValueError(f"Unknown card name in --card-ban-cards: {nm!r}")
-            ban_card_ids.append(int(CARD_NAME_TO_ID[nm]))
-        if len(ban_card_ids) > 16:
-            raise ValueError(f"--card-ban-cards supports at most 16 cards, got {len(ban_card_ids)}")
+        for raw_grp in args.card_ban_cards.split(";"):
+            grp_ids: list[int] = []
+            for raw_nm in raw_grp.split(","):
+                nm = raw_nm.strip().upper()
+                if not nm:
+                    continue
+                if nm not in CARD_NAME_TO_ID:
+                    raise ValueError(f"Unknown card name in --card-ban-cards: {nm!r}")
+                grp_ids.append(int(CARD_NAME_TO_ID[nm]))
+            if len(grp_ids) > 16:
+                raise ValueError(f"Each ban group in --card-ban-cards supports at most 16 cards, got {len(grp_ids)}")
+            if grp_ids:
+                ban_card_groups.append(grp_ids)
+        if len(ban_card_groups) > 8:
+            raise ValueError(f"--card-ban-cards supports at most 8 groups, got {len(ban_card_groups)}")
 
     init_w_frac = max(0.0, 1.0 - global_steps / max(1, args.warmup_steps))
     init_fsr = (
@@ -668,9 +674,9 @@ def main() -> None:
         eh.set_curriculum(args.warmup_inject_start * init_w_frac, args.combat_practice_prob, args.ascension)
         if args.fail_seed_replay_prob > 0.0:
             eh.set_fail_seed_replay(init_fsr, args.fail_seed_max_uses)
-        if args.card_ban_prob > 0.0 and ban_card_ids:
-            eh.set_card_ban(init_cbp, ban_card_ids)
-        if start_update > 0 or (init_cbp > 0.0 and ban_card_ids):
+        if args.card_ban_prob > 0.0 and ban_card_groups:
+            eh.set_card_ban_groups(init_cbp, ban_card_groups)
+        if start_update > 0 or (init_cbp > 0.0 and ban_card_groups):
             eh.reset_all(seed=args.seed + rank * 100003 + h_i * 50021 + start_update * 7919)
         if args.lethal_assist_prob > 0.0:
             eh.set_lethal(args.lethal_assist_prob, args.lethal_max_expansions)
@@ -1025,8 +1031,8 @@ def main() -> None:
             eh.set_curriculum(warmup_now, args.combat_practice_prob, args.ascension)
             if args.fail_seed_replay_prob > 0.0:
                 eh.set_fail_seed_replay(cur_fsr, args.fail_seed_max_uses)
-            if args.card_ban_prob > 0.0 and ban_card_ids:
-                eh.set_card_ban(cur_cbp, ban_card_ids)
+            if args.card_ban_prob > 0.0 and ban_card_groups:
+                eh.set_card_ban_groups(cur_cbp, ban_card_groups)
         ent_scale = args.ent_min_scale + (1.0 - args.ent_min_scale) * (1.0 - frac)
         ent_c = args.ent_coef_combat * ent_scale
         ent_m = args.ent_coef_macro * ent_scale

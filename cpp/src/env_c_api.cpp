@@ -216,11 +216,44 @@ STS2_API void e2e_v3_vec_set_card_ban(E2Ev3VectorEnv* v, float prob, const int32
         const int lim = std::min<int>(n_cards, RunState::MAX_BANNED_CARDS);
         for (int i = 0; i < lim; ++i) {
             if (card_ids[i] > 0) {
-                v->ban_list[cnt++] = static_cast<CardId>(card_ids[i]);
+                v->ban_groups[0][cnt++] = static_cast<CardId>(card_ids[i]);
             }
         }
     }
-    v->ban_list_count = static_cast<uint8_t>(cnt);
+    v->ban_group_sizes[0] = static_cast<uint8_t>(cnt);
+    v->ban_group_count = (cnt > 0) ? 1 : 0;
+}
+
+STS2_API void e2e_v3_vec_set_card_ban_groups(
+    E2Ev3VectorEnv* v,
+    float prob,
+    const int32_t* flat_card_ids,
+    const int32_t* group_sizes,
+    int32_t n_groups)
+{
+    if (!v) return;
+    v->card_ban_prob = std::clamp(prob, 0.0f, 1.0f);
+    int g_out = 0;
+    int off = 0;
+    if (flat_card_ids && group_sizes && n_groups > 0) {
+        const int glim = std::min<int>(n_groups, E2Ev3VectorEnv::MAX_BAN_GROUPS);
+        for (int g = 0; g < glim; ++g) {
+            const int gsz = std::max(0, group_sizes[g]);
+            int cnt = 0;
+            for (int k = 0; k < gsz; ++k) {
+                int32_t cid = flat_card_ids[off + k];
+                if (cid > 0 && cnt < RunState::MAX_BANNED_CARDS) {
+                    v->ban_groups[g_out][cnt++] = static_cast<CardId>(cid);
+                }
+            }
+            off += gsz;
+            if (cnt > 0) {
+                v->ban_group_sizes[g_out] = static_cast<uint8_t>(cnt);
+                g_out++;
+            }
+        }
+    }
+    v->ban_group_count = static_cast<uint8_t>(g_out);
 }
 
 STS2_API void e2e_v3_get_replay_stats(

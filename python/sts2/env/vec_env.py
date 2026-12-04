@@ -72,6 +72,10 @@ def bind_e2e_v3_api(lib: ctypes.CDLL) -> None:
         lib.e2e_v3_vec_set_card_ban.argtypes = [vp, f32, i32_p, i32]
         lib.e2e_v3_vec_set_card_ban.restype = None
 
+    if hasattr(lib, "e2e_v3_vec_set_card_ban_groups"):
+        lib.e2e_v3_vec_set_card_ban_groups.argtypes = [vp, f32, i32_p, i32_p, i32]
+        lib.e2e_v3_vec_set_card_ban_groups.restype = None
+
     if hasattr(lib, "e2e_v3_get_replay_stats"):
         lib.e2e_v3_get_replay_stats.argtypes = [vp, i32_p, i32_p, i32_p]
         lib.e2e_v3_get_replay_stats.restype = None
@@ -604,6 +608,21 @@ class E2Ev3VectorEnv:
             self.lib.e2e_v3_vec_set_card_ban(self._vec, float(prob), arr, len(card_ids))
         else:
             self.lib.e2e_v3_vec_set_card_ban(self._vec, float(prob), None, 0)
+
+    def set_card_ban_groups(self, prob: float, groups: list[list[int]] | tuple[list[int], ...] = ()) -> None:
+        if not hasattr(self.lib, "e2e_v3_vec_set_card_ban_groups"):
+            if prob > 0.0:
+                raise RuntimeError("Loaded libsts2_env does not export e2e_v3_vec_set_card_ban_groups")
+            return
+        non_empty = [g for g in groups if g]
+        if non_empty:
+            flat = [int(x) for g in non_empty for x in g]
+            sizes = [len(g) for g in non_empty]
+            f_arr = (ctypes.c_int32 * len(flat))(*flat)
+            s_arr = (ctypes.c_int32 * len(sizes))(*sizes)
+            self.lib.e2e_v3_vec_set_card_ban_groups(self._vec, float(prob), f_arr, s_arr, len(sizes))
+        else:
+            self.lib.e2e_v3_vec_set_card_ban_groups(self._vec, float(prob), None, None, 0)
 
     def get_replay_stats(self) -> tuple[int, int, int]:
         if not hasattr(self.lib, "e2e_v3_get_replay_stats"):

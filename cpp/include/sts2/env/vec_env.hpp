@@ -189,9 +189,11 @@ struct E2Ev3VectorEnv {
     int32_t fail_seed_max_uses = 4;
     FailedSeedPoolV3 failed_seeds;
 
+    static constexpr int MAX_BAN_GROUPS = 8;
     float   card_ban_prob = 0.0f;
-    uint8_t ban_list_count = 0;
-    CardId  ban_list[RunState::MAX_BANNED_CARDS] = {};
+    uint8_t ban_group_count = 0;
+    uint8_t ban_group_sizes[MAX_BAN_GROUPS] = {};
+    CardId  ban_groups[MAX_BAN_GROUPS][RunState::MAX_BANNED_CARDS] = {};
 
     static constexpr double kPoolWeights[4] = {0.10, 0.25, 0.25, 0.40};
     SnapshotPoolV3 pools[4];
@@ -199,14 +201,16 @@ struct E2Ev3VectorEnv {
 };
 
 static inline void maybe_apply_card_bans(const E2Ev3VectorEnv& v, RunState& r, uint64_t sd) noexcept {
-    if (v.card_ban_prob <= 0.0f || v.ban_list_count == 0) return;
+    if (v.card_ban_prob <= 0.0f || v.ban_group_count == 0) return;
     uint64_t tmp = sd ^ 0xD1B54A32D192ED03ULL;
     const uint64_t h = Rng::splitmix64(tmp);
     const double u = static_cast<double>(h >> 11) * (1.0 / 9007199254740992.0);
     if (u < static_cast<double>(v.card_ban_prob)) {
-        const uint8_t cnt = std::min<uint8_t>(v.ban_list_count, static_cast<uint8_t>(RunState::MAX_BANNED_CARDS));
+        const uint64_t h2 = Rng::splitmix64(tmp);
+        const int g = static_cast<int>(h2 % static_cast<uint64_t>(v.ban_group_count));
+        const uint8_t cnt = std::min<uint8_t>(v.ban_group_sizes[g], static_cast<uint8_t>(RunState::MAX_BANNED_CARDS));
         r.ban_count = cnt;
-        for (uint8_t i = 0; i < cnt; ++i) r.banned_cards[i] = v.ban_list[i];
+        for (uint8_t i = 0; i < cnt; ++i) r.banned_cards[i] = v.ban_groups[g][i];
     }
 }
 
