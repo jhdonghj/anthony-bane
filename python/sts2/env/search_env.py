@@ -134,16 +134,6 @@ def load_search_v3_lib(lib_path: str | None = None) -> ctypes.CDLL:
 
     lib.s3_search_get_actions_and_policy.argtypes = [vp, i32_p, f32_p, u8_p, f32_p, f32]
     lib.s3_search_get_actions_and_policy.restype = None
-
-
-    lib.s3_vec_get_priv_subset.argtypes = [vp, i32_p, i32, f32_p, i32_p, i32_p, f32_p]
-    lib.s3_vec_get_priv_subset.restype = None
-
-    lib.s3_vec_step_train_batch.argtypes = [
-        vp, i32_p, i32, u64,
-        f32_p, f32_p, u8_p, u8_p, u8_p, u8_p, u8_p, u8_p, f32_p,
-    ]
-    lib.s3_vec_step_train_batch.restype = None
     return lib
 
 

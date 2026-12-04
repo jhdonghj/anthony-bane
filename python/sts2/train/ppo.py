@@ -258,13 +258,14 @@ def main() -> None:
     p.add_argument("--ppo-epochs", type=int, default=2)
     p.add_argument("--buffer-device", default="auto", choices=["auto", "gpu", "cpu"])
 
-    # Staged / Plateau Batch-Doubling + LR-Halving Schedule
-    p.add_argument("--schedule-mode", default="staged", choices=["staged", "plateau", "cosine"])
+    # Staged / Plateau / WSD Batch-Doubling + LR-Halving Schedule
+    p.add_argument("--schedule-mode", default="staged", choices=["staged", "plateau", "cosine", "wsd"])
     p.add_argument("--batch-stages", type=str, default="32768,65536,131072")
     p.add_argument("--batch-milestones", type=str, default="0,1500000000,3500000000")
     p.add_argument("--lr-stages", type=str, default="2e-4,1e-4,5e-5,2.5e-5,1e-5")
     p.add_argument("--lr-milestones", type=str, default="0,1500000000,3000000000,4200000000,5200000000")
     p.add_argument("--min-lr", type=float, default=1e-5)
+    p.add_argument("--cooldown-steps", type=int, default=0, help="Final cosine cooldown steps for --schedule-mode wsd")
     p.add_argument("--lr-warmup-updates", type=int, default=15)
     p.add_argument("--plateau-patience", type=int, default=6)
     p.add_argument("--plateau-min-delta", type=float, default=0.005)
@@ -277,6 +278,11 @@ def main() -> None:
     p.add_argument("--lam-combat", type=float, default=0.95)
     p.add_argument("--alpha-mile-start", type=float, default=0.50)
     p.add_argument("--alpha-mile-steps", type=int, default=2_500_000_000)
+    p.add_argument("--alpha-mile-min", type=float, default=0.0, help="Permanent floor for alpha_mile (e.g. 0.20 for SpireNet-style dense shaping)")
+    p.add_argument("--alpha-mile-warmup-updates", type=int, default=0, help="Hold alpha_mile=0 for W updates so V_mile adapts to new rewards, then ramp to alpha_mile_min over 2*W updates")
+    p.add_argument("--dense-reward-shaping", action="store_true", help="Enable SpireNet-style permanent Elite(+0.08)/Death(-0.40)/Combat-HP dense shaping in rew_mile + Pool0-2 HP bonus")
+    p.add_argument("--dense-reward-unlock-wr", type=float, default=0.0, help="Min eval_wr to permanently unlock --dense-reward-shaping (0.0=immediate; e.g. 0.25 for cold-start safety)")
+    p.add_argument("--prac-hp-bonus", type=float, default=-1.0, help="HP delta bonus on Pool 0-2 practice wins (-1.0 => auto 0.10 when --dense-reward-shaping else 0.0)")
     p.add_argument("--winrate-gate-target", type=float, default=0.45)
     p.add_argument("--clip-coef", type=float, default=0.20)
     p.add_argument("--vf-coef", type=float, default=0.50)
@@ -309,6 +315,8 @@ def main() -> None:
     p.add_argument("--eval-episodes", type=int, default=256)
     p.add_argument("--eval-envs", type=int, default=64)
     p.add_argument("--eval-seed", type=int, default=990001)
+    p.add_argument("--eval-ema", action="store_true", help="Evaluate ema_model instead of raw_model (aligns with SpireNet EMA eval)")
+    p.add_argument("--init-ckpt", type=str, default="", help="Initialize model/ema/pool_wr from an existing checkpoint into a fresh save_dir (fresh optimizer/LR schedule)")
     p.add_argument("--resume", type=str, default="auto")
     p.add_argument("--smoke-test", action="store_true")
     args = p.parse_args()
@@ -462,6 +470,7 @@ def main() -> None:
         plateau_patience=args.plateau_patience,
         plateau_min_delta=args.plateau_min_delta,
         plateau_min_steps=args.plateau_min_steps,
+        cooldown_steps=args.cooldown_steps,
     )
 
     resume_path = resolve_resume_path(args.resume, save_dir)
@@ -471,6 +480,9 @@ def main() -> None:
     ema_steps = 0
     best_eval_wr = -1.0
     last_eval_wr = 0.0
+    dense_unlock_upd = (
+        0 if (args.dense_reward_shaping and args.dense_reward_unlock_wr <= 0.0) else -1
+    )
     pool_wr = np.zeros(4, dtype=np.float64)
     if resume_path is not None:
         ckpt = torch.load(resume_path, map_location=device, weights_only=False)
@@ -494,10 +506,41 @@ def main() -> None:
         ema_steps = int(ckpt.get("ema_steps", start_update * 64))
         best_eval_wr = float(ckpt.get("best_eval_wr", -1.0))
         last_eval_wr = max(0.0, float(ckpt.get("last_eval_wr", best_eval_wr)))
+        if args.dense_reward_shaping and "dense_unlock_upd" in ckpt:
+            dense_unlock_upd = int(ckpt["dense_unlock_upd"])
         if "pool_wr" in ckpt:
             pool_wr = np.asarray(ckpt["pool_wr"], dtype=np.float64)
         if "scheduler" in ckpt:
             scheduler.load_state_dict(ckpt["scheduler"])
+    elif args.init_ckpt:
+        init_path = Path(args.init_ckpt)
+        if not init_path.is_file():
+            raise FileNotFoundError(f"--init-ckpt not found: {init_path}")
+        ckpt = torch.load(init_path, map_location=device, weights_only=False)
+        ckpt_char = ckpt.get("character")
+        if ckpt_char is None and isinstance(ckpt.get("args"), dict):
+            ckpt_char = ckpt["args"].get("character")
+        if ckpt_char is not None and str(ckpt_char) != args.character:
+            raise ValueError(
+                f"Character mismatch on --init-ckpt: checkpoint {init_path} has character={ckpt_char!r}, "
+                f"but --character={args.character!r} was requested."
+            )
+        if ckpt_char is None and args.character != "ironclad" and rank == 0:
+            print(
+                f"[WARN] --init-ckpt {init_path} has no 'character' tag; proceeding with --character={args.character!r}.",
+                flush=True,
+            )
+        model.load_state_dict(strip_state_dict_prefix(ckpt["model"]))
+        ema_model.load_state_dict(strip_state_dict_prefix(ckpt.get("ema_model", ckpt["model"])))
+        ema_steps = max(500, int(ckpt.get("ema_steps", 500)))
+        if "pool_wr" in ckpt:
+            pool_wr = np.asarray(ckpt["pool_wr"], dtype=np.float64)
+        if rank == 0:
+            print(
+                f"[Init-Ckpt] Loaded weights+EMA+pool_wr from {init_path} "
+                f"(src upd={ckpt.get('update', '?')}, pool_wr={[round(float(x)*100,1) for x in pool_wr]})",
+                flush=True,
+            )
 
     orig_model = model
     ppo_loss_fn = (
@@ -522,7 +565,7 @@ def main() -> None:
         ddp_model = DDP(model)
     else:
         ddp_model = model
-    if world > 1 and resume_path is None:
+    if world > 1 and resume_path is None and not args.init_ckpt:
         # Sync ema_model from DDP-broadcast rank-0 weights so all ranks share identical EMA state
         ema_model.load_state_dict(orig_model.state_dict())
 
@@ -598,6 +641,8 @@ def main() -> None:
             eh.reset_all(seed=args.seed + rank * 100003 + h_i * 50021 + start_update * 7919)
         if args.lethal_assist_prob > 0.0:
             eh.set_lethal(args.lethal_assist_prob, args.lethal_max_expansions)
+        if args.dense_reward_shaping and dense_unlock_upd >= 0:
+            eh.set_dense_reward(True)
 
     if rank == 0:
         cfg_dump = {
@@ -853,6 +898,55 @@ def main() -> None:
         base = base._orig_mod if hasattr(base, "_orig_mod") else base
         return base.state_dict()
 
+    base_prac_hp_bonus = (
+        float(args.prac_hp_bonus)
+        if args.prac_hp_bonus >= 0.0
+        else (0.10 if args.dense_reward_shaping else 0.0)
+    )
+
+    if eval_env is not None and start_update == 0 and args.init_ckpt:
+        ev0_m = ema_model if args.eval_ema else raw_model
+        ev0 = run_deterministic_eval_v3(
+            model=ev0_m,
+            mile_support=mile_support,
+            combat_support=combat_support,
+            eval_env=eval_env,
+            target_episodes_global=args.eval_episodes,
+            eval_seed=args.eval_seed,
+            rank=rank,
+            world=world,
+            device=device,
+            amp_dtype=amp_dtype,
+        )
+        best_eval_wr = float(ev0["eval_wr"])
+        last_eval_wr = best_eval_wr
+        if args.dense_reward_shaping and dense_unlock_upd < 0 and last_eval_wr >= args.dense_reward_unlock_wr:
+            dense_unlock_upd = 0
+            for eh in env_halves:
+                eh.set_dense_reward(True)
+        if rank == 0:
+            print(
+                f"[v3 EVAL A{args.ascension} Upd     0] ({'EMA' if args.eval_ema else 'RAW'} baseline) "
+                f"eps={ev0['eval_episodes']} WR={ev0['eval_wr']*100:.2f}% | "
+                f"Act1={ev0['eval_act1_pass']*100:.1f}% Act2={ev0['eval_act2_pass']*100:.1f}% "
+                f"Act3={ev0['eval_act3_pass']*100:.1f}% | floor={ev0['eval_avg_floor']:.2f} ({ev0['eval_sec']:.2f}s)",
+                flush=True,
+            )
+            append_jsonl(
+                metrics_path,
+                {
+                    "type": "eval", "ts": time.time(), "update": 0, "global_steps": 0,
+                    "character": args.character,
+                    "ascension": args.ascension, "eval_episodes": ev0["eval_episodes"],
+                    "eval_wr": round(ev0["eval_wr"], 5), "best_eval_wr": round(best_eval_wr, 5),
+                    "eval_act1_pass": round(ev0["eval_act1_pass"], 5),
+                    "eval_act2_pass": round(ev0["eval_act2_pass"], 5),
+                    "eval_act3_pass": round(ev0["eval_act3_pass"], 5),
+                    "eval_avg_floor": round(ev0["eval_avg_floor"], 3),
+                    "eval_sec": round(ev0["eval_sec"], 3),
+                },
+            )
+
     for upd in range(start_update + 1, total_updates + 1):
         target_global_batch, lr_now, b_stage, l_stage = scheduler.get_batch_and_lr(upd, global_steps)
         eff_grad_accum = max(1, target_global_batch // max(1, args.microbatch_size * world))
@@ -869,7 +963,20 @@ def main() -> None:
             a_frac = max(a_step_frac, wr_gate)
         else:
             a_frac = a_step_frac
-        alpha_mile_now = args.alpha_mile_start * a_frac
+        dense_active = bool(args.dense_reward_shaping and dense_unlock_upd >= 0)
+        eff_prac_hp_bonus = base_prac_hp_bonus if dense_active else 0.0
+        base_alpha_mile = max(float(args.alpha_mile_min), args.alpha_mile_start * a_frac)
+        w_am = int(args.alpha_mile_warmup_updates)
+        if w_am > 0 and dense_unlock_upd >= 0:
+            dt_u = upd - dense_unlock_upd
+            if dt_u <= w_am:
+                alpha_mile_now = 0.0
+            elif dt_u <= 3 * w_am:
+                alpha_mile_now = base_alpha_mile * float(dt_u - w_am) / float(2 * w_am)
+            else:
+                alpha_mile_now = base_alpha_mile
+        else:
+            alpha_mile_now = base_alpha_mile
 
         for eh in env_halves:
             eh.set_curriculum(warmup_now, args.combat_practice_prob, args.ascension)
@@ -970,6 +1077,7 @@ def main() -> None:
                     b_rshaped_gpu.view(-1),
                     b_rew_combat_gpu.view(-1),
                     alpha_mile_now,
+                    prac_hp_bonus=eff_prac_hp_bonus,
                 )
 
             semimdp_dual_gae_and_aux_hp_gpu(
@@ -1262,6 +1370,9 @@ def main() -> None:
                 for t_step, g_idx, nb_blends, nb_r_shaped in pending_pc_meta:
                     k_cnt = int(g_idx.numel())
                     r_boot_k = v_macro_all[pos : pos + k_cnt]
+                    if eff_prac_hp_bonus > 0.0:
+                        hd_k = (2.0 * (nb_r_shaped - 1.0)).clamp(-1.0, 0.5)
+                        r_boot_k = (r_boot_k + eff_prac_hp_bonus * hd_k).clamp(0.01, 1.50)
                     pos += k_cnt
                     r_final = (1.0 - nb_blends) * nb_r_shaped + nb_blends * r_boot_k
                     b_rew_combat_cpu[t_step].index_copy_(0, g_idx, r_final)
@@ -1629,6 +1740,7 @@ def main() -> None:
                     "lethal_found_frac": round(leth_fnd_frac, 5),
                     "lethal_ovr_frac": round(leth_ovr_frac, 5),
                     "alpha_mile": round(alpha_mile_now, 5),
+                    "dense_active": int(dense_active),
                     "warmup_prob": round(warmup_now, 5),
                     "eff_global_batch": eff_global_batch,
                     "eff_grad_accum": eff_grad_accum,
@@ -1646,7 +1758,7 @@ def main() -> None:
         # ------------------------------------------------------------------
         if eval_env is not None and (upd % args.eval_every_updates == 0 or upd == total_updates):
             ev = run_deterministic_eval_v3(
-                model=raw_model,
+                model=ema_model if args.eval_ema else raw_model,
                 mile_support=mile_support,
                 combat_support=combat_support,
                 eval_env=eval_env,
@@ -1658,6 +1770,18 @@ def main() -> None:
                 amp_dtype=amp_dtype,
             )
             last_eval_wr = float(ev["eval_wr"])
+            if args.dense_reward_shaping and dense_unlock_upd < 0 and last_eval_wr >= args.dense_reward_unlock_wr:
+                dense_unlock_upd = upd
+                for eh in env_halves:
+                    eh.set_dense_reward(True)
+                if rank == 0:
+                    print(
+                        f"[Dense-Reward UNLOCKED at Upd {upd}] eval_wr={last_eval_wr*100:.2f}% >= "
+                        f"{args.dense_reward_unlock_wr*100:.1f}%! Enabling SpireNet dense shaping + "
+                        f"V_mile recalibration (alpha_mile=0 for {args.alpha_mile_warmup_updates} upd, "
+                        f"then ramp over {2*args.alpha_mile_warmup_updates} upd).",
+                        flush=True,
+                    )
             sched_event = scheduler.on_eval(last_eval_wr, global_steps)
             is_best = ev["eval_wr"] > best_eval_wr
             if is_best:
@@ -1719,6 +1843,7 @@ def main() -> None:
                 "ema_steps": ema_steps,
                 "best_eval_wr": best_eval_wr,
                 "last_eval_wr": last_eval_wr,
+                "dense_unlock_upd": dense_unlock_upd,
                 "pool_wr": pool_wr.tolist(),
                 "args": vars(args),
             }

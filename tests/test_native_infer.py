@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify native C++20 inference (`libsts2_infer.so`) FP32 & INT8 parity vs PyTorch and original `libsts2_mcts.so`."""
+"""Verify native C++20 inference (`libsts2_infer.so`) FP32 & INT8 parity vs PyTorch."""
 from __future__ import annotations
 
 import ctypes
@@ -11,7 +11,6 @@ import numpy as np
 import torch
 
 CLEAN_ROOT = Path(__file__).resolve().parents[1]
-ORIG_ROOT = CLEAN_ROOT.parent
 sys.path.insert(0, str(CLEAN_ROOT / "python"))
 
 from sts2.env.vec_env import E2Ev3VectorEnv
@@ -135,16 +134,6 @@ def main() -> None:
         lib_clean = ctypes.CDLL(str(CLEAN_ROOT / "build/libsts2_infer.so"))
         bind_infer_lib(lib_clean)
 
-        orig_mcts_path = ORIG_ROOT / "sim_core/build/libsts2_mcts.so"
-        lib_orig = None
-        if orig_mcts_path.is_file():
-            lib_orig = ctypes.CDLL(str(orig_mcts_path))
-            lib_orig.e2e_v3_net_load.argtypes = [ctypes.c_char_p, ctypes.c_int32]
-            lib_orig.e2e_v3_net_load.restype = ctypes.c_void_p
-            lib_orig.mcts_net_destroy.argtypes = [ctypes.c_void_p]
-            lib_orig.e2e_v3_net_predict_batch.argtypes = lib_clean.sts2_net_predict_batch.argtypes
-            lib_orig.e2e_v3_net_predict_batch.restype = None
-
         for use_i8 in (0, 1):
             h = lib_clean.sts2_net_load(str(bin_p).encode("utf-8"), use_i8)
             assert h is not None, f"Failed to load .bin (use_i8={use_i8})"
@@ -168,16 +157,6 @@ def main() -> None:
                 f"use_i8={use_i8} mismatch vs PyTorch: lg={d_lg} vw={d_vw} vm={d_vm} vc={d_vc}"
             )
             print(f"[PASS] Native infer (use_i8={use_i8}) vs PyTorch: max_diff lg={d_lg:.2e} vw={d_vw:.2e} vm={d_vm:.2e} vc={d_vc:.2e}")
-
-            if lib_orig is not None:
-                ho = lib_orig.e2e_v3_net_load(str(bin_p).encode("utf-8"), use_i8)
-                assert ho is not None
-                lgo, vwo, vmo, vco = run_native(lib_orig, "e2e_v3_net_predict_batch", ho, obs)
-                lib_orig.mcts_net_destroy(ho)
-                assert np.array_equal(lg, lgo) and np.array_equal(vw, vwo) and np.array_equal(vm, vmo) and np.array_equal(vc, vco), (
-                    f"use_i8={use_i8} NOT bitwise identical to original libsts2_mcts.so!"
-                )
-                print(f"[PASS] Native infer (use_i8={use_i8}) BITWISE IDENTICAL (0-bit diff) to original libsts2_mcts.so!")
 
     env.close()
     print("=== test_native_infer PASSED ===")

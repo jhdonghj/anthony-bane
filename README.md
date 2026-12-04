@@ -6,9 +6,9 @@ An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack fo
 
 - **High-Fidelity C++20 Simulator (`cpp/`)**: Modular combat, macro run engine, map/shop/event/relic/potion/power simulation for Ironclad & Silent, zero external dependencies, built with `-O3`.
 - **Entity Transformer Architecture (`python/sts2/model/`)**: Unified E2E v3.1 entity-token Transformer (`v3_d384` / `v3_d256` / `v3_d512`) covering both combat and macro decisions, with asymmetric privileged critic (`V_win`, two-hot `V_mile` & `V_combat`, `aux_hp`).
-- **Distributed PPO & Online MCTS Self-Distillation (`python/sts2/train/`)**:
-  - Multi-worker DDP PPO with `HybridMuonAdamW`, BF16, `torch.compile`, CUDA Graph rollout acceleration, Triton fused dual-timescale GAE, combat-practice curriculum, and optional 1-turn lethal-assisted training (`--lethal-assist-prob`).
-  - Online iterative MCTS Self-Distillation (`distill.py`) backed by a batched C++20 hybrid planner (exact heal-preserving 1-turn lethal solver + batched PIMC-DAG-MCTS with transposition tables and loop fast-forwarding).
+- **Distributed PPO & Inference-Time Hybrid Search (`python/sts2/train/`, `cpp/include/sts2/search/`)**:
+  - Multi-worker DDP PPO with `HybridMuonAdamW`, BF16, `torch.compile`, CUDA Graph rollout acceleration, Triton fused dual-timescale GAE, WSD cosine cooldown scheduler (`--schedule-mode wsd`), gated SpireNet-style dense reward shaping (`--dense-reward-shaping`, `--dense-reward-unlock-wr`), failure-balanced combat-practice curriculum, EMA evaluation (`--eval-ema`), and optional 1-turn lethal-assisted critic training (`--lethal-assist-prob`).
+  - Batched C++20 inference-time hybrid planner (`PIMC-DAG-MCTS` with transposition tables, `V_win` leaf valuation, loop fast-forwarding, and optional meta-preserving 1-turn lethal solver).
 - **Windows Steam MOD (`mod/`)**: Dual-character real-time in-game advisor overlay (`.NET 9` + Godot HUD + read-only Harmony hooks + static-linked AVX2/FMA C++20 `sts2_mcts.dll`), supporting both **Ironclad** and **The Silent**, pure-policy (~5 ms/eval) and PIMC-MCTS + 1-turn LethalSolver combat modes, and full zh-CN localization compatibility.
 - **Verified Real-Game Performance (`sts2.dll v0.114.0`, Ascension 10, Strict No-S/L, Pure Policy `mctsSims=0`)**:
   - **Ironclad**: **80.00% win rate** (`99.72%` lockstep combat parity, `100.00%` action mapping).
@@ -33,12 +33,11 @@ An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack fo
 ├── python/sts2/
 │   ├── env/                      # ctypes wrappers for vectorized env & batched search
 │   ├── model/                    # E2Ev3EntityTransformer, layers, presets, STSN v25 .bin exporter
-│   ├── train/                    # DDP PPO, MCTS self-distillation, Muon optimizer, GAE, CUDA Graph rollout accel
+│   ├── train/                    # DDP PPO, WSD scheduler, Muon optimizer, GAE, CUDA Graph rollout accel
 │   └── eval/                     # Deterministic eval, search eval, autopsy, micro-benchmark
 ├── scripts/
-│   ├── launch_ppo_ddp.sh         # Standard torchrun DDP launcher for PPO (ironclad / silent / mixed)
-│   ├── launch_silent_ddp.sh      # Standard torchrun DDP launcher for Silent PPO + lethal-assisted critic
-│   ├── launch_distill_ddp.sh     # Standard torchrun DDP launcher for online MCTS self-distillation
+│   ├── launch_ppo_ddp.sh         # Standard torchrun DDP launcher for WSD PPO (ironclad / silent / mixed)
+│   ├── launch_silent_ddp.sh      # Standard torchrun DDP launcher for Silent WSD PPO + dense reward + lethal critic
 │   ├── select_best_ckpt.py       # Unbiased multi-seed checkpoint selector with Wilson 95% CI
 │   └── ablate_mcts.py            # Paired multi-seed MCTS / lethal ablation harness
 ├── tests/                        # Python schema, model, and parity unit tests
@@ -62,19 +61,16 @@ make test
 make test-py
 ```
 
-### 2. Training (PPO / Silent / MCTS Self-Distillation)
+### 2. Training (Distributed WSD PPO)
 
 All launch scripts use standard `torchrun` and can be configured via `NNODES`, `NPROC_PER_NODE`, `NODE_RANK`, `MASTER_ADDR`, and `MASTER_PORT`:
 
 ```bash
-# Ironclad A10 PPO
+# Ironclad A10 WSD PPO (12B with gated dense reward + lethal critic + cosine cooldown)
 NPROC_PER_NODE=1 bash scripts/launch_ppo_ddp.sh logs/ironclad_v31 ironclad
 
-# Silent A10 PPO + Lethal-Enhanced Critic
-NPROC_PER_NODE=1 bash scripts/launch_silent_ddp.sh logs/silent_v31_lethal
-
-# Online MCTS Self-Distillation from a trained PPO checkpoint
-NPROC_PER_NODE=1 bash scripts/launch_distill_ddp.sh logs/ironclad_v31/best.pt logs/ironclad_distill ironclad
+# Silent A10 WSD PPO (12B with gated dense reward + lethal critic + cosine cooldown)
+NPROC_PER_NODE=1 bash scripts/launch_silent_ddp.sh logs/silent_v31_wsd
 ```
 
 ### 3. Pretrained Weights & Checkpoint Export

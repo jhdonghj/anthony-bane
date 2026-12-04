@@ -430,6 +430,7 @@ if HAS_TRITON:
         rshaped_flat_ptr,
         rew_combat_flat_ptr,
         alpha_mile,
+        prac_hp_bonus,
         n_pc,
         BLOCK: tl.constexpr,
     ):
@@ -438,9 +439,14 @@ if HAS_TRITON:
         idx = tl.load(pc_idx_ptr + offs, mask=mask, other=0).to(tl.int64)
         vw = tl.load(ema_vw_ptr + offs, mask=mask, other=0.0).to(tl.float32)
         vm = tl.load(ema_vm_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-        v_mac = tl.minimum(tl.maximum(vw + alpha_mile * (vm * 0.25), 0.01), 1.50)
         bl = tl.load(blends_flat_ptr + idx, mask=mask, other=0.0).to(tl.float32)
         rs = tl.load(rshaped_flat_ptr + idx, mask=mask, other=0.0).to(tl.float32)
+        # On practice wins, r_shaped = 1.0 + 0.5 * prac_hp_delta_frac => hd = 2.0 * (rs - 1.0)
+        # Match CPU two-step clamp exactly: clamp(v_macro) first, then add hp_b and clamp again!
+        v_base = tl.minimum(tl.maximum(vw + alpha_mile * (vm * 0.25), 0.01), 1.50)
+        hd = 2.0 * (rs - 1.0)
+        hp_b = prac_hp_bonus * tl.minimum(tl.maximum(hd, -1.0), 0.5)
+        v_mac = tl.minimum(tl.maximum(v_base + hp_b, 0.01), 1.50)
         r_final = (1.0 - bl) * rs + bl * v_mac
         tl.store(rew_combat_flat_ptr + idx, r_final, mask=mask)
 
@@ -509,6 +515,7 @@ def apply_ema_boot_rew_gpu(
     rshaped_flat: torch.Tensor,
     rew_combat_flat: torch.Tensor,
     alpha_mile: float,
+    prac_hp_bonus: float = 0.0,
 ) -> None:
     """Single-kernel Triton scatter of blended EMA post-combat bootstrap rewards."""
     n_pc = int(pc_idx_gpu.numel())
@@ -517,7 +524,7 @@ def apply_ema_boot_rew_gpu(
     block = 256
     _apply_ema_boot_rew_kernel[(triton.cdiv(n_pc, block),)](
         pc_idx_gpu, ema_vw, ema_vm, blends_flat, rshaped_flat, rew_combat_flat,
-        float(alpha_mile), n_pc, BLOCK=block,
+        float(alpha_mile), float(prac_hp_bonus), n_pc, BLOCK=block,
     )
 
 

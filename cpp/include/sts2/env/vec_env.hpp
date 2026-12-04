@@ -18,41 +18,60 @@ struct PracticeSnapshotV3 {
 };
 
 struct SnapshotPoolV3 {
-    static constexpr int kCap = 1024;
-    std::vector<PracticeSnapshotV3> items;
-    int cursor = 0;
-    int count = 0;
+    static constexpr int kNormCap = 512;
+    static constexpr int kFailCap = 512;
+    std::vector<PracticeSnapshotV3> norm_items;
+    std::vector<PracticeSnapshotV3> fail_items;
+    int norm_cursor = 0;
+    int norm_count = 0;
+    int fail_cursor = 0;
     int fail_count = 0;
+    int count = 0; // norm_count + fail_count
 
-    SnapshotPoolV3() { items.resize(kCap); }
+    SnapshotPoolV3() {
+        norm_items.resize(kNormCap);
+        fail_items.resize(kFailCap);
+    }
 
     void clear() {
-        cursor = 0;
-        count = 0;
+        norm_cursor = 0;
+        norm_count = 0;
+        fail_cursor = 0;
         fail_count = 0;
+        count = 0;
     }
 
     void push(const RunState& st, uint8_t rk, uint8_t enc, uint8_t is_fail, uint8_t ev_mode = 0) {
-        if (count < kCap) {
-            items[count] = {st, rk, enc, is_fail, ev_mode};
-            if (is_fail) fail_count++;
-            count++;
-            cursor = count % kCap;
-            return;
+        if (is_fail) {
+            fail_items[fail_cursor] = {st, rk, enc, 1, ev_mode};
+            fail_cursor = (fail_cursor + 1) % kFailCap;
+            if (fail_count < kFailCap) fail_count++;
+        } else {
+            norm_items[norm_cursor] = {st, rk, enc, 0, ev_mode};
+            norm_cursor = (norm_cursor + 1) % kNormCap;
+            if (norm_count < kNormCap) norm_count++;
         }
-        int target = cursor;
-        if (is_fail && fail_count < kCap) {
-            for (int tries = 0; tries < 16; ++tries) {
-                int cand = (cursor + tries) % kCap;
-                if (!items[cand].is_failure) { target = cand; break; }
-            }
-        } else if (!is_fail && fail_count >= kCap / 2) {
-            return;
+        count = norm_count + fail_count;
+    }
+
+    const PracticeSnapshotV3& sample(uint64_t sd, bool prefer_fail_half) const noexcept {
+        bool pick_fail = false;
+        if (fail_count > 0 && norm_count == 0) {
+            pick_fail = true;
+        } else if (fail_count > 0 && norm_count > 0) {
+            const double p_fail = prefer_fail_half
+                ? std::min(0.5, static_cast<double>(fail_count) / 64.0)
+                : (static_cast<double>(fail_count) / static_cast<double>(count));
+            uint64_t tmp = sd ^ 0x517CC1B727220A95ULL;
+            const uint64_t h = Rng::splitmix64(tmp);
+            const double u = static_cast<double>(h >> 11) * (1.0 / 9007199254740992.0);
+            pick_fail = (u < p_fail);
         }
-        if (items[target].is_failure) fail_count--;
-        items[target] = {st, rk, enc, is_fail, ev_mode};
-        if (is_fail) fail_count++;
-        cursor = (target + 1) % kCap;
+        const uint64_t h2 = sd ^ 0x9E3779B97F4A7C15ULL;
+        if (pick_fail) {
+            return fail_items[static_cast<int>(h2 % static_cast<uint64_t>(fail_count))];
+        }
+        return norm_items[static_cast<int>(h2 % static_cast<uint64_t>(norm_count))];
     }
 };
 
@@ -73,6 +92,8 @@ struct E2Ev3VectorEnv {
     std::vector<uint8_t>  practice_from_event;
     std::vector<int16_t>  practice_start_hp;
     std::vector<int16_t>  practice_start_max_hp;
+    std::vector<int16_t>  full_combat_start_hp;
+    std::vector<int16_t>  full_combat_start_max_hp;
 
     std::vector<int8_t>   harvest_pool;
     std::vector<uint8_t>  harvest_is_fail;
@@ -86,6 +107,7 @@ struct E2Ev3VectorEnv {
     uint8_t auto_reset = 1;
     uint8_t emit_priv = 1;
     uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed
+    uint8_t dense_reward_shaping = 0;
     float   warmup_inject_prob = 0.0f;
     float   combat_practice_prob = 0.50f;
     float   lethal_assist_prob = 0.0f;
@@ -173,8 +195,7 @@ static inline void spawn_from_pool_v3(
         v.pre_combat_valid[env_idx] = 0;
         return;
     }
-    const int sidx = static_cast<int>((sd ^ 0x9E3779B97F4A7C15ULL) % static_cast<uint64_t>(pool.count));
-    const PracticeSnapshotV3& ps = pool.items[sidx];
+    const PracticeSnapshotV3& ps = pool.sample(sd, /*prefer_fail_half=*/(pool_id >= 1));
     RunState& r = v.envs[env_idx];
 
     run_clone_reseed(ps.state, r, Rng::splitmix64(v.seeds[env_idx]));

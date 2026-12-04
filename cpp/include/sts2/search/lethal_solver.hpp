@@ -7,13 +7,17 @@ namespace sts2::search {
 // Heal-Preserving Deterministic 1-Turn Exact Lethal Solver (Strict No-S/L!)
 //   - Card plays only (env_act 1..60); NEVER peeks at draw pile or random rolls;
 //     NEVER uses potions; NEVER triggers Fairy in a Bottle or Lizard Tail!
-//   - Maximizes (final_hp + 3 * max_hp_gain, max_hp_gain, final_hp, -self_dmg, -depth)
-//     so FEED (+MaxHP/+HP) and NOT_YET (+10/+13 HP) are ALWAYS preserved!
+//   - Bails out (returns -1) if ALCHEMIZE is in hand with an open potion slot
+//     (non-Sozu, non-final-boss) so lethal override never wastes free potions.
+//   - Maximizes (final_hp + 3*max_hp_gain + 15*the_hunt_gain + gold_gain/2 + 4*goopy_gain, ...)
+//     so FEED, THE_HUNT, NOT_YET, HAND_OF_GREED, and GOOPY are preserved!
 // ============================================================================
 struct LethalScoreV3 {
-    int32_t value = -1000000;      // final_hp + 3 * max_hp_gain + 15 * the_hunt_gain
+    int32_t value = -1000000;      // composite meta-preserving score
     int32_t max_hp_gain = 0;       // FEED fatal max HP gained
     int32_t the_hunt_gain = 0;     // THE_HUNT fatal extra Rare card rewards earned
+    int32_t gold_gain = 0;         // HAND_OF_GREED fatal gold earned
+    int32_t goopy_gain = 0;        // GOOPY enchant permanent block increments earned
     int32_t final_hp = -1000000;   // Exact post-combat player HP (incl. NOT_YET, FEED, BurningBlood, MeatOnTheBone)
     int32_t neg_self_dmg = 0;      // -(raw self damage cards / HP lost)
     int32_t neg_depth = 0;         // Prefer shorter clean lethal sequence on exact tie
@@ -22,11 +26,29 @@ struct LethalScoreV3 {
         if (value != o.value) return value > o.value;
         if (the_hunt_gain != o.the_hunt_gain) return the_hunt_gain > o.the_hunt_gain;
         if (max_hp_gain != o.max_hp_gain) return max_hp_gain > o.max_hp_gain;
+        if (gold_gain != o.gold_gain) return gold_gain > o.gold_gain;
+        if (goopy_gain != o.goopy_gain) return goopy_gain > o.goopy_gain;
         if (final_hp != o.final_hp) return final_hp > o.final_hp;
         if (neg_self_dmg != o.neg_self_dmg) return neg_self_dmg > o.neg_self_dmg;
         return neg_depth > o.neg_depth;
     }
 };
+
+inline int32_t sum_goopy_amt(const CombatState& s) noexcept {
+    int32_t tot = 0;
+    auto acc = [&](const auto& pile) {
+        for (int i = 0; i < pile.count; ++i) {
+            if (pile.cards[i].enchant_id == static_cast<uint8_t>(EnchantId::GOOPY)) {
+                tot += static_cast<int32_t>(pile.cards[i].enchant_amt);
+            }
+        }
+    };
+    acc(s.player.hand);
+    acc(s.player.draw);
+    acc(s.player.discard);
+    acc(s.player.exhaust);
+    return tot;
+}
 
 inline bool is_self_dmg_card(CardId cid) noexcept {
     return cid == CardId::HEMOKINESIS || cid == CardId::BLOODLETTING ||
@@ -52,9 +74,10 @@ inline int lethal_move_priority(const CombatState& s, int hand_idx) noexcept {
     if (c.id == CardId::NOT_YET && s.player.hp < s.player.max_hp) return 100;
     if (c.id == CardId::BLOODLETTING || c.id == CardId::LUMINESCE || c.id == CardId::PRODUCTION || c.id == CardId::FORGOTTEN_RITUAL ||
         c.id == CardId::ADRENALINE || c.id == CardId::TACTICIAN) return 90;
-    if (c.id == CardId::FEED || c.id == CardId::THE_HUNT) return 85;
+    if (c.id == CardId::FEED || c.id == CardId::THE_HUNT || c.id == CardId::HAND_OF_GREED) return 85;
     if (is_vuln_card(c.id)) return 80;
     if (ct == CT_POWER) return 75;
+    if (c.enchant_id == static_cast<uint8_t>(EnchantId::GOOPY)) return 74;
     if (c.id == CardId::ONE_TWO_PUNCH || c.id == CardId::RAGE || c.id == CardId::APOTHEOSIS ||
         c.id == CardId::BURST || c.id == CardId::BLADE_DANCE || c.id == CardId::KNIFE_TRAP ||
         c.id == CardId::OUTBREAK || c.id == CardId::CLOAK_AND_DAGGER || c.id == CardId::STORM_OF_STEEL) return 72;
@@ -79,15 +102,34 @@ inline int32_t solve_deterministic_lethal_1turn(
     bool any_playable = false;
     bool has_feed_in_hand = false;
     bool has_hunt_in_hand = false;
+    bool has_hog_in_hand = false;
+    bool has_goopy_in_hand = false;
+    bool has_alchemize_in_hand = false;
     bool has_heal_in_hand = false;
     for (int h = 0; h < root.player.hand.count; ++h) {
         const CardInstance& hc = root.player.hand.cards[h];
         if (hc.id == CardId::FEED) has_feed_in_hand = true;
         if (hc.id == CardId::THE_HUNT) has_hunt_in_hand = true;
+        if (hc.id == CardId::HAND_OF_GREED) has_hog_in_hand = true;
+        if (hc.enchant_id == static_cast<uint8_t>(EnchantId::GOOPY)) has_goopy_in_hand = true;
+        if (hc.id == CardId::ALCHEMIZE) has_alchemize_in_hand = true;
         if (hc.id == CardId::NOT_YET && root.player.hp < root.player.max_hp) has_heal_in_hand = true;
         if (can_play_card_untargeted(root, h)) any_playable = true;
     }
     if (!any_playable) return -1;
+
+    // Never override Alchemize with a 1-turn lethal when an open potion slot can receive a free potion
+    // (skip on the final Act 3 Boss 2 fight where post-combat potions have no future value).
+    const bool is_final_boss = (r.act >= 3 && r.current_room_type == MPT_BOSS &&
+                                (!r.map.has_second_boss || r.boss_stage >= 1));
+    if (has_alchemize_in_hand && !is_final_boss && !(root.player.relic_mask2 & RF2_SOZU)) {
+        bool has_open_slot = false;
+        const int n_slots = std::min<int>(root.player.potion_slots, MAX_POTIONS);
+        for (int sl = 0; sl < n_slots; ++sl) {
+            if (root.player.potions[sl] == PotionId::NONE) { has_open_slot = true; break; }
+        }
+        if (has_open_slot) return -1;
+    }
 
     // Upper bound on post-combat HP without playing NOT_YET or FEED (for fast optimal early-exit)
     int32_t post_heal_ub = 0;
@@ -99,6 +141,8 @@ inline int32_t solve_deterministic_lethal_1turn(
     const uint16_t root_lt_flag = root.player.relic_flags & RRF_LIZARD_TAIL_USD;
     const int32_t root_max_hp = root.player.max_hp;
     const int32_t root_hunt = root.player.powers.get(PowerId::THE_HUNT_POWER);
+    const int32_t root_hog_gold = static_cast<int32_t>(root.hand_of_greed_gold);
+    const int32_t root_goopy = has_goopy_in_hand ? sum_goopy_amt(root) : 0;
 
     // Fixed-size stack open-addressing visited table (1024 slots -> zero heap allocation!)
     static constexpr int VIS_CAP = 1024;
@@ -218,11 +262,15 @@ inline int32_t solve_deterministic_lethal_1turn(
                 const int32_t sd = self_dmg_cnt + (is_self_dmg_card(played_card.id) ? 1 : 0);
                 const int32_t mhp_gain = static_cast<int32_t>(nxt.player.max_hp) - root_max_hp;
                 const int32_t hunt_gain = std::max<int32_t>(0, static_cast<int32_t>(nxt.player.powers.get(PowerId::THE_HUNT_POWER)) - root_hunt);
+                const int32_t gold_gain = std::max<int32_t>(0, static_cast<int32_t>(nxt.hand_of_greed_gold) - root_hog_gold);
+                const int32_t goopy_gain = has_goopy_in_hand ? std::max<int32_t>(0, sum_goopy_amt(nxt) - root_goopy) : 0;
                 const int32_t fhp = static_cast<int32_t>(nxt.player.hp);
                 LethalScoreV3 sc{};
-                sc.value = fhp + 3 * mhp_gain + 15 * hunt_gain;
+                sc.value = fhp + 3 * mhp_gain + 15 * hunt_gain + (gold_gain / 2) + 4 * goopy_gain;
                 sc.max_hp_gain = mhp_gain;
                 sc.the_hunt_gain = hunt_gain;
+                sc.gold_gain = gold_gain;
+                sc.goopy_gain = goopy_gain;
                 sc.final_hp = fhp;
                 sc.neg_self_dmg = -sd;
                 sc.neg_depth = -(depth + 1);
@@ -232,9 +280,11 @@ inline int32_t solve_deterministic_lethal_1turn(
                     found = true;
                     best_score = sc;
                     best_first_act = fa;
-                    // Fast optimal early exit when no FEED/THE_HUNT/NOT_YET reward can improve further and 0 HP lost
+                    // Fast optimal early exit when no meta-reward card can improve further and 0 HP lost
                     if ((!has_feed_in_hand || mhp_gain > 0) &&
                         (!has_hunt_in_hand || hunt_gain > 0) &&
+                        (!has_hog_in_hand || gold_gain > 0) &&
+                        (!has_goopy_in_hand || goopy_gain > 0) &&
                         (!has_heal_in_hand || fhp >= nxt.player.max_hp) &&
                         fhp >= clean_hp_target && sd == 0) {
                         early_stop = true;

@@ -12,6 +12,7 @@ class StagedPlateauScheduler:
       - `plateau`: monitors eval_wr; after `plateau_patience` evals without >= `plateau_min_delta`
                    improvement (past `plateau_min_steps`), doubles batch until max then halves LR!
       - `cosine`: smooth cosine LR decay with constant base global batch.
+      - `wsd`: staged milestones followed by smooth cosine cooldown over the final `cooldown_steps` to `min_lr`.
     """
 
     def __init__(
@@ -27,6 +28,7 @@ class StagedPlateauScheduler:
         plateau_patience: int = 6,
         plateau_min_delta: float = 0.005,
         plateau_min_steps: int = 500_000_000,
+        cooldown_steps: int = 0,
     ) -> None:
         self.mode = mode.lower().strip()
         self.batch_stages = [int(x) for x in batch_stages]
@@ -39,6 +41,7 @@ class StagedPlateauScheduler:
         self.plateau_patience = max(1, int(plateau_patience))
         self.plateau_min_delta = float(plateau_min_delta)
         self.plateau_min_steps = int(plateau_min_steps)
+        self.cooldown_steps = max(0, int(cooldown_steps))
 
         # Plateau runtime state (persisted cleanly in checkpoint!)
         self.batch_stage_idx = 0
@@ -60,6 +63,23 @@ class StagedPlateauScheduler:
             self.lr_stage_idx = l_idx
             target_batch = self.batch_stages[b_idx]
             lr_now = self.lr_stages[l_idx]
+        elif self.mode == "wsd":
+            b_idx = 0
+            for i, ms in enumerate(self.batch_milestones):
+                if global_steps >= ms and i < len(self.batch_stages):
+                    b_idx = i
+            l_idx = 0
+            for i, ms in enumerate(self.lr_milestones):
+                if global_steps >= ms and i < len(self.lr_stages):
+                    l_idx = i
+            self.batch_stage_idx = b_idx
+            self.lr_stage_idx = l_idx
+            target_batch = self.batch_stages[b_idx]
+            lr_now = self.lr_stages[l_idx]
+            cd_start = max(0, self.total_steps - self.cooldown_steps)
+            if self.cooldown_steps > 0 and global_steps >= cd_start:
+                frac_cd = min(1.0, (global_steps - cd_start) / float(self.cooldown_steps))
+                lr_now = self.min_lr + 0.5 * (lr_now - self.min_lr) * (1.0 + math.cos(math.pi * frac_cd))
         elif self.mode == "plateau":
             target_batch = self.batch_stages[min(self.batch_stage_idx, len(self.batch_stages) - 1)]
             lr_now = self.lr_stages[min(self.lr_stage_idx, len(self.lr_stages) - 1)]

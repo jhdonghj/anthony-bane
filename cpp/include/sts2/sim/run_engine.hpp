@@ -5378,6 +5378,8 @@ struct StepResult {
     float   rew_mile = 0.0f;    // AlphaDefect milestone reward (fed ONLY to V_mile / A_mile!)
     uint8_t combat_ended = 0;   // 1 if a combat fight ended on this step (fight boundary for Semi-MDP GAE!)
     uint8_t combat_won = 0;     // 1 if that ended combat was won
+    int16_t combat_end_hp = 0;  // Exact post-combat HP before any DoubleBoss Boss-2 start-of-combat heal
+    int16_t combat_end_max_hp = 1;
 };
 
 inline StepResult run_step_ext(RunState& r, int32_t env_action) noexcept {
@@ -5518,6 +5520,8 @@ inline StepResult run_step_ext(RunState& r, int32_t env_action) noexcept {
         if (r.combat.done) {
             res.combat_ended = 1;
             res.combat_won = r.combat.won;
+            res.combat_end_hp = r.combat.player.hp;
+            res.combat_end_max_hp = std::max<int16_t>(1, r.combat.player.max_hp);
             // Pool 3 Consecutive Act 3 DoubleBoss Practice (is_combat_practice == 2 -> Boss 1 won -> transition directly to Boss 2!)
             if (r.is_combat_practice == 2 && r.combat.won) {
                 sync_combat_to_run_counters(r);

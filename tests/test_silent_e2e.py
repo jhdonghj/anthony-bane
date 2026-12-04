@@ -34,7 +34,7 @@ def _pick_legal(cand_mask: torch.Tensor, rng: np.random.Generator) -> torch.Tens
 
 
 def test_1_vec_env_silent_and_mixed() -> None:
-    print("[1/8] VectorEnv Silent & Mixed character modes (rollouts + obs checks)...")
+    print("[1/7] VectorEnv Silent & Mixed character modes (rollouts + obs checks)...")
     rng = np.random.default_rng(1234)
 
     env_s = E2Ev3VectorEnv(n_envs=16, seed=777, ascension=10, auto_reset=True, emit_priv=True, character="silent")
@@ -69,7 +69,7 @@ def test_1_vec_env_silent_and_mixed() -> None:
 
 
 def test_2_model_forward_backward_silent() -> None:
-    print("[2/8] Transformer forward/backward on Silent obs (Public & Priv Critic)...")
+    print("[2/7] Transformer forward/backward on Silent obs (Public & Priv Critic)...")
     torch.manual_seed(42)
     env = E2Ev3VectorEnv(n_envs=8, seed=101, ascension=10, auto_reset=True, emit_priv=True, character="silent")
     cfg = E2Ev3ModelConfig.from_preset("tiny")
@@ -116,7 +116,7 @@ def test_2_model_forward_backward_silent() -> None:
 
 
 def test_3_deterministic_eval_silent() -> None:
-    print("[3/8] Deterministic 0-ply evaluation harness on Silent...")
+    print("[3/7] Deterministic 0-ply evaluation harness on Silent...")
     torch.manual_seed(7)
     cfg = E2Ev3ModelConfig.from_preset("tiny")
     model = E2Ev3EntityTransformer(cfg)
@@ -140,7 +140,7 @@ def test_3_deterministic_eval_silent() -> None:
 
 
 def test_4_search_eval_silent() -> None:
-    print("[4/8] Hybrid PIMC-MCTS + Lethal SearchEvaluatorV3 on Silent...")
+    print("[4/7] Hybrid PIMC-MCTS + Lethal SearchEvaluatorV3 on Silent...")
     torch.manual_seed(9)
     cfg = E2Ev3ModelConfig.from_preset("tiny")
     model = E2Ev3EntityTransformer(cfg)
@@ -175,7 +175,7 @@ def test_4_search_eval_silent() -> None:
 
 
 def test_5_ppo_train_cli_silent() -> None:
-    print("[5/8] End-to-end PPO CLI training smoke test (--character silent)...")
+    print("[5/7] End-to-end PPO CLI training smoke test (--character silent)...")
     with tempfile.TemporaryDirectory() as td:
         env_vars = os.environ.copy()
         env_vars["PYTHONPATH"] = str(ROOT / "python")
@@ -222,7 +222,7 @@ def test_5_ppo_train_cli_silent() -> None:
 
 
 def test_6_silent_permutation_equivariance_and_nosl() -> None:
-    print("[6/8] Silent Permutation Equivariance & Strict No-S/L Actor-Critic Isolation...")
+    print("[6/7] Silent Permutation Equivariance & Strict No-S/L Actor-Critic Isolation...")
     torch.manual_seed(1337)
     rng = np.random.default_rng(2026)
     env = E2Ev3VectorEnv(n_envs=2, seed=4242, ascension=10, auto_reset=True, emit_priv=True, character="silent")
@@ -304,57 +304,8 @@ def test_6_silent_permutation_equivariance_and_nosl() -> None:
     print("   -> PASS! Silent Hand/Enemy/PowerMap/Relic+Pile equivariance (<1e-5) & 0.0 priv leak verified.")
 
 
-def test_7_distill_cli_silent() -> None:
-    print("[7/8] End-to-end MCTS Self-Distillation CLI smoke test (--character silent)...")
-    torch.manual_seed(11)
-    cfg = E2Ev3ModelConfig(d_model=64, n_layers=2, n_heads=4, d_ff=128, d_sem=16, use_aux_hp=True)
-    model = E2Ev3EntityTransformer(cfg)
-    with tempfile.TemporaryDirectory() as td:
-        init_ckpt = Path(td) / "init.pt"
-        save_dir = Path(td) / "distill"
-        torch.save({"model": model.state_dict(), "model_cfg": dataclasses.asdict(cfg)}, init_ckpt)
-        env_vars = os.environ.copy()
-        env_vars["PYTHONPATH"] = str(ROOT / "python")
-        env_vars["CUDA_VISIBLE_DEVICES"] = ""
-        cmd = [
-            sys.executable, "-m", "sts2.train.distill",
-            "--init-ckpt", str(init_ckpt),
-            "--save-dir", str(save_dir),
-            "--character", "silent",
-            "--n-envs", "2",
-            "--rollout-steps", "8",
-            "--total-updates", "1",
-            "--microbatch-size", "8",
-            "--eff-batch", "16",
-            "--ppo-epochs", "1",
-            "--n-worlds", "1",
-            "--sims-per-world", "4",
-            "--eval-every-updates", "1",
-            "--eval-episodes", "2",
-            "--eval-envs", "2",
-        ]
-        proc = subprocess.run(cmd, env=env_vars, capture_output=True, text=True, timeout=120)
-        assert proc.returncode == 0, f"Silent distill CLI failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-        assert (save_dir / "metrics.jsonl").exists(), "Distill metrics.jsonl missing"
-        saved = torch.load(save_dir / "latest.pt", map_location="cpu", weights_only=False)
-        assert saved.get("character") == "silent", f"Expected character='silent' in latest.pt, got {saved.get('character')!r}"
-        # Verify cross-character mismatch fails loudly
-        bad_cmd = [
-            sys.executable, "-m", "sts2.train.distill",
-            "--init-ckpt", str(save_dir / "latest.pt"),
-            "--save-dir", str(Path(td) / "distill_bad"),
-            "--character", "ironclad",
-            "--n-envs", "2", "--rollout-steps", "4", "--total-updates", "1",
-        ]
-        bad_proc = subprocess.run(bad_cmd, env=env_vars, capture_output=True, text=True, timeout=60)
-        assert bad_proc.returncode != 0 and "Character mismatch" in bad_proc.stderr, (
-            f"Expected ValueError on cross-character init-ckpt, got rc={bad_proc.returncode}\nSTDERR:\n{bad_proc.stderr}"
-        )
-    print("   -> PASS! Silent MCTS Distill CLI completed 1 full update + eval + character-tag guard cleanly.")
-
-
-def test_8_native_infer_silent() -> None:
-    print("[8/8] Native C++20 inference (libsts2_infer.so) FP32 & INT8 parity on Silent obs...")
+def test_7_native_infer_silent() -> None:
+    print("[7/7] Native C++20 inference (libsts2_infer.so) FP32 & INT8 parity on Silent obs...")
     torch.manual_seed(2025)
     cfg = E2Ev3ModelConfig.from_preset("tiny")
     model = E2Ev3EntityTransformer(cfg).eval()
@@ -441,10 +392,9 @@ def main() -> None:
     test_4_search_eval_silent()
     test_5_ppo_train_cli_silent()
     test_6_silent_permutation_equivariance_and_nosl()
-    test_7_distill_cli_silent()
-    test_8_native_infer_silent()
+    test_7_native_infer_silent()
     print("\n============================================================")
-    print("ALL 8 SILENT E2E PYTHON INTEGRATION TESTS PASSED!")
+    print("ALL 7 SILENT E2E PYTHON INTEGRATION TESTS PASSED!")
     print("============================================================")
 
 

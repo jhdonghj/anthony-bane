@@ -314,6 +314,7 @@ struct LiveSilentExtra {
     int16_t  nightmare_misc[8];
     uint8_t  nightmare_copies[8];
 };
+static_assert(sizeof(LiveSilentExtra) == 552, "LiveSilentExtra ABI size must be 552 bytes");
 
 struct LockStepCombatOut {
     int32_t ok, done, choice_mode;
@@ -1633,8 +1634,16 @@ STS2_API int32_t e2e_v2_combat_search_mcts(
     sts2::search::compute_root_micro_scores(*r, root_cm, root_cea, root_micro);
 
     // 3. Multi-World Strict No-S/L PIMC-MCTS (parallel across determinized worlds)
-    std::vector<std::array<float, 112>> w_visits(n_worlds);
-    std::vector<std::array<float, 112>> w_vsum(n_worlds);
+    // Aggregate by root candidate slot [0..OBS_MAX_CANDS) rather than env_act < 112 so extended
+    // combat actions (potion slots 5..9: 420..449; extended choices: 300..347) are never dropped!
+    int root_edge_to_cand[OBS_MAX_CANDS];
+    int n_root_edges = 0;
+    for (int c = 0; c < OBS_MAX_CANDS; ++c) {
+        if (root_cm[c]) root_edge_to_cand[n_root_edges++] = c;
+    }
+
+    std::vector<std::array<float, OBS_MAX_CANDS>> w_visits(n_worlds);
+    std::vector<std::array<float, OBS_MAX_CANDS>> w_vsum(n_worlds);
     std::vector<int32_t> w_sims(n_worlds, 0);
     for (int w = 0; w < n_worlds; ++w) { w_visits[w].fill(0.0f); w_vsum[w].fill(0.0f); }
 
@@ -1651,8 +1660,8 @@ STS2_API int32_t e2e_v2_combat_search_mcts(
             sts2::search::run_clone_determinized_strict_v3(*r, root.state, det_seed);
             root.expanded = true;
             root.edge_offset = 0;
-            for (int c = 0; c < OBS_MAX_CANDS; ++c) {
-                if (!root_cm[c]) continue;
+            for (int k = 0; k < n_root_edges; ++k) {
+                const int c = root_edge_to_cand[k];
                 LiveMctsEdge e{};
                 e.env_act = root_cea[c];
                 e.prior   = std::max(1e-4f, root_priors[c]);
@@ -1767,22 +1776,23 @@ STS2_API int32_t e2e_v2_combat_search_mcts(
             }
 
             w_sims[w] = sims_done;
-            for (int k = 0; k < nodes[0].num_edges; ++k) {
+            for (int k = 0; k < nodes[0].num_edges && k < n_root_edges; ++k) {
                 const LiveMctsEdge& ed = edges[nodes[0].edge_offset + k];
-                if (ed.env_act >= 0 && ed.env_act < 112 && ed.visits > 0) {
-                    w_visits[w][ed.env_act] += static_cast<float>(ed.visits);
-                    w_vsum[w][ed.env_act]   += ed.value_sum;
+                const int c = root_edge_to_cand[k];
+                if (ed.visits > 0) {
+                    w_visits[w][c] += static_cast<float>(ed.visits);
+                    w_vsum[w][c]   += ed.value_sum;
                 }
             }
         }
     }, /*min_grain=*/1, /*max_grain=*/1);
 
-    float agg_vis[112] = {};
-    float agg_vsum[112] = {};
+    float agg_vis[OBS_MAX_CANDS] = {};
+    float agg_vsum[OBS_MAX_CANDS] = {};
     int32_t total_sims = 0;
     for (int w = 0; w < n_worlds; ++w) {
         total_sims += w_sims[w];
-        for (int a = 0; a < 112; ++a) { agg_vis[a] += w_visits[w][a]; agg_vsum[a] += w_vsum[w][a]; }
+        for (int c = 0; c < OBS_MAX_CANDS; ++c) { agg_vis[c] += w_visits[w][c]; agg_vsum[c] += w_vsum[w][c]; }
     }
 
     int best_act = root_greedy_act;
@@ -1792,11 +1802,12 @@ STS2_API int32_t e2e_v2_combat_search_mcts(
     for (int c = 0; c < OBS_MAX_CANDS; ++c) {
         if (!root_cm[c]) continue;
         const int a = root_cea[c];
-        if (a < 0 || a >= 112) continue;
-        const float v = agg_vis[a];
-        const float q = (v > 0.0f) ? (agg_vsum[a] / v) : root_vw;
-        if (out_visits_112) out_visits_112[a] = v;
-        if (out_q_112)      out_q_112[a] = q;
+        const float v = agg_vis[c];
+        const float q = (v > 0.0f) ? (agg_vsum[c] / v) : root_vw;
+        if (a >= 0 && a < 112) {
+            if (out_visits_112) out_visits_112[a] = v;
+            if (out_q_112)      out_q_112[a] = q;
+        }
         const float ms = root_micro[c];
         if (v > best_vis ||
             (v == best_vis && q > best_q + 1e-3f) ||

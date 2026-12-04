@@ -44,12 +44,17 @@ exec "${TORCHRUN}" \
   --microbatch-size 512 --ppo-epochs 2 \
   --optimizer muon --muon-lr-mult 1.0 \
   --bf16 --compile --cudagraph \
-  --total-steps 10000000000 \
-  --schedule-mode plateau \
+  --total-steps 12000000000 \
+  --schedule-mode wsd \
   --batch-stages 32768,65536,131072 \
+  --batch-milestones 0,1000000000,2500000000 \
   --lr-stages 1e-4,5e-5,2.5e-5,1e-5 \
+  --lr-milestones 0,2000000000,5000000000,8000000000 \
+  --cooldown-steps 2000000000 --min-lr 1e-6 \
   --lr-warmup-updates 15 \
-  --plateau-patience 8 --plateau-min-delta 0.005 --plateau-min-steps 1000000000 \
+  --dense-reward-shaping --dense-reward-unlock-wr 0.25 \
+  --alpha-mile-min 0.20 --alpha-mile-warmup-updates 20 \
+  --ema-decay 0.998 --eval-ema \
   --ent-coef-macro 0.015 --ent-coef-combat 0.003 --ent-min-scale 0.25 \
   --aux-hp-coef 0.25 --priv-dropout 0.50 \
   --combat-practice-prob 0.50 \

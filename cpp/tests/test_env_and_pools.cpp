@@ -151,9 +151,9 @@ static void test_passive_pools_and_doubleboss() {
                           vcm.data(), vcs.data(), vcd.data(), vcsem.data(), vcf.data(), vim.data(),
                           nullptr, nullptr, nullptr, nullptr,
                           rw, rm, dn, wn, wp, ppid, ce, cehp, ea, ef, ehp, phd, pes, pdbw);
-    bool pools_ok = (v->pools[1].count == 1 && v->pools[1].items[0].state.map.cur_row == 6 && v->pools[1].items[0].room_kind == 1 &&
-                     v->pools[2].count == 1 && v->pools[2].items[0].state.map.cur_row == 6 &&
-                     v->pools[3].count == 1 && v->pools[3].items[0].state.map.cur_row == v->pools[3].items[0].state.map.boss_row() - 1);
+    bool pools_ok = (v->pools[1].count == 1 && v->pools[1].norm_items[0].state.map.cur_row == 6 && v->pools[1].norm_items[0].room_kind == 1 &&
+                     v->pools[2].count == 1 && v->pools[2].norm_items[0].state.map.cur_row == 6 &&
+                     v->pools[3].count == 1 && v->pools[3].norm_items[0].state.map.cur_row == v->pools[3].norm_items[0].state.map.boss_row() - 1);
     bool p1_no_a2boss = true;
     for (int sd = 1; sd <= 30; ++sd) {
         spawn_from_pool_v3(*v, 0, 1, sd * 1315423911ULL);
@@ -172,9 +172,62 @@ static void test_passive_pools_and_doubleboss() {
           "2. Pool 1/2/3 readiness gating & Pool 3 DoubleBoss boss_row/second_boss_row parity");
 }
 
+static void test_two_ring_pool_fifo_and_failure_sampling() {
+    SnapshotPoolV3 pool;
+    RunState st{};
+    run_reset(st, 424242ULL, 10, 0.0f);
+
+    // Fill fail ring past capacity (600 > 512) and normal ring past capacity (600 > 512)
+    for (int i = 0; i < 600; ++i) {
+        st.gold = i;
+        pool.push(st, 2, 0, /*is_fail=*/1);
+    }
+    for (int i = 0; i < 600; ++i) {
+        st.gold = 10000 + i;
+        pool.push(st, 2, 0, /*is_fail=*/0);
+    }
+    bool caps_ok = (pool.fail_count == 512 && pool.norm_count == 512 && pool.count == 1024);
+    // Oldest entries (gold < 88 in fail, gold < 10088 in norm) must have been evicted by FIFO!
+    bool fifo_ok = true;
+    for (int i = 0; i < 512; ++i) {
+        if (pool.fail_items[i].state.gold < 88) fifo_ok = false;
+        if (pool.norm_items[i].state.gold < 10088) fifo_ok = false;
+    }
+
+    // Pool 3 scenario: 512 normal + 64 failures => smoothed p_fail = min(0.5, 64/64) = 0.50!
+    SnapshotPoolV3 p3;
+    for (int i = 0; i < 512; ++i) { st.gold = i; p3.push(st, 2, 0, 0); }
+    for (int i = 0; i < 64; ++i)  { st.gold = 5000 + i; p3.push(st, 2, 0, 1); }
+    int fail_draws = 0;
+    const int N = 4000;
+    for (int k = 0; k < N; ++k) {
+        uint64_t sd = static_cast<uint64_t>(k + 1) * 0x9E3779B97F4A7C15ULL;
+        const PracticeSnapshotV3& ps = p3.sample(sd, /*prefer_fail_half=*/true);
+        if (ps.is_failure) fail_draws++;
+    }
+    double frac = static_cast<double>(fail_draws) / static_cast<double>(N);
+    bool p3_half_ok = (frac > 0.45 && frac < 0.55);
+
+    // Small failure count (16 failures): smoothed p_fail = 16/64 = 0.25 (no extreme oversampling)
+    SnapshotPoolV3 p3_small;
+    for (int i = 0; i < 512; ++i) { st.gold = i; p3_small.push(st, 2, 0, 0); }
+    for (int i = 0; i < 16; ++i)  { st.gold = 5000 + i; p3_small.push(st, 2, 0, 1); }
+    int small_draws = 0;
+    for (int k = 0; k < N; ++k) {
+        uint64_t sd = static_cast<uint64_t>(k + 10001) * 0x9E3779B97F4A7C15ULL;
+        if (p3_small.sample(sd, true).is_failure) small_draws++;
+    }
+    double sfrac = static_cast<double>(small_draws) / static_cast<double>(N);
+    bool small_ok = (sfrac > 0.20 && sfrac < 0.30);
+
+    check(caps_ok && fifo_ok && p3_half_ok && small_ok,
+          "3. Two-ring SnapshotPoolV3 FIFO anti-fossilization & smoothed 50% failure sampling");
+}
+
 int main() {
     test_post_combat_map_and_event();
     test_passive_pools_and_doubleboss();
+    test_two_ring_pool_fifo_and_failure_sampling();
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

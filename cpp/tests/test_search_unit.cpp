@@ -1457,6 +1457,52 @@ static int32_t run_search_unit_tests(int32_t* out_passed, int32_t* out_total) {
         check(17, ok_17);
     }
 
+    // Test 18: Meta-Preserving Lethal Solver Guards (Alchemize bailout + HandOfGreed fatal preference)
+    {
+        bool ok_18 = true;
+        // 18a: Alchemize in hand + open potion slot (non-final fight) -> MUST bail out (-1)
+        RunState r{};
+        run_reset(r, 888111ULL, 10, 0.0f, CHAR_SILENT);
+        start_run_combat(r, 9, 0);
+        r.act = 2; r.current_room_type = MPT_MONSTER;
+        r.combat.player.energy = 3;
+        r.combat.player.potion_slots = 3;
+        r.combat.player.potions[0] = PotionId::NONE;
+        r.combat.player.potions[1] = PotionId::NONE;
+        r.combat.player.potions[2] = PotionId::NONE;
+        r.combat.player.hand.clear();
+        CardInstance c_strike{}; c_strike.id = CardId::STRIKE_SILENT;
+        CardInstance c_alch{};   c_alch.id = CardId::ALCHEMIZE;
+        r.combat.player.hand.push_back(c_strike);
+        r.combat.player.hand.push_back(c_alch);
+        r.combat.num_enemies = 1;
+        r.combat.enemies[0].alive = 1; r.combat.enemies[0].hp = 5; r.combat.enemies[0].block = 0; r.combat.enemies[0].flags = 0;
+        if (solve_deterministic_lethal_1turn(r, 128, 8) != -1) ok_18 = false;
+
+        // 18b: Same state but ALL potion slots full -> lethal solver proceeds and kills with Strike (act=1)
+        r.combat.player.potions[0] = PotionId::FIRE_POTION;
+        r.combat.player.potions[1] = PotionId::FIRE_POTION;
+        r.combat.player.potions[2] = PotionId::FIRE_POTION;
+        if (solve_deterministic_lethal_1turn(r, 128, 8) != 1) ok_18 = false;
+
+        // 18c: Open potion slot on Act 3 Final Boss 2 -> no future fights, so lethal solver proceeds!
+        r.combat.player.potions[0] = PotionId::NONE;
+        r.act = 3; r.current_room_type = MPT_BOSS; r.map.has_second_boss = 1; r.boss_stage = 1;
+        if (solve_deterministic_lethal_1turn(r, 128, 8) != 1) ok_18 = false;
+
+        // 18d: HandOfGreed vs Strike lethal -> prefers HandOfGreed (hand_idx=1 -> act = 1 + 1*6 + 0 = 7) for +20 gold!
+        r.act = 2; r.current_room_type = MPT_MONSTER; r.boss_stage = 0;
+        r.combat.player.energy = 3;
+        r.combat.player.hand.clear();
+        CardInstance c_hog{}; c_hog.id = CardId::HAND_OF_GREED;
+        r.combat.player.hand.push_back(c_strike);
+        r.combat.player.hand.push_back(c_hog);
+        r.combat.enemies[0].hp = 5;
+        if (solve_deterministic_lethal_1turn(r, 128, 8) != 7) ok_18 = false;
+
+        check(18, ok_18);
+    }
+
     if (out_passed) *out_passed = passed;
     if (out_total)  *out_total  = total;
     return fail_mask;

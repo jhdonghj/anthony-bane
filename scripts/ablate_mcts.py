@@ -47,6 +47,24 @@ def build_arms() -> dict[str, SearchSpecV3]:
             select_mode=2, select_param=0.005,
             use_tt=1, use_lethal=1, use_loop_ff=1, lethal_max_nodes=384,
         ),
+        "L4_vwin_noleth": SearchSpecV3(
+            name="L4_sel2_vwin_noleth",
+            trigger="sel_tiered", p_thresh=0.80, elite_p_thresh=0.90, boss_p_cap=0.995,
+            n_worlds=8, sims_per_world=16, leaf_value="v_win", leaf_priv=1,
+            c_puct=1.0, fpu_reduction=0.15, fpu_root_reduction=0.20,
+            q_scale_floor=0.05, use_q_norm=1, prior_temp=1.25, gamma_turn=0.9995,
+            select_mode=2, select_param=0.005,
+            use_tt=1, use_lethal=0, use_loop_ff=1,
+        ),
+        "L4_sel2_noleth": SearchSpecV3(
+            name="L4_sel2_noleth",
+            trigger="sel_tiered", p_thresh=0.80, elite_p_thresh=0.90, boss_p_cap=0.995,
+            n_worlds=8, sims_per_world=16, leaf_value="v_combat", leaf_priv=1,
+            c_puct=1.0, fpu_reduction=0.15, fpu_root_reduction=0.20,
+            q_scale_floor=0.05, use_q_norm=1, prior_temp=1.25, gamma_turn=0.9995,
+            select_mode=2, select_param=0.005,
+            use_tt=1, use_lethal=0, use_loop_ff=1,
+        ),
         "L4_sel5": SearchSpecV3(
             name="L4_sel5",
             trigger="sel_tiered", p_thresh=0.80, elite_p_thresh=0.90, boss_p_cap=0.995,
@@ -128,6 +146,13 @@ def main() -> None:
     ap.add_argument("--character", type=str, default="ironclad", choices=["ironclad", "silent", "mixed"])
     ap.add_argument("--out", type=str, required=True)
     args = ap.parse_args()
+
+    # Fail fast before spawning GPU workers if checkpoint character tag disagrees with --character!
+    import torch
+    from sts2.env.vec_env import validate_ckpt_character
+    raw_meta = torch.load(args.ckpt, map_location="cpu", weights_only=False)
+    validate_ckpt_character(raw_meta, args.character, ckpt_label=args.ckpt, allow_subset=True)
+    del raw_meta
 
     all_arms = build_arms()
     arm_names = [a.strip() for a in args.arms.split(",") if a.strip()]

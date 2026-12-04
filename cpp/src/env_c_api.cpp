@@ -121,6 +121,8 @@ STS2_API E2Ev3VectorEnv* e2e_v3_vec_create(
     v->practice_from_event.assign(n, 0);
     v->practice_start_hp.assign(n, 80);
     v->practice_start_max_hp.assign(n, 80);
+    v->full_combat_start_hp.assign(n, 80);
+    v->full_combat_start_max_hp.assign(n, 80);
     v->harvest_pool.assign(n, -1);
     v->harvest_is_fail.assign(n, 0);
     v->combat_lethal_active.assign(n, 0);
@@ -168,9 +170,7 @@ STS2_API void e2e_v3_vec_set_character(E2Ev3VectorEnv* v, int32_t character_mode
     if (!v) return;
     v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 2));
     for (int p = 0; p < 4; ++p) {
-        v->pools[p].cursor = 0;
-        v->pools[p].count = 0;
-        v->pools[p].fail_count = 0;
+        v->pools[p].clear();
     }
     const int n = static_cast<int>(v->envs.size());
     get_e2e_v3_pool().parallel_for(n, 64, [&](int s0, int e0) {
@@ -183,6 +183,11 @@ STS2_API void e2e_v3_vec_set_character(E2Ev3VectorEnv* v, int32_t character_mode
             v->combat_lethal_active[i] = 0;
         }
     });
+}
+
+STS2_API void e2e_v3_vec_set_dense_reward(E2Ev3VectorEnv* v, int32_t enabled) {
+    if (!v) return;
+    v->dense_reward_shaping = enabled ? 1 : 0;
 }
 
 STS2_API void e2e_v3_vec_set_lethal(E2Ev3VectorEnv* v, float prob, int32_t max_expansions) {
@@ -322,6 +327,7 @@ STS2_API void e2e_v3_vec_step_batch(
 
             const uint8_t prev_phase = r.phase;
             const uint8_t prev_prac  = r.is_combat_practice;
+            const uint8_t prev_room_type = r.current_room_type;
             const int8_t  cur_pool   = v->practice_pool_id[i];
 
             uint8_t l_found = 0;
@@ -382,10 +388,10 @@ STS2_API void e2e_v3_vec_step_batch(
                 if (r.act == 3 && rk == 2 && r.boss_stage == 0) {
                     v->harvest_pool[i] = 3;
                     v->harvest_is_fail[i] = 0;
-                } else if (r.act == 2 && rk >= 1 && pool_counts[1] < 512) {
+                } else if (r.act == 2 && rk >= 1) {
                     v->harvest_pool[i] = 1;
                     v->harvest_is_fail[i] = 0;
-                } else if (r.act == 3 && rk <= 1 && pool_counts[2] < 512) {
+                } else if (r.act == 3 && rk <= 1) {
                     v->harvest_pool[i] = 2;
                     v->harvest_is_fail[i] = 0;
                 }
@@ -409,8 +415,35 @@ STS2_API void e2e_v3_vec_step_batch(
                 }
             }
 
+            float rew_m_final = sres.rew_mile;
+            if (v->dense_reward_shaping && !prev_prac) {
+                if (sres.combat_ended && sres.combat_won) {
+                    if (prev_room_type == MPT_ELITE) {
+                        rew_m_final += 0.08f; // SpireNet +0.02 scaled 4x to match Win=+4.0
+                    }
+                    const int16_t end_hp = sres.combat_end_hp;
+                    const int16_t end_mhp = std::max<int16_t>(1, sres.combat_end_max_hp);
+                    const float sf = std::clamp(
+                        static_cast<float>(v->full_combat_start_hp[i]) /
+                        static_cast<float>(std::max<int16_t>(1, v->full_combat_start_max_hp[i])),
+                        0.0f, 1.0f);
+                    const float ef = std::clamp(
+                        static_cast<float>(std::max<int16_t>(0, end_hp)) / static_cast<float>(end_mhp),
+                        0.0f, 1.0f);
+                    const float df = ef - sf;
+                    rew_m_final += (df < 0.0f) ? (0.40f * df) : (0.20f * df);
+                }
+                if (r.done && !r.won) {
+                    rew_m_final -= 0.40f; // SpireNet -0.10 scaled 4x to match Win=+4.0
+                }
+            }
+            if (!r.done && r.phase == PHASE_COMBAT && (prev_phase != PHASE_COMBAT || sres.combat_ended)) {
+                v->full_combat_start_hp[i] = r.combat.player.hp;
+                v->full_combat_start_max_hp[i] = std::max<int16_t>(1, r.combat.player.max_hp);
+            }
+
             rewards_win[i]          = sres.rew_win;
-            rewards_mile[i]         = sres.rew_mile;
+            rewards_mile[i]         = rew_m_final;
             dones[i]                = r.done;
             wons[i]                 = r.won;
             was_practice[i]         = (prev_prac > 0) ? 1 : 0;
