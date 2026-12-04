@@ -564,7 +564,9 @@ public sealed class SceneHighlighter
         // =========================================================================
         // A. Active Overlays (Card Rewards, Selection, Bundles, Rewards, Relic Choice, Crystal Sphere)
         // =========================================================================
-        if (topOverlay != null)
+        bool overlayUnderMap = opt.MapPoint != null &&
+            (topOverlay is NRewardsScreen || E2Ev3ModAdvisor.IsCrystalSphereFinished(topOverlay));
+        if (topOverlay != null && !overlayUnderMap)
         {
             // A1. Card Reward / ChooseACard / Grid / Deck / Pile card match
             if (opt.Card != null)

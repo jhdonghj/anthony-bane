@@ -274,6 +274,17 @@ public static unsafe partial class E2Ev3ModAdvisor
                 }
                 return mask;
             }
+            if (topOverlay is MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere.NCrystalSphereScreen csScr &&
+                FCrystalEntity?.GetValue(csScr) is MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame mg)
+            {
+                int hid = 0;
+                for (int x = 0; x < mg.GridSize.X; x++)
+                    for (int y = 0; y < mg.GridSize.Y; y++)
+                        if (mg.cells[x, y].IsHidden) hid++;
+                bool pbOn = FCrystalProceedAdv?.GetValue(csScr) is MegaCrit.Sts2.Core.Nodes.GodotExtensions.NClickableControl pb &&
+                            GodotObject.IsInstanceValid(pb) && pb.IsVisibleInTree() && pb.IsEnabled;
+                return (mg.DivinationCount * 1009) ^ (hid * 17) ^ (mg.IsFinished ? 1 : 0) ^ (pbOn ? 2 : 0);
+            }
         }
         catch { }
         return 0;

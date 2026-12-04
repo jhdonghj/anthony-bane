@@ -64,16 +64,23 @@ public static unsafe partial class E2Ev3ModAdvisor
     static readonly FieldInfo? FRewardsButtons = typeof(NRewardsScreen).GetField("_rewardButtons", BF);
     static readonly FieldInfo? FRewardsSkippedButtons = typeof(NRewardsScreen).GetField("_skippedRewardButtons", BF);
     static readonly FieldInfo? FCrystalEntity = typeof(NCrystalSphereScreen).GetField("_entity", BF);
+    static readonly FieldInfo? FCrystalProceedAdv = typeof(NCrystalSphereScreen).GetField("_proceedButton", BF);
     static readonly FieldInfo? FChooseRelics = typeof(NChooseARelicSelection).GetField("_relics", BF);
     static readonly FieldInfo? FTreasureChestBtnAdv = typeof(NTreasureRoom).GetField("_chestButton", BF);
     static readonly FieldInfo? FTreasureRelicOpenAdv = typeof(NTreasureRoom).GetField("_isRelicCollectionOpen", BF);
     static readonly FieldInfo? FMapStartPointNodeAdv = typeof(NMapScreen).GetField("_startingPointNode", BF);
-    static readonly PropertyInfo? POverlayStackCovered = typeof(MegaCrit.Sts2.Core.Nodes.Screens.Overlays.NOverlayStack).GetProperty("StackIsCovered", BF);
+    static readonly PropertyInfo? POverlayStackCovered = typeof(MegaCrit.Sts2.Core.Nodes.Screens.Overlays.NOverlayStack).GetProperty("StackIsCovered", ALL_BF);
 
     public static bool IsTreasureChestUnopened(NTreasureRoom? trRoom) =>
         trRoom != null && GodotObject.IsInstanceValid(trRoom) &&
         FTreasureChestBtnAdv?.GetValue(trRoom) is MegaCrit.Sts2.Core.Nodes.GodotExtensions.NClickableControl cb &&
         GodotObject.IsInstanceValid(cb) && cb.IsVisibleInTree() && cb.IsEnabled;
+
+    public static bool IsCrystalSphereFinished(Control? ov) =>
+        ov is NCrystalSphereScreen cs &&
+        GodotObject.IsInstanceValid(cs) &&
+        FCrystalEntity?.GetValue(cs) is CrystalSphereMinigame mg &&
+        (mg.IsFinished || mg.DivinationCount <= 0);
 
     public static bool IsOverlayStackCovered()
     {
@@ -372,11 +379,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         if (topOverlay is NChooseARelicSelection relSel && FChooseRelics?.GetValue(relSel) is IReadOnlyList<RelicModel> offeredRels && offeredRels.Count > 0)
             return EvaluateRelicChoice(s, me, offeredRels, E2Ev3Loc.T("遗物选择", "Relic Select"));
 
-        // 2. CrystalSphere minigame overlay
-        if (topOverlay is NCrystalSphereScreen csScr && FCrystalEntity?.GetValue(csScr) is CrystalSphereMinigame mg)
-            return EvaluateCrystalSphere(mg);
-
-        // 3. Map screen takes priority over a completed/covered NRewardsScreen when visibly open & travelable
+        // 2. Map screen takes priority over a completed/covered NRewardsScreen or finished NCrystalSphereScreen when visibly open & travelable
         bool mapVisiblyTravelable =
             RunManager.Instance?.IsChangingRooms != true &&
             s.CurrentRoom != null &&
@@ -384,8 +387,12 @@ public static unsafe partial class E2Ev3ModAdvisor
             mapOpenScr.IsVisibleInTree() &&
             !(s.CurrentRoom is EventRoom evChk && !evChk.IsPreFinished && evChk.CanonicalEvent is AncientEventModel);
 
-        if (mapVisiblyTravelable && (topOverlay == null || topOverlay is NRewardsScreen))
+        if (mapVisiblyTravelable && (topOverlay == null || topOverlay is NRewardsScreen || IsCrystalSphereFinished(topOverlay)))
             return EvaluateMap(s, me);
+
+        // 3. CrystalSphere minigame overlay (active divinations OR finished Proceed button)
+        if (topOverlay is NCrystalSphereScreen csScr && FCrystalEntity?.GetValue(csScr) is CrystalSphereMinigame mg)
+            return EvaluateCrystalSphere(csScr, mg);
 
         // 4. Rewards screen overlay (when visibly active on top)
         if (topOverlay is NRewardsScreen rewScr)
@@ -1646,12 +1653,36 @@ public static unsafe partial class E2Ev3ModAdvisor
         return new AdviceResult(tag, vWinOut, $"{E2Ev3Loc.T("推荐", "Best")}: {ranked[0].Label} | {E2Ev3Loc.T("胜率", "Win")}={vWinOut:P1}", ranked);
     }
 
-    public static AdviceResult EvaluateCrystalSphere(CrystalSphereMinigame mg)
+    public static AdviceResult EvaluateCrystalSphere(NCrystalSphereScreen csScr, CrystalSphereMinigame mg)
     {
+        if (mg.IsFinished || mg.DivinationCount <= 0)
+        {
+            if (FCrystalProceedAdv?.GetValue(csScr) is MegaCrit.Sts2.Core.Nodes.GodotExtensions.NClickableControl pb &&
+                GodotObject.IsInstanceValid(pb) && pb.IsVisibleInTree() && pb.IsEnabled)
+            {
+                return new AdviceResult(
+                    E2Ev3Loc.T("水晶球占卜", "Crystal Sphere"), -1f,
+                    E2Ev3Loc.T("占卜完成，点击继续", "Divination complete, proceed"),
+                    new List<RankedOption> { new(E2Ev3Loc.T("离开水晶球", "Leave Crystal Sphere"), 1f, 1.0f, EnvActId: 1002, IsSkipOrDone: true) });
+            }
+            return new AdviceResult(
+                E2Ev3Loc.T("水晶球占卜", "Crystal Sphere"), -1f,
+                E2Ev3Loc.T("等待占卜结算...", "Finishing divination..."),
+                new List<RankedOption>());
+        }
+
         var hidden = new HashSet<(int x, int y)>();
         for (int x = 0; x < mg.GridSize.X; x++)
             for (int y = 0; y < mg.GridSize.Y; y++)
                 if (mg.cells[x, y].IsHidden) hidden.Add((x, y));
+
+        if (hidden.Count == 0)
+        {
+            return new AdviceResult(
+                E2Ev3Loc.T("水晶球占卜", "Crystal Sphere"), -1f,
+                E2Ev3Loc.T("等待占卜结算...", "Finishing divination..."),
+                new List<RankedOption>());
+        }
 
         int bestX = mg.GridSize.X / 2, bestY = mg.GridSize.Y / 2;
         double bestScore = -1e9;

@@ -356,7 +356,8 @@ public sealed class CombatAutoPlayer
             topOverlay = null;
 
         var cm = CombatManager.Instance;
-        bool mapOpen = (topOverlay == null || topOverlay is NRewardsScreen) && IsMapReadyToTravel(s);
+        bool mapOpen = (topOverlay == null || topOverlay is NRewardsScreen || E2Ev3ModAdvisor.IsCrystalSphereFinished(topOverlay))
+                       && IsMapReadyToTravel(s);
         if (mapOpen) topOverlay = null;
         bool isMacroOv = !mapOpen && IsMacroOverlay(topOverlay);
         bool inCombat = !isMacroOv && !mapOpen && cm != null && cm.IsInProgress && !cm.IsOverOrEnding && !cm.IsEnding;
@@ -663,10 +664,11 @@ public sealed class CombatAutoPlayer
         if (topOverlay != null && TryClickPendingOverlayConfirm(topOverlay))
             return true;
 
-        // 2. Check Crystal Sphere completion proceed button
-        if (topOverlay is NCrystalSphereScreen csCheck)
+        // 2. Check Crystal Sphere completion proceed button (only while finished & map is not yet open)
+        if (topOverlay is NCrystalSphereScreen csCheck && E2Ev3ModAdvisor.IsCrystalSphereFinished(csCheck))
         {
-            if (TryClickButton(FCrystalProceed?.GetValue(csCheck) as NClickableControl, E2Ev3Loc.T("离开水晶球", "Leave Crystal Sphere"), 0.45))
+            if (NMapScreen.Instance?.IsOpen != true &&
+                TryClickButton(FCrystalProceed?.GetValue(csCheck) as NClickableControl, E2Ev3Loc.T("离开水晶球", "Leave Crystal Sphere"), 0.60))
                 return true;
         }
 
@@ -873,14 +875,20 @@ public sealed class CombatAutoPlayer
             // A7. Crystal Sphere
             if (topOverlay is NCrystalSphereScreen csScr)
             {
+                bool csFinished = E2Ev3ModAdvisor.IsCrystalSphereFinished(csScr);
                 foreach (var opt in res.Options)
                 {
-                    if (opt.GridX >= 0 && opt.GridY >= 0)
+                    if (opt.IsSkipOrDone)
+                    {
+                        if (TryClickButton(FCrystalProceed?.GetValue(csScr) as NClickableControl, opt.Label, 0.60))
+                            return true;
+                    }
+                    else if (!csFinished && opt.GridX >= 0 && opt.GridY >= 0)
                     {
                         Node cellRoot = (FCrystalCells?.GetValue(csScr) as Node) ?? csScr;
                         var cell = FindDescendant<NCrystalSphereCell>(cellRoot, c =>
                             c.IsVisibleInTree() && c.Entity != null && c.Entity.X == opt.GridX && c.Entity.Y == opt.GridY);
-                        if (TryClickButton(cell, opt.Label, 0.38))
+                        if (TryClickButton(cell, opt.Label, 0.55))
                             return true;
                     }
                 }
