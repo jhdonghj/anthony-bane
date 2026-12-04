@@ -28,9 +28,12 @@ using MegaCrit.Sts2.Core.Nodes.Rewards;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
+using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
+using MegaCrit.Sts2.Core.Nodes.Screens.Timeline;
 using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
@@ -159,7 +162,22 @@ public sealed class CombatAutoPlayer
     static readonly FieldInfo? FAncientDialogueHitbox = typeof(NAncientEventLayout).GetField("_dialogueHitbox", BF);
     static readonly PropertyInfo? PEventBtnIndex = typeof(NEventOptionButton).GetProperty("Index", BF);
 
+    // Continuous auto-restart loop (GameOver -> Timeline -> MainMenu -> CharacterSelect -> Embark)
+    static readonly FieldInfo? FGameOverContinue = typeof(NGameOverScreen).GetField("_continueButton", BF);
+    static readonly FieldInfo? FGameOverMainMenu = typeof(NGameOverScreen).GetField("_mainMenuButton", BF);
+    static readonly FieldInfo? FGameOverHistory = typeof(NGameOverScreen).GetField("_history", BF);
+    static readonly FieldInfo? FTimelineBack = typeof(NTimelineScreen).GetField("_backButton", BF);
+    static readonly FieldInfo? FSingleplayerStdBtn = typeof(NSingleplayerSubmenu).GetField("_standardButton", BF);
+    static readonly FieldInfo? FCharBtnContainer = typeof(NCharacterSelectScreen).GetField("_charButtonContainer", BF);
+    static readonly FieldInfo? FCharAscPanel = typeof(NCharacterSelectScreen).GetField("_ascensionPanel", BF);
+    static readonly FieldInfo? FCharEmbarkBtn = typeof(NCharacterSelectScreen).GetField("_embarkButton", BF);
+
     public AutoPlayMode Mode { get; private set; } = AutoPlayMode.Idle;
+    public bool ContinuousLoop { get; private set; }
+    public int LoopWins { get; private set; }
+    public int LoopLosses { get; private set; }
+    public string LoopCharEntry { get; private set; } = "SILENT";
+    public int LoopAscension { get; private set; } = -1;
     public string StatusText { get; private set; } = "";
 
     double _cooldown;
@@ -168,6 +186,7 @@ public sealed class CombatAutoPlayer
     int _lastRound = -1;
     object? _lastCombatId;
     ulong _lastDiagMs;
+    bool _countedCurrentRun;
 
     void LogWaitDiag(string reason)
     {
@@ -194,6 +213,8 @@ public sealed class CombatAutoPlayer
             Stop("");
             return;
         }
+        if (mode != AutoPlayMode.GlobalAuto)
+            ContinuousLoop = false;
         Mode = mode;
         _cooldown = 0.0;
         _consecutiveFailures = 0;
@@ -201,10 +222,33 @@ public sealed class CombatAutoPlayer
         StatusText = mode switch
         {
             AutoPlayMode.CombatAuto => E2Ev3Loc.T("仅接管战斗 (Esc 停止)", "Combat Auto ON (Esc stop)"),
-            AutoPlayMode.GlobalAuto => E2Ev3Loc.T("全局接管已开启 (Esc 急停)", "Global Auto ON (Esc stop)"),
+            AutoPlayMode.GlobalAuto => ContinuousLoop
+                ? FormatLoopStatus(E2Ev3Loc.T("连续自动开局已开启 (Esc 急停)", "Continuous Loop ON (Esc stop)"))
+                : E2Ev3Loc.T("全局接管已开启 (Esc 急停)", "Global Auto ON (Esc stop)"),
             _ => "",
         };
-        GD.Print($"[Sts2CombatAI] AutoPlayMode -> {mode}");
+        GD.Print($"[Sts2CombatAI] AutoPlayMode -> {mode} (loop={ContinuousLoop})");
+    }
+
+    public void ToggleContinuousLoop()
+    {
+        ContinuousLoop = !ContinuousLoop;
+        if (ContinuousLoop)
+        {
+            Mode = AutoPlayMode.GlobalAuto;
+            _cooldown = 0.0;
+            _consecutiveFailures = 0;
+            _lastDiagMs = 0;
+            StatusText = FormatLoopStatus(E2Ev3Loc.T("连打已开启 (局终自动重开)", "Loop ON (auto-restart)"));
+            GD.Print($"[Sts2CombatAI] ContinuousLoop -> ON (char={LoopCharEntry}, asc={LoopAscension})");
+        }
+        else
+        {
+            StatusText = Mode == AutoPlayMode.GlobalAuto
+                ? E2Ev3Loc.T("已关闭连打 (本局结束后停止)", "Loop OFF (stops after this run)")
+                : "";
+            GD.Print("[Sts2CombatAI] ContinuousLoop -> OFF");
+        }
     }
 
     public void CycleMode()
@@ -220,12 +264,33 @@ public sealed class CombatAutoPlayer
 
     public void Stop(string reason = "")
     {
-        if (Mode != AutoPlayMode.Idle)
+        if (Mode != AutoPlayMode.Idle || ContinuousLoop)
             GD.Print($"[Sts2CombatAI] AutoPlayMode -> Idle ({reason})");
         Mode = AutoPlayMode.Idle;
+        ContinuousLoop = false;
         _cooldown = 0.0;
         _consecutiveFailures = 0;
         StatusText = reason;
+    }
+
+    public string FormatLoopSummary()
+    {
+        int tot = LoopWins + LoopLosses;
+        string charNm = LoopCharEntry.Equals("IRONCLAD", StringComparison.OrdinalIgnoreCase)
+            ? E2Ev3Loc.T("铁甲战士", "Ironclad")
+            : E2Ev3Loc.T("静默猎手", "Silent");
+        string ascTag = LoopAscension >= 0 ? $" A{LoopAscension}" : "";
+        if (tot == 0)
+            return E2Ev3Loc.T($"连打目标: {charNm}{ascTag}", $"Loop: {charNm}{ascTag}");
+        return E2Ev3Loc.T(
+            $"连打战绩: {LoopWins}胜 {LoopLosses}负 ({(double)LoopWins / tot:P0}) · {charNm}{ascTag}",
+            $"Loop: {LoopWins}W {LoopLosses}L ({(double)LoopWins / tot:P0}) · {charNm}{ascTag}");
+    }
+
+    string FormatLoopStatus(string detail)
+    {
+        int tot = LoopWins + LoopLosses;
+        return tot > 0 ? $"[{LoopWins}W-{LoopLosses}L] {detail}" : detail;
     }
 
     static bool IsMacroOverlay(Control? topOverlay) =>
@@ -245,14 +310,27 @@ public sealed class CombatAutoPlayer
     /// </summary>
     public bool Update(double delta, RunState s, Player me, Control? topOverlay, NPlayerHand? hand, int mctsSims)
     {
+        // Remember active run's character & ascension so ContinuousLoop restarts the exact same character & A-level
+        string curChar = me.Character?.Id.Entry ?? "";
+        if (!string.IsNullOrEmpty(curChar))
+            LoopCharEntry = curChar.ToUpperInvariant();
+        if (s.AscensionLevel >= 0)
+            LoopAscension = s.AscensionLevel;
+
         if (Mode == AutoPlayMode.Idle) return false;
 
-        // Auto-stop on Game Over
-        if (topOverlay is NGameOverScreen)
+        // Handle Game Over / Victory screen: stop normally, or auto-continue & restart if ContinuousLoop is ON!
+        if (topOverlay is NGameOverScreen goScr)
         {
-            Stop(E2Ev3Loc.T("对局结束，已停止托管", "Run ended, auto-play stopped"));
-            return false;
+            if (!ContinuousLoop)
+            {
+                Stop(E2Ev3Loc.T("对局结束，已停止托管", "Run ended, auto-play stopped"));
+                return false;
+            }
+            return UpdateGameOverLoop(delta, s, me, goScr);
         }
+
+        _countedCurrentRun = false;
 
         if (_cooldown > 0.0)
         {
@@ -1053,6 +1131,149 @@ public sealed class CombatAutoPlayer
         }
 
         _cooldown = 0.30;
+        return false;
+    }
+
+    // =========================================================================
+    // Continuous Loop: GameOver -> Timeline -> MainMenu -> CharacterSelect -> Embark
+    // =========================================================================
+    bool UpdateGameOverLoop(double delta, RunState s, Player me, NGameOverScreen goScr)
+    {
+        if (!_countedCurrentRun)
+        {
+            _countedCurrentRun = true;
+            bool won = false;
+            try
+            {
+                if (FGameOverHistory?.GetValue(goScr) is RunHistory hist)
+                    won = hist.Win;
+                else
+                    won = s.CurrentRoom?.IsVictoryRoom == true || (s.CurrentActIndex >= 2 && me.Creature.IsAlive);
+            }
+            catch { }
+            if (won) LoopWins++; else LoopLosses++;
+            GD.Print($"[Sts2CombatAI] ContinuousLoop Run Finished: {(won ? "WIN" : "LOSS")} (Score={LoopWins}W-{LoopLosses}L, next={LoopCharEntry} A{LoopAscension})");
+            StatusText = FormatLoopStatus(won
+                ? E2Ev3Loc.T("本局胜利! 准备自动重开...", "Victory! Restarting...")
+                : E2Ev3Loc.T("本局结束，准备自动重开...", "Run over, restarting..."));
+            _cooldown = 1.20;
+            return true;
+        }
+
+        if (_cooldown > 0.0)
+        {
+            _cooldown -= delta;
+            return false;
+        }
+
+        // Step 1: Click Continue button (transitions from death/victory banner to score summary)
+        if (TryClickButton(FGameOverContinue?.GetValue(goScr) as NClickableControl, E2Ev3Loc.T("结算继续", "GameOver Continue"), 1.0))
+            return true;
+
+        // Step 2: Click Return to Main Menu button
+        if (TryClickButton(FGameOverMainMenu?.GetValue(goScr) as NClickableControl, E2Ev3Loc.T("返回主菜单重开", "Return to Main Menu"), 1.5))
+            return true;
+
+        _cooldown = 0.35;
+        return false;
+    }
+
+    /// <summary>
+    /// Called every frame from AdvisorOverlay.OnProcessFrame when NOT inside an active run and ContinuousLoop is ON.
+    /// Drives Timeline (if unlocked) -> MainMenu -> Singleplayer -> Standard -> Character Select (Silent/last char + same Ascension) -> Embark!
+    /// </summary>
+    public bool UpdateMenuLoop(double delta)
+    {
+        if (!ContinuousLoop || Mode != AutoPlayMode.GlobalAuto)
+            return false;
+
+        if (_cooldown > 0.0)
+        {
+            _cooldown -= delta;
+            return false;
+        }
+
+        // Handle post-run Timeline unlock screen if STS2 opened it automatically
+        if (NTimelineScreen.Instance is { } tl && GodotObject.IsInstanceValid(tl) && tl.IsVisibleInTree())
+        {
+            if (TryClickButton(FTimelineBack?.GetValue(tl) as NClickableControl, E2Ev3Loc.T("跳过时间线返回主菜单", "Leave Timeline"), 1.0))
+                return true;
+            _cooldown = 0.35;
+            return false;
+        }
+
+        var mm = NGame.Instance?.MainMenu;
+        if (mm == null || !GodotObject.IsInstanceValid(mm) || !mm.IsVisibleInTree())
+        {
+            _cooldown = 0.35;
+            return false;
+        }
+
+        var topSub = mm.SubmenuStack?.Peek();
+
+        // 1. Root Main Menu -> open Singleplayer submenu
+        if (topSub == null)
+        {
+            mm.OpenSingleplayerSubmenu();
+            FinishStep(E2Ev3Loc.T("进入单人模式", "Open Singleplayer"), 0.70);
+            return true;
+        }
+
+        // 2. Timeline submenu inside Main Menu -> Back
+        if (topSub is NTimelineScreen tlSub)
+        {
+            if (TryClickButton(FTimelineBack?.GetValue(tlSub) as NClickableControl, E2Ev3Loc.T("退出时间线", "Back from Timeline"), 0.85))
+                return true;
+            _cooldown = 0.35;
+            return false;
+        }
+
+        // 3. Singleplayer submenu -> click Standard mode
+        if (topSub is NSingleplayerSubmenu spMenu)
+        {
+            if (TryClickButton(FSingleplayerStdBtn?.GetValue(spMenu) as NClickableControl, E2Ev3Loc.T("选择标准模式", "Open Standard Run"), 0.75))
+                return true;
+            _cooldown = 0.35;
+            return false;
+        }
+
+        // 4. Character Select screen -> pick LoopCharEntry (default SILENT), restore Ascension, click Embark!
+        if (topSub is NCharacterSelectScreen charScr)
+        {
+            Node btnRoot = (FCharBtnContainer?.GetValue(charScr) as Node) ?? charScr;
+            var charBtns = new List<NCharacterSelectButton>();
+            CollectDescendants(btnRoot, charBtns);
+            string targetChar = string.IsNullOrEmpty(LoopCharEntry) ? "SILENT" : LoopCharEntry;
+            var targetBtn = charBtns.FirstOrDefault(b =>
+                GodotObject.IsInstanceValid(b) && !b.IsLocked &&
+                string.Equals(b.Character?.Id.Entry, targetChar, StringComparison.OrdinalIgnoreCase))
+                ?? charBtns.FirstOrDefault(b =>
+                    GodotObject.IsInstanceValid(b) && !b.IsLocked &&
+                    string.Equals(b.Character?.Id.Entry, "SILENT", StringComparison.OrdinalIgnoreCase));
+
+            if (targetBtn != null && !targetBtn.IsSelected && targetBtn.IsEnabled)
+            {
+                targetBtn.ForceClick();
+                FinishStep(E2Ev3Loc.T($"选择角色: {targetChar}", $"Select {targetChar}"), 0.50);
+                return true;
+            }
+
+            if (LoopAscension >= 0 && FCharAscPanel?.GetValue(charScr) is NAscensionPanel ascPanel &&
+                GodotObject.IsInstanceValid(ascPanel) && ascPanel.Ascension != LoopAscension)
+            {
+                ascPanel.SetAscensionLevel(LoopAscension);
+                FinishStep(E2Ev3Loc.T($"设置进阶: A{LoopAscension}", $"Set Ascension A{LoopAscension}"), 0.45);
+                return true;
+            }
+
+            if (TryClickButton(FCharEmbarkBtn?.GetValue(charScr) as NClickableControl, E2Ev3Loc.T("自动出发新对局!", "Embark New Run!"), 2.20))
+                return true;
+
+            _cooldown = 0.35;
+            return false;
+        }
+
+        _cooldown = 0.40;
         return false;
     }
 

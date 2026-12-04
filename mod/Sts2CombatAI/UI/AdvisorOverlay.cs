@@ -49,6 +49,7 @@ public sealed class AdvisorOverlay
     Button? _autoOffBtn;
     Button? _autoCombatBtn;
     Button? _autoGlobalBtn;
+    Button? _autoLoopBtn;
     Label? _autoStatusLbl;
     Label? _statusLbl;
     Label? _footerLbl;
@@ -193,22 +194,25 @@ public sealed class AdvisorOverlay
         _expandBtn = CreatePillButton("+全部", OnToggleExpand);
         headerHbox.AddChild(_expandBtn);
 
-        // --- Auto-Play Mode Selector (Off / Combat Only / Global Auto) ---
+        // --- Auto-Play Mode Selector (Off / Combat Only / Global Auto / Continuous Loop) ---
         _autoBar = new HBoxContainer
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
             Visible = true,
         };
-        _autoBar.AddThemeConstantOverride("separation", 6);
+        _autoBar.AddThemeConstantOverride("separation", 5);
         _autoOffBtn = CreatePillButton("不接管", () => OnSelectAutoMode(AutoPlayMode.Idle));
         _autoCombatBtn = CreatePillButton("仅接管战斗", () => OnSelectAutoMode(AutoPlayMode.CombatAuto));
         _autoGlobalBtn = CreatePillButton("全局接管", () => OnSelectAutoMode(AutoPlayMode.GlobalAuto));
+        _autoLoopBtn = CreatePillButton("连打:关", OnToggleContinuousLoop);
         _autoOffBtn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         _autoCombatBtn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         _autoGlobalBtn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _autoLoopBtn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         _autoBar.AddChild(_autoOffBtn);
         _autoBar.AddChild(_autoCombatBtn);
         _autoBar.AddChild(_autoGlobalBtn);
+        _autoBar.AddChild(_autoLoopBtn);
         mainVbox.AddChild(_autoBar);
 
         _autoStatusLbl = new Label
@@ -418,6 +422,12 @@ public sealed class AdvisorOverlay
         RefreshButtonLabels();
     }
 
+    void OnToggleContinuousLoop()
+    {
+        _autoPlayer.ToggleContinuousLoop();
+        RefreshButtonLabels();
+    }
+
     void OnAutoSingleStep()
     {
         _autoPlayer.RequestSingleStep();
@@ -491,11 +501,25 @@ public sealed class AdvisorOverlay
                 new Color(0.42f, 0.95f, 0.58f, 0.95f),
                 new Color(0.55f, 1.0f, 0.70f));
         }
+        if (_autoLoopBtn != null)
+        {
+            bool loopOn = _autoPlayer.ContinuousLoop;
+            _autoLoopBtn.Text = loopOn ? E2Ev3Loc.T("连打:开", "Loop:ON") : E2Ev3Loc.T("连打:关", "Loop:OFF");
+            ApplyModePillStyle(_autoLoopBtn, loopOn,
+                new Color(0.38f, 0.26f, 0.08f, 0.95f),
+                new Color(1.0f, 0.78f, 0.26f, 0.95f),
+                new Color(1.0f, 0.90f, 0.45f));
+        }
         if (_autoStatusLbl != null && GodotObject.IsInstanceValid(_autoStatusLbl))
         {
-            bool showSt = !string.IsNullOrEmpty(_autoPlayer.StatusText);
+            string stTxt = _autoPlayer.ContinuousLoop
+                ? (string.IsNullOrEmpty(_autoPlayer.StatusText)
+                    ? _autoPlayer.FormatLoopSummary()
+                    : $"{_autoPlayer.FormatLoopSummary()} | {_autoPlayer.StatusText}")
+                : _autoPlayer.StatusText;
+            bool showSt = !string.IsNullOrEmpty(stTxt);
             _autoStatusLbl.Visible = showSt;
-            if (showSt) _autoStatusLbl.Text = _autoPlayer.StatusText;
+            if (showSt) _autoStatusLbl.Text = stTxt;
         }
     }
 
@@ -799,13 +823,13 @@ public sealed class AdvisorOverlay
         double dt = _lastFrameMs == 0 ? 0.016 : Math.Clamp((nowMs - _lastFrameMs) / 1000.0, 0.0, 0.25);
         _lastFrameMs = nowMs;
 
-        // Tick global auto-player every frame (Combat + ALL Macro screens; works even if HUD is hidden via F8)
+        // Tick global auto-player every frame (Combat + ALL Macro screens + Continuous Loop menu restart!)
         try
         {
             var runForAuto = RunManager.Instance?.DebugOnlyGetState();
             bool inRunNow = runForAuto?.Players is { Count: > 0 };
             if (_autoBar != null && GodotObject.IsInstanceValid(_autoBar))
-                _autoBar.Visible = inRunNow;
+                _autoBar.Visible = inRunNow || _autoPlayer.ContinuousLoop;
 
             if (inRunNow && E2Ev3ModAdvisor.IsReady && runForAuto?.Players is { Count: > 0 } autoPlayers)
             {
@@ -818,6 +842,11 @@ public sealed class AdvisorOverlay
                     _lastPollMs = 0;
                     RefreshButtonLabels();
                 }
+            }
+            else if (_autoPlayer.ContinuousLoop)
+            {
+                if (_autoPlayer.UpdateMenuLoop(dt))
+                    RefreshButtonLabels();
             }
             else if (_autoPlayer.Mode != AutoPlayMode.Idle)
             {
@@ -870,7 +899,20 @@ public sealed class AdvisorOverlay
             var s = RunManager.Instance?.DebugOnlyGetState();
             if (s == null || s.Players == null || s.Players.Count == 0)
             {
-                _panel.Visible = false;
+                if (_autoPlayer.ContinuousLoop)
+                {
+                    _panel.Visible = true;
+                    EnsureDefaultRightPosition();
+                    _titleLbl.Text = E2Ev3Loc.T("AI v3.1 · 自动连打重开中", "AI v3.1 · Auto-Restart Loop");
+                    HideAllRows();
+                    _statusLbl.Visible = true;
+                    _statusLbl.Text = E2Ev3Loc.T("正在自动返回主菜单并开新局... (按 Esc 随时停止)", "Auto-restarting next run... (press Esc to stop)");
+                    _footerLbl.Visible = false;
+                }
+                else
+                {
+                    _panel.Visible = false;
+                }
                 _lastFingerprint = long.MinValue;
                 _highlighter.Clear();
                 return;
