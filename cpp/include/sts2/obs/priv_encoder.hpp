@@ -96,7 +96,14 @@ inline void encode_privileged_state(
                     c.id == CardId::ADRENALINE || c.id == CardId::EXPERTISE ||
                     c.id == CardId::PREPARED || c.id == CardId::ESCAPE_PLAN ||
                     c.id == CardId::DAGGER_THROW || c.id == CardId::PREDATOR ||
-                    c.id == CardId::REFLEX || c.id == CardId::CALCULATED_GAMBLE) {
+                    c.id == CardId::REFLEX || c.id == CardId::CALCULATED_GAMBLE ||
+                    c.id == CardId::KI_CHANT || c.id == CardId::WAH_CHO_KI ||
+                    c.id == CardId::RUMMAGE || c.id == CardId::ENCORE ||
+                    c.id == CardId::WREST || c.id == CardId::KI_HOP ||
+                    c.id == CardId::DEEP_STRETCH || c.id == CardId::TRICK_SHOT ||
+                    c.id == CardId::JOY || c.id == CardId::WHEEL_OF_FORTUNE ||
+                    c.id == CardId::THE_HIGH_PRIESTESS || c.id == CardId::THE_HERMIT ||
+                    c.id == CardId::THE_SUN || c.id == CardId::STEADY_CADENCE) {
                     top5_draw++;
                 }
             }

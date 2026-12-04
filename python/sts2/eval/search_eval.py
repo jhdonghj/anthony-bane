@@ -31,7 +31,7 @@ from sts2.env.schema import (
     TOK_HAND_CARD,
 )
 from sts2.env.search_env import ObsBuffersV3, load_search_v3_lib
-from sts2.env.vec_env import CHARACTER_MODE_MAP
+from sts2.env.vec_env import CHARACTER_MODE_MAP, validate_ckpt_character
 from sts2.eval.autopsy import parse_generated_ids
 from sts2.model.transformer import load_v3_checkpoint
 
@@ -96,12 +96,27 @@ class MicroPlayTracker:
         self.SLOW_PWR = name_to_pwr.get("SLOW_POWER", -1)
         self.RAGE_CID = name_to_card.get("RAGE", -1)
         self.JUGG_CID = name_to_card.get("JUGGERNAUT", -1)
-        self.VULN_CIDS = {name_to_card.get(x, -1) for x in ("BASH", "SHOCKWAVE", "UPPERCUT", "THUNDERCLAP", "TREMBLE", "DOMINATE")}
+        self.VULN_CIDS = {
+            name_to_card.get(x, -1)
+            for x in (
+                "BASH", "SHOCKWAVE", "UPPERCUT", "THUNDERCLAP", "TREMBLE", "DOMINATE",
+                "ASSASSINATE", "EXPOSE",
+                "WAH_TOUCH", "HOBBLING_SHOT", "UPROOT", "NAIL", "THE_EMPRESS",
+            )
+        }
         self.VULN_CIDS.discard(-1)
         self.KEY_POWERS = {
             name_to_card.get(x, -1)
-            for x in ("JUGGERNAUT", "FEEL_NO_PAIN", "DARK_EMBRACE", "BARRICADE", "DEMON_FORM",
-                      "INFLAME", "CORRUPTION", "CRIMSON_MANTLE", "METALLICIZE", "EVOLVE", "FIRE_BREATHING")
+            for x in (
+                "JUGGERNAUT", "FEEL_NO_PAIN", "DARK_EMBRACE", "BARRICADE", "DEMON_FORM",
+                "INFLAME", "CORRUPTION", "CRIMSON_MANTLE", "METALLICIZE", "EVOLVE", "FIRE_BREATHING",
+                "ACCURACY", "AFTERIMAGE", "ENVENOM", "FAN_OF_KNIVES", "FOOTWORK", "NOXIOUS_FUMES",
+                "PHANTOM_BLADES", "ACCELERANT", "TOOLS_OF_THE_TRADE", "WELL_LAID_PLANS", "WRAITH_FORM",
+                "QUIVER", "ARCHERY", "HONING", "SERRATED_ARROWS", "EXPLOSIVE_ARROWS",
+                "ECSTASY", "SIMPLETON",
+                "HIDDEN_ROOTS", "ALL_IS_WELL", "MYTHIC_FORM", "SONG_PATH", "VIOLENT_CHORD", "TUNE",
+                "MOTIF", "LOST_LUTE", "LULLABY", "YAH",
+            )
         }
         self.KEY_POWERS.discard(-1)
 
@@ -489,6 +504,7 @@ class SearchEvaluatorV3:
         """
         lib = self.lib
         pin = self.device.type == "cuda"
+        validate_ckpt_character(self.ckpt, character, ckpt_label="SearchEvaluatorV3 checkpoint", allow_subset=True)
         do_search = (spec.trigger != "none" and spec.n_worlds > 0 and spec.sims_per_world > 0)
         eff_w_hp = spec.eff_w_hp
 
@@ -1164,7 +1180,7 @@ def main() -> None:
     p.add_argument("--eps-per-seed", type=int, default=512)
     p.add_argument("--n-envs", type=int, default=256)
     p.add_argument("--ascension", type=int, default=10)
-    p.add_argument("--character", choices=["ironclad", "silent", "mixed"], default="ironclad")
+    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "mixed_all"], default="ironclad")
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--out-json", default="")
     p.add_argument("--name", default="")

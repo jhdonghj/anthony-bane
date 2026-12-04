@@ -226,6 +226,8 @@ static inline uint8_t draw_lethal_active_bit(uint64_t seed_val, uint64_t salt, f
 static inline uint8_t resolve_env_character(uint8_t mode, uint64_t sd) noexcept {
     if (mode == 1) return CHAR_SILENT;
     if (mode == 2) return (sd & 1ULL) ? CHAR_SILENT : CHAR_IRONCLAD;
+    if (mode == 3) return CHAR_FOOL;
+    if (mode == 4) return static_cast<uint8_t>(sd % 3ULL); // 0=IC, 1=Silent, 2=Fool
     return CHAR_IRONCLAD;
 }
 

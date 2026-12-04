@@ -48,7 +48,7 @@ def main() -> None:
     ap.add_argument("--eps-per-seed", type=int, default=512)
     ap.add_argument("--eval-envs", type=int, default=32)
     ap.add_argument("--ascension", type=int, default=10)
-    ap.add_argument("--character", type=str, default="ironclad", choices=["ironclad", "silent", "mixed"])
+    ap.add_argument("--character", type=str, default="ironclad", choices=["ironclad", "silent", "mixed", "fool", "mixed_all"])
     ap.add_argument("--out-json", type=str, default="")
     ap.add_argument("--copy-best", type=str, default="best_unbiased.pt")
     args = ap.parse_args()

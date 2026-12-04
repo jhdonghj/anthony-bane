@@ -249,7 +249,7 @@ def main() -> None:
     p.add_argument("--no-pile-split", action="store_true")
     p.add_argument("--no-conseq-1ply", action="store_true")
     p.add_argument("--no-pos-equivariant", action="store_true")
-    p.add_argument("--character", choices=["ironclad", "silent", "mixed"], default="ironclad")
+    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "mixed_all"], default="ironclad")
 
     p.add_argument("--n-envs", type=int, default=512)
     p.add_argument("--rollout-steps", type=int, default=128)

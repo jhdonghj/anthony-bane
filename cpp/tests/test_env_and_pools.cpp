@@ -308,8 +308,36 @@ static void test_fail_seed_and_card_ban() {
     bool unban_ok = (v->envs[0].ban_count == 0);
     e2e_v3_vec_destroy(v);
 
-    check(basic_ok && win_evict_ok && uses2_ok && max_evict_ok && cap_ok && ban_zero_leaks && multi_ok && unban_ok,
-          "4. FailedSeedPoolV3 eviction invariants & Multi-Group Card-Pool Banning zero-leak across rewards/shops");
+    // 4d. Fool Multi-Group Card-Pool Banning zero-leak across rewards/shops/specific rewards
+    E2Ev3VectorEnv* vf = e2e_v3_vec_create(2, 66666ULL, 10, 1, 0);
+    e2e_v3_vec_set_character(vf, 3); // Fool
+    const int32_t fool_flat[4] = {
+        static_cast<int32_t>(CardId::MYTHIC_FORM),
+        static_cast<int32_t>(CardId::WAH_SYMPHONY),
+        static_cast<int32_t>(CardId::HOBBLING_SHOT),
+        static_cast<int32_t>(CardId::MELODIC_SHOT),
+    };
+    const int32_t fool_gsz[2] = {2, 2};
+    e2e_v3_vec_set_card_ban_groups(vf, 1.0f, fool_flat, fool_gsz, 2);
+    e2e_v3_vec_reset_all(vf, 77771ULL);
+    bool fool_ban_ok = (vf->envs[0].character == CHAR_FOOL && vf->envs[0].ban_count == 2);
+    RunState& rf = vf->envs[0];
+    for (int t = 0; t < 200; ++t) {
+        populate_card_reward(rf, t % 3);
+        for (int i = 0; i < rf.num_card_offers; ++i) if (is_card_banned(rf, rf.card_offers[i].id)) fool_ban_ok = false;
+    }
+    for (int t = 0; t < 60; ++t) {
+        enter_shop_room(rf);
+        for (int i = 0; i < 5; ++i) if (is_card_banned(rf, rf.shop.cards[i].id)) fool_ban_ok = false;
+    }
+    for (int t = 0; t < 60; ++t) {
+        populate_specific_card_reward(rf, static_cast<uint8_t>(2 + (t % 3)), 0, 0);
+        for (int i = 0; i < rf.num_card_offers; ++i) if (is_card_banned(rf, rf.card_offers[i].id)) fool_ban_ok = false;
+    }
+    e2e_v3_vec_destroy(vf);
+
+    check(basic_ok && win_evict_ok && uses2_ok && max_evict_ok && cap_ok && ban_zero_leaks && multi_ok && unban_ok && fool_ban_ok,
+          "4. FailedSeedPoolV3 eviction invariants & Multi-Group Card-Pool Banning (Silent+Fool) zero-leak");
 }
 
 int main() {
