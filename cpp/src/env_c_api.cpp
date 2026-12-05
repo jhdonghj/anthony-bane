@@ -144,6 +144,8 @@ STS2_API E2Ev3VectorEnv* e2e_v3_vec_create(
     v->combat_lethal_active.assign(n, 0);
     v->last_lethal_overridden.assign(n, 0);
     v->last_lethal_found.assign(n, 0);
+    v->full_combat_start_hp.assign(n, 80);
+    v->full_combat_start_max_hp.assign(n, 80);
     v->seeds.resize(n);
     v->ascension = static_cast<uint8_t>(std::clamp(ascension, 0, 10));
     v->auto_reset = auto_reset ? 1 : 0;

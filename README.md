@@ -106,6 +106,7 @@ See [mod/README.md](mod/README.md) for prerequisites and in-game hotkeys (`F8` t
 python mod\deploy\deploy_mod.py `
     --bin checkpoints\ironclad_a10_e2e_v31_stsn25.bin `
     --silent-bin checkpoints\silent_a10_e2e_v31_stsn25.bin `
+    --fool-bin checkpoints\fool_a10_e2e_v31_stsn25.bin `
     --game-dir "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64" `
     --mod-dir  "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\mods\Sts2CombatAI"
 ```

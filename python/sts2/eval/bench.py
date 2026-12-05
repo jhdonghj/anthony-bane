@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Exact RTX 5090 BF16 + torch.compile Speed & Peak VRAM Micro-Benchmark for E2E v3 (T=48).
+BF16 + torch.compile Speed & Peak VRAM Micro-Benchmark for E2E v3 (T=48).
 Measures forward+backward+HybridMuonAdamW step latency and peak VRAM (including ~420 MB rollout buffer
 and EMA model) across presets (baseline_ad256, v3_d256, v3_d384, v3_d512) and microbatch sizes (512, 1024, 2048).
 """
@@ -160,7 +160,7 @@ def bench_one(preset: str, microbatch: int, device: torch.device, n_iters: int =
     # 2 PPO epochs over 65,536 samples/rank = 131,072 samples/rank
     est_opt_s = (131072.0 / microbatch) * (dt_ms / 1000.0)
     est_roll_s = 128.0 * (fwd_512_ms / 1000.0) + 0.20
-    est_sps_8gpu = 524288.0 / (est_opt_s + est_roll_s)
+    est_sps_rank = 65536.0 / (est_opt_s + est_roll_s)
 
     env.close()
     del model, ema, opt, compiled_model, compiled_loss
@@ -178,7 +178,7 @@ def bench_one(preset: str, microbatch: int, device: torch.device, n_iters: int =
         "est_total_vram_gb": round(est_train_vram_gb, 2),
         "est_opt_s": round(est_opt_s, 2),
         "est_roll_s": round(est_roll_s, 2),
-        "est_sps_8gpu": int(est_sps_8gpu),
+        "est_sps_per_rank": int(est_sps_rank),
     }
 
 
@@ -205,10 +205,10 @@ def main() -> None:
             f"{r['preset']:15s} mb={r['microbatch']:4d} params={r['n_params']:>10,} | "
             f"step={r['step_ms']:5.2f}ms fwd512={r['fwd512_ms']:4.2f}ms | "
             f"peak={r['peak_alloc_gb']:4.2f}G (est_tot={r['est_total_vram_gb']:4.2f}G) | "
-            f"est_opt={r['est_opt_s']:4.2f}s est_roll={r['est_roll_s']:4.2f}s est_8GPU_SPS={r['est_sps_8gpu']:>7,}",
+            f"est_opt={r['est_opt_s']:4.2f}s est_roll={r['est_roll_s']:4.2f}s est_rank_SPS={r['est_sps_per_rank']:>7,}",
             flush=True,
         )
-    out_p = ROOT / "logs" / "bench_v3_5090.json"
+    out_p = ROOT / "logs" / "bench_v3.json"
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(json.dumps(rows, indent=2), encoding="utf-8")
     print(f"Saved -> {out_p}", flush=True)

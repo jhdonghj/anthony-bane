@@ -665,7 +665,8 @@ inline void encode_raw_active_obs(
     globals[36] = r.potion_drop_odds;
     globals[37] = (r.phase == PHASE_SHOP && !r.in_fake_shop) ? (static_cast<float>(r.shop.remove_price) / 200.0f) : 0.0f;
     globals[38] = static_cast<float>(r.girya_lifts) / 3.0f;
-    globals[39] = static_cast<float>(r.joss_paper_ctr) / 5.0f;
+    const uint8_t jp_ctr = (r.phase == PHASE_COMBAT) ? r.combat.player.joss_paper_ctr : r.joss_paper_ctr;
+    globals[39] = static_cast<float>(jp_ctr) / 5.0f;
 
     const int mr = std::clamp<int>(r.map.cur_row, 0, MAX_MAP_ROWS - 1);
     const int mc = std::clamp<int>(r.map.cur_col, 0, MAP_WIDTH - 1);

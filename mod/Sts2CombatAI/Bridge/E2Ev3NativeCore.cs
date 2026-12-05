@@ -307,6 +307,30 @@ public static unsafe partial class E2Ev3ModAdvisor
         public fixed byte nightmare_copies[8];
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct LiveFoolExtra
+    {
+        public byte arrow_slots_total;
+        public byte arrow_slots_avail;
+        public byte wah_started_turn;
+        public byte cho_started_turn;
+        public byte ki_started_turn;
+        public byte fool_turn_flags;
+        public byte encore_played_since;
+        public byte ennui_sadness_amt;
+        public byte orb_slot_count;
+        public byte orb_count;
+        public fixed byte enemy_impaled_arrows[6];
+        public fixed byte enemy_impaled_hit_ctr[6];
+        public fixed byte orb_types[10];
+        public fixed short orb_charges[10];
+        public fixed short deck_misc[80];
+        public byte sadness_generated_combat;
+        public byte toric_turns;
+        public byte automation_cards_left;
+        public byte _pad0;
+    }
+
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern int e2e_v3_live_v31_extra_size();
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
@@ -315,6 +339,10 @@ public static unsafe partial class E2Ev3ModAdvisor
     static extern int e2e_v3_live_silent_extra_size();
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern void e2e_v3_set_silent_extra(IntPtr runState, ref LiveSilentExtra extra);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v3_live_fool_extra_size();
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v3_set_fool_extra(IntPtr runState, ref LiveFoolExtra extra);
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern int e2e_v2_get_deck_group(IntPtr runState, int groupIdx, out int outCardId, out int outUpgraded, out int outEnchId, out int outEnchAmt, out int outCount, out int outFirstDeckIdx);
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
@@ -410,7 +438,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         ["NONUPEIPE"] = 104, ["TANX"] = 105, ["VAKUU"] = 106, ["DARV"] = 107,
     };
 
-    static short CardMiscOf(CardModel c, int totalCardsPlayedCombat = 0)
+    static short CardMiscOf(CardModel c, int totalCardsPlayedCombat = 0, HashSet<CardModel>? playedThisTurn = null, int roundNum = 1)
     {
         try
         {
@@ -470,6 +498,15 @@ public static unsafe partial class E2Ev3ModAdvisor
             {
                 int cost = c.EnergyCost.GetWithModifiers(CostModifiers.Local);
                 return (short)Math.Clamp(cost - 1, 0, 20);
+            }
+            if (c is MegaCrit.Sts2.Core.Models.Cards.ShowOff so)
+            {
+                return (short)Math.Clamp(so.IncreasedAim, 0, 30000);
+            }
+            if (playedThisTurn != null && playedThisTurn.Contains(c))
+            {
+                if (entry == "BOUNCE") return (short)Math.Clamp(roundNum, 1, 255);
+                if (entry == "BOLAS" || entry == "THRUMMING_HATCHET") return 1;
             }
             if (entry == "GOLD_AXE")
             {
@@ -543,6 +580,24 @@ public static unsafe partial class E2Ev3ModAdvisor
         typeof(MegaCrit.Sts2.Core.Models.Monsters.KnowledgeDemon).GetField("_curseOfKnowledgeCounter", BindingFlags.Instance | BindingFlags.NonPublic);
     static readonly FieldInfo? PowerInternalDataField =
         typeof(MegaCrit.Sts2.Core.Models.PowerModel).GetField("_internalData", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? RuinedHelmetUsedField =
+        typeof(MegaCrit.Sts2.Core.Models.Relics.RuinedHelmet).GetField("_usedThisCombat", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? PermafrostUsedField =
+        typeof(MegaCrit.Sts2.Core.Models.Relics.Permafrost).GetField("_activatedThisCombat", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? CentennialUsedField =
+        typeof(MegaCrit.Sts2.Core.Models.Relics.CentennialPuzzle).GetField("_usedThisCombat", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? LavaLampDamagedField =
+        typeof(MegaCrit.Sts2.Core.Models.Relics.LavaLamp).GetField("_tookDamageThisCombat", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? PaelsTearsLeftoverField =
+        typeof(MegaCrit.Sts2.Core.Models.Relics.PaelsTears).GetField("_hadLeftoverEnergy", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    static short PowerSyncAmtOf(PowerModel pw)
+    {
+        if (pw is MegaCrit.Sts2.Core.Models.Powers.ToricToughnessPower ttp &&
+            ttp.DynamicVars.TryGetValue("Block", out var bv))
+            return (short)Math.Clamp((int)Math.Round(bv.BaseValue), 0, 32000);
+        return (short)Math.Clamp(pw.Amount, -32000, 32000);
+    }
 
     static HashSet<CardModel>? GetDampenedCards(Player me)
     {
@@ -906,9 +961,11 @@ public static unsafe partial class E2Ev3ModAdvisor
                 e2e_v2_set_combat_extra(rsPtr, histLastAtk, manualCp, paelsCd, fakeFlower, fakeTea, pollCore, dHand, dDraw, dDisc);
             }
 
-            // Sync Silent character flag, Silent combat counters, Sly masks, Nightmare queued cards, and FULL untruncated powers!
+            // Sync character flag (0=Ironclad, 1=Silent, 2=Fool), Silent combat counters, Sly masks, Nightmare queued cards, and FULL untruncated powers!
             LiveSilentExtra sx = default;
-            sx.character = string.Equals(me.Character?.Id.Entry, "SILENT", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            sx.character = string.Equals(me.Character?.Id.Entry, "SILENT", StringComparison.OrdinalIgnoreCase)
+                ? 1
+                : (string.Equals(me.Character?.Id.Entry, "FOOL", StringComparison.OrdinalIgnoreCase) ? 2 : 0);
             if (cb != IntPtr.Zero && liveCs != null && me.PlayerCombatState is { } pcsS)
             {
                 var csS = liveCs;
@@ -956,10 +1013,11 @@ public static unsafe partial class E2Ev3ModAdvisor
                 foreach (var pw in me.Creature.Powers)
                 {
                     int pid = PowerIdOf(pw);
-                    if (pid > 0 && pw.Amount != 0 && npS < 32)
+                    short pamt = PowerSyncAmtOf(pw);
+                    if (pid > 0 && pamt != 0 && npS < 32)
                     {
                         sx.extra_p_pow_ids[npS] = (ushort)pid;
-                        sx.extra_p_pow_amts[npS] = (short)Math.Clamp(pw.Amount, -32000, 32000);
+                        sx.extra_p_pow_amts[npS] = pamt;
                         npS++;
                     }
                     if (pw.Id.Entry == "NIGHTMARE_POWER" && sx.nightmare_count < 8)
@@ -1014,6 +1072,155 @@ public static unsafe partial class E2Ev3ModAdvisor
                 }
             }
             e2e_v3_set_silent_extra(rsPtr, ref sx);
+
+            // Sync Fool combat & deck-misc extra state (arrows, melodies, orbs, impaled, lullaby/yah/baton/encore/ennui, ShowOff misc)
+            LiveFoolExtra fx = default;
+            for (int di = 0; di < me.Deck.Cards.Count && di < 80; di++)
+            {
+                fx.deck_misc[di] = CardMiscOf(me.Deck.Cards[di], 0);
+            }
+            if (cb != IntPtr.Zero && liveCs != null && me.PlayerCombatState is { } pcsF)
+            {
+                var csF = liveCs;
+                fx.arrow_slots_total = (byte)Math.Clamp(pcsF.Arrows.Count, 0, 20);
+                fx.arrow_slots_avail = (byte)Math.Clamp(pcsF.AvailableArrowCount, 0, 20);
+
+                int wahT = 0, choT = 0, kiT = 0, sadGen = 0;
+                foreach (var h in CombatManager.Instance.History.Entries)
+                {
+                    if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayStartedEntry cpsF &&
+                        cpsF.CardPlay.Card.Owner == me && cpsF.HappenedThisTurn(csF))
+                    {
+                        var ccF = cpsF.CardPlay.Card;
+                        if (ccF.Tags.Contains(CardTag.Wah)) wahT++;
+                        if (ccF.Tags.Contains(CardTag.Cho)) choT++;
+                        if (ccF.Tags.Contains(CardTag.Ki)) kiT++;
+                    }
+                    else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardGeneratedEntry cgF &&
+                             cgF.Card.Id.Entry == "SADNESS" && (cgF.Creator == me || cgF.Card.Owner == me))
+                    {
+                        sadGen++;
+                    }
+                }
+                fx.wah_started_turn = (byte)Math.Clamp(wahT, 0, 255);
+                fx.cho_started_turn = (byte)Math.Clamp(choT, 0, 255);
+                fx.ki_started_turn = (byte)Math.Clamp(kiT, 0, 255);
+                fx.sadness_generated_combat = (byte)Math.Clamp(sadGen, 0, 255);
+
+                byte ftf = 0;
+                foreach (var pw in me.Creature.Powers)
+                {
+                    if (pw is MegaCrit.Sts2.Core.Models.Powers.LullabyPower lp)
+                    {
+                        var lf = lp.GetType().GetField("_proccdThisTurn", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                        if (lf != null && lf.GetValue(lp) is bool lb && lb) ftf |= 1;
+                    }
+                    else if (pw is MegaCrit.Sts2.Core.Models.Powers.YahPower yp)
+                    {
+                        try
+                        {
+                            object? ydata = PowerInternalDataField?.GetValue(yp);
+                            if (ydata != null)
+                            {
+                                var tf = ydata.GetType().GetField("triggeredThisTurn", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                if (tf != null && tf.GetValue(ydata) is bool tb && tb) ftf |= 2;
+                            }
+                        }
+                        catch { }
+                    }
+                    else if (pw is MegaCrit.Sts2.Core.Models.Powers.EncorePower ep)
+                    {
+                        try
+                        {
+                            object? edata = PowerInternalDataField?.GetValue(ep);
+                            if (edata != null)
+                            {
+                                var nf = edata.GetType().GetField("numberOfCardsPlayedSinceApplied", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                if (nf != null && nf.GetValue(edata) is int played)
+                                    fx.encore_played_since = (byte)Math.Clamp(played, 0, 255);
+                            }
+                        }
+                        catch { }
+                    }
+                    else if (pw is MegaCrit.Sts2.Core.Models.Powers.EnnuiPower enp)
+                    {
+                        if (enp.DynamicVars.TryGetValue("Cards", out var cv))
+                            fx.ennui_sadness_amt = (byte)Math.Clamp((int)Math.Round(cv.BaseValue), 0, 255);
+                    }
+                    else if (pw is MegaCrit.Sts2.Core.Models.Powers.ToricToughnessPower ttp)
+                    {
+                        fx.toric_turns = (byte)Math.Clamp(ttp.Amount, 1, 255);
+                    }
+                    else if (pw is MegaCrit.Sts2.Core.Models.Powers.AutomationPower apw)
+                    {
+                        fx.automation_cards_left = (byte)Math.Clamp(apw.DisplayAmount, 1, 20);
+                    }
+                }
+                foreach (var rel in me.Relics)
+                {
+                    if (rel is MegaCrit.Sts2.Core.Models.Relics.ConductorsBaton cbRel)
+                    {
+                        var bf = cbRel.GetType().GetField("_triggeredThisTurn", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                        if (bf != null && bf.GetValue(cbRel) is bool btb && btb) ftf |= 4;
+                    }
+                }
+                fx.fool_turn_flags = ftf;
+
+                if (pcsF.OrbQueue != null)
+                {
+                    fx.orb_slot_count = (byte)Math.Clamp(pcsF.OrbQueue.Capacity, 0, 10);
+                    int oc = 0;
+                    foreach (var orb in pcsF.OrbQueue.Orbs)
+                    {
+                        if (oc >= 10) break;
+                        byte ot = 0;
+                        short chg = 0;
+                        if (orb is MegaCrit.Sts2.Core.Models.Orbs.LightningOrb) { ot = 1; chg = 0; }
+                        else if (orb is MegaCrit.Sts2.Core.Models.Orbs.FrostOrb) { ot = 2; chg = 0; }
+                        else if (orb is MegaCrit.Sts2.Core.Models.Orbs.DarkOrb dorb)
+                        {
+                            ot = 3;
+                            var evf = dorb.GetType().GetField("_evokeVal", BindingFlags.Instance | BindingFlags.NonPublic);
+                            chg = (short)Math.Clamp((int)Math.Round(evf?.GetValue(dorb) is decimal dv ? dv : dorb.EvokeVal), 0, 30000);
+                        }
+                        else if (orb is MegaCrit.Sts2.Core.Models.Orbs.PlasmaOrb) { ot = 4; chg = 0; }
+                        else if (orb is MegaCrit.Sts2.Core.Models.Orbs.GlassOrb gorb)
+                        {
+                            ot = 5;
+                            var pvf = gorb.GetType().GetField("_passiveVal", BindingFlags.Instance | BindingFlags.NonPublic);
+                            chg = (short)Math.Clamp((int)Math.Round(pvf?.GetValue(gorb) is decimal pv ? pv : gorb.PassiveVal), 0, 30000);
+                        }
+                        if (ot > 0)
+                        {
+                            fx.orb_types[oc] = ot;
+                            fx.orb_charges[oc] = chg;
+                            oc++;
+                        }
+                    }
+                    fx.orb_count = (byte)oc;
+                }
+
+                bool filterDeadF = csF.Enemies.Count > 6;
+                int neiF = 0;
+                foreach (var crE in csF.Enemies)
+                {
+                    if (neiF >= 6) break;
+                    if (filterDeadF && !crE.IsAlive &&
+                        crE.Monster is not MegaCrit.Sts2.Core.Models.Monsters.TestSubject &&
+                        crE.Monster is not MegaCrit.Sts2.Core.Models.Monsters.DecimillipedeSegment)
+                        continue;
+                    foreach (var pw in crE.Powers)
+                    {
+                        if (pw is MegaCrit.Sts2.Core.Models.Powers.ImpaledPower ip)
+                        {
+                            fx.enemy_impaled_arrows[neiF] = (byte)Math.Clamp(ip.Arrows.Count, 0, 250);
+                            fx.enemy_impaled_hit_ctr[neiF] = (byte)Math.Clamp(ip.HitCounter, 0, 10);
+                        }
+                    }
+                    neiF++;
+                }
+            }
+            e2e_v3_set_fool_extra(rsPtr, ref fx);
         }
         catch { }
     }
@@ -1238,6 +1445,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         d.round_num = (byte)Math.Clamp(cs.RoundNumber, 1, 255);
         d.has_burning_blood = (byte)(me.Relics.Any(x => x.Id.Entry == "BURNING_BLOOD") ? 1 : 0);
         int totalCardsPlayedCombat = 0;
+        HashSet<CardModel>? playedThisTurn = null;
         try
         {
             ushort cp = 0, ap = 0, sp = 0, tdc = 0, hpDmgTurn = 0;
@@ -1260,6 +1468,8 @@ public static unsafe partial class E2Ev3ModAdvisor
                     if (cps.HappenedThisTurn(cs))
                     {
                         cp++;
+                        if (card.Id.Entry is "BOUNCE" or "BOLAS" or "THRUMMING_HATCHET")
+                            (playedThisTurn ??= new HashSet<CardModel>(ReferenceEqualityComparer.Instance)).Add(card);
                         if (card.Type == CardType.Attack) { ap++; rainbowMask |= 1; }
                         else if (card.Type == CardType.Skill) { sp++; rainbowMask |= 2; }
                         else if (card.Type == CardType.Power) { rainbowMask |= 4; }
@@ -1327,16 +1537,16 @@ public static unsafe partial class E2Ev3ModAdvisor
                 string rn = rel.Id.Entry;
                 bool dis = rel.IsMelted || rel.Status == MegaCrit.Sts2.Core.Entities.Relics.RelicStatus.Disabled || rel.IsUsedUp;
                 if (rn == "VAMBRACE" && dis) rflags |= (1 << 4);
-                else if (rn == "PERMAFROST" && dis) rflags |= (1 << 5);
-                else if (rn == "CENTENNIAL_PUZZLE" && dis) rflags |= (1 << 3);
+                else if (rn == "PERMAFROST" && (dis || (PermafrostUsedField?.GetValue(rel) is bool pfu && pfu))) rflags |= (1 << 5);
+                else if (rn == "CENTENNIAL_PUZZLE" && (dis || (CentennialUsedField?.GetValue(rel) is bool cpu && cpu))) rflags |= (1 << 3);
                 else if (rn == "THROWING_AXE" && dis) rflags |= (1 << 7);
-                else if (rn == "RUINED_HELMET" && dis) rflags |= (1 << 2);
+                else if (rn == "RUINED_HELMET" && (dis || (RuinedHelmetUsedField?.GetValue(rel) is bool rhu && rhu))) rflags |= (1 << 2);
                 else if (rn == "PUMPKIN_CANDLE" && !dis && rel.DisplayAmount > 0) rflags |= (1 << 11); // RRF_PUMPKIN_LIT
-                else if (rn == "PAELS_TEARS" && rel.Status == MegaCrit.Sts2.Core.Entities.Relics.RelicStatus.Active) rflags |= (1 << 8);
+                else if (rn == "PAELS_TEARS" && (rel.Status == MegaCrit.Sts2.Core.Entities.Relics.RelicStatus.Active || (PaelsTearsLeftoverField?.GetValue(rel) is bool ptl && ptl))) rflags |= (1 << 8);
                 else if (rn == "BURNING_STICKS" && dis) rflags2 |= (1 << 0);
                 else if (rn == "UNSETTLING_LAMP" && dis) rflags2 |= (1 << 1);
-                else if (rn == "LAVA_LAMP" && dis) rflags2 |= (1 << 4);
-                else if (rn == "MUSIC_BOX" && (dis || ap > 0)) rflags2 |= (1 << 5);
+                else if (rn == "LAVA_LAMP" && (dis || (LavaLampDamagedField?.GetValue(rel) is bool lld && lld))) rflags2 |= (1 << 4);
+                else if (rn == "MUSIC_BOX" && (dis || ap > 0 || (MusicBoxUsedField?.GetValue(rel) is bool mbu && mbu))) rflags2 |= (1 << 5);
                 else if (rn == "PAELS_EYE" && dis) rflags2 |= (1 << 6);
                 else if (rn == "PAELS_LEGION" && (dis || rel.Status != MegaCrit.Sts2.Core.Entities.Relics.RelicStatus.Active)) rflags2 |= (1 << 7);
             }
@@ -1438,7 +1648,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             if (pid > 0)
             {
                 d.extra_p_pow_ids[ep] = (ushort)pid;
-                d.extra_p_pow_amts[ep] = (short)Math.Clamp(pw.Amount, -32000, 32000);
+                d.extra_p_pow_amts[ep] = PowerSyncAmtOf(pw);
                 ep++;
             }
         }
@@ -1457,7 +1667,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             d.hand_flags[hc] = fl;
             d.hand_cost_override[hc] = cOv;
             ext.hand_cost_delta[hc] = cDel;
-            d.hand_misc[hc] = CardMiscOf(c, totalCardsPlayedCombat);
+            d.hand_misc[hc] = CardMiscOf(c, totalCardsPlayedCombat, playedThisTurn, cs.RoundNumber);
             d.hand_afflictions[hc] = AfflictionFlagsOf(c);
             d.hand_enchant[hc] = PackCardEnchant(c);
             hc++;
@@ -1474,7 +1684,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             d.draw_flags[dc] = fl;
             d.draw_cost[dc] = cOv;
             ext.draw_cost_delta[dc] = cDel;
-            d.draw_misc[dc] = CardMiscOf(c, totalCardsPlayedCombat);
+            d.draw_misc[dc] = CardMiscOf(c, totalCardsPlayedCombat, playedThisTurn, cs.RoundNumber);
             ext.draw_afflictions[dc] = AfflictionFlagsOf(c);
             d.draw_enchant[dc] = PackCardEnchant(c);
             dc++;
@@ -1491,7 +1701,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             d.discard_flags[disc] = fl;
             d.discard_cost[disc] = cOv;
             ext.discard_cost_delta[disc] = cDel;
-            d.discard_misc[disc] = CardMiscOf(c, totalCardsPlayedCombat);
+            d.discard_misc[disc] = CardMiscOf(c, totalCardsPlayedCombat, playedThisTurn, cs.RoundNumber);
             ext.discard_afflictions[disc] = AfflictionFlagsOf(c);
             d.discard_enchant[disc] = PackCardEnchant(c);
             disc++;

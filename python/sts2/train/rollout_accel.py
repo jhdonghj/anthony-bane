@@ -1021,7 +1021,7 @@ class CUDAGraphRolloutEngine:
 
         # Capture pure device-compute rollout & s_T bootstrap graphs (per half, sharing _graph_pool).
         # Keeping Host<->Device DMA copies OUTSIDE the CUDA Graph avoids CUDA cross-engine
-        # compute<->copy graph barriers (substantial per-step overhead on modern GPUs).
+        # compute<->copy graph barriers (+0.65ms..+2.0ms/step overhead).
         for h in range(self.n_halves):
             self.t_idx_h[h].zero_()
             g_roll = torch.cuda.CUDAGraph()

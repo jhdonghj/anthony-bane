@@ -276,9 +276,12 @@ public sealed class CombatAutoPlayer
     public string FormatLoopSummary()
     {
         int tot = LoopWins + LoopLosses;
-        string charNm = LoopCharEntry.Equals("IRONCLAD", StringComparison.OrdinalIgnoreCase)
-            ? E2Ev3Loc.T("铁甲战士", "Ironclad")
-            : E2Ev3Loc.T("静默猎手", "Silent");
+        string charNm = LoopCharEntry.ToUpperInvariant() switch
+        {
+            "IRONCLAD" => E2Ev3Loc.T("铁甲战士", "Ironclad"),
+            "FOOL" => E2Ev3Loc.T("愚者", "Fool"),
+            _ => E2Ev3Loc.T("静默猎手", "Silent"),
+        };
         string ascTag = LoopAscension >= 0 ? $" A{LoopAscension}" : "";
         if (tot == 0)
             return E2Ev3Loc.T($"连打目标: {charNm}{ascTag}", $"Loop: {charNm}{ascTag}");

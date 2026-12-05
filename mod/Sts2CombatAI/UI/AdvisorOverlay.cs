@@ -708,6 +708,13 @@ public sealed class AdvisorOverlay
                     }
                     hc.Add(me.PlayerCombatState.DrawPile.Cards.Count);
                     hc.Add(me.PlayerCombatState.DiscardPile.Cards.Count);
+                    hc.Add(me.PlayerCombatState.Arrows.Count);
+                    hc.Add(me.PlayerCombatState.AvailableArrowCount);
+                    if (me.PlayerCombatState.OrbQueue != null)
+                    {
+                        hc.Add(me.PlayerCombatState.OrbQueue.Capacity);
+                        hc.Add(me.PlayerCombatState.OrbQueue.Orbs.Count);
+                    }
                 }
                 foreach (var en in cs.Enemies)
                 {
@@ -719,6 +726,11 @@ public sealed class AdvisorOverlay
                     {
                         hc.Add(pw.Id.Entry);
                         hc.Add(pw.Amount);
+                        if (pw is MegaCrit.Sts2.Core.Models.Powers.ImpaledPower ip)
+                        {
+                            hc.Add(ip.Arrows.Count);
+                            hc.Add(ip.HitCounter);
+                        }
                     }
                 }
             }
