@@ -81,6 +81,7 @@ def _ppo_v3_loss_impl(
     combat_max: float,
     combat_bins: int,
     m_lethal_ovr: torch.Tensor | None = None,
+    macro_pg_weight: float = 1.0,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
@@ -107,7 +108,11 @@ def _ppo_v3_loss_impl(
     ratio = log_ratio.exp()
     pg1 = -madv * ratio
     pg2 = -madv * torch.clamp(ratio, 1.0 - clip_coef, 1.0 + clip_coef)
-    pg_loss = (torch.max(pg1, pg2) * pg_mask).sum() / pg_denom
+    if macro_pg_weight != 1.0:
+        pg_w = pg_mask * (1.0 + mmc * (macro_pg_weight - 1.0))
+        pg_loss = (torch.max(pg1, pg2) * pg_w).sum() / pg_w.sum().clamp(min=1.0)
+    else:
+        pg_loss = (torch.max(pg1, pg2) * pg_mask).sum() / pg_denom
 
     full_mask = 1.0 - m_is_prac
     full_denom = full_mask.sum().clamp(min=1.0)
@@ -186,6 +191,7 @@ def _ppo_v3_loss_with_stats(
     combat_min: float,
     combat_max: float,
     combat_bins: int,
+    macro_pg_weight: float = 1.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compiled-friendly wrapper fusing all 11 detached metric scalars into one (11,) float64 vector."""
     (
@@ -207,6 +213,7 @@ def _ppo_v3_loss_with_stats(
         clip_coef, vf_coef, aux_hp_coef, ent_c_t, ent_m_t, inv_accum_t,
         mile_min, mile_max, mile_bins, combat_min, combat_max, combat_bins,
         m_lethal_ovr=m_lethal_ovr,
+        macro_pg_weight=macro_pg_weight,
     )
     stats = torch.stack(
         [
@@ -249,7 +256,7 @@ def main() -> None:
     p.add_argument("--no-pile-split", action="store_true")
     p.add_argument("--no-conseq-1ply", action="store_true")
     p.add_argument("--no-pos-equivariant", action="store_true")
-    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "mixed_all"], default="ironclad")
+    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "mixed_all"], default="ironclad")
 
     p.add_argument("--n-envs", type=int, default=512)
     p.add_argument("--rollout-steps", type=int, default=128)
@@ -291,6 +298,21 @@ def main() -> None:
     p.add_argument("--ent-coef-combat", type=float, default=0.003)
     p.add_argument("--ent-coef-macro", type=float, default=0.015)
     p.add_argument("--ent-min-scale", type=float, default=0.25)
+    p.add_argument("--macro-pg-weight", type=float, default=1.0, help="Relative PG loss weight on macro (draft/map/shop) steps (1.0=uniform, e.g. 2.5 to boost macro learning)")
+    p.add_argument("--init-macro-logit-scale", type=float, default=1.0, help="One-shot scale on macro_scorer.out.{weight,bias} when loading --init-ckpt (e.g. 0.50 to softly re-open macro entropy while preserving greedy rankings)")
+    p.add_argument("--init-combat-logit-scale", type=float, default=1.0, help="One-shot scale on combat_scorer.out.{weight,bias} when loading --init-ckpt (e.g. 0.75 to softly re-open combat entropy)")
+    # 1:1 Online Dual-Stream MCTS-in-the-Loop Side Stream (0 = disabled)
+    p.add_argument("--mcts-side-envs", type=int, default=0, help="Persistent per-rank SearchVecEnvV3 count for online MCTS-PPO (0=disabled, 32=recommended)")
+    p.add_argument("--mcts-budget-sec", type=float, default=0.70, help="Wall-clock budget/update for online MCTS side-stream (0.70s balances 0.33s PPO rollout -> ~1:1 roll:opt)")
+    p.add_argument("--mcts-worlds", type=int, default=8, help="Determinized worlds W for online MCTS side-stream (8 is Pareto-optimal on 5090)")
+    p.add_argument("--mcts-sims", type=int, default=8, help="Serial PUCT sims K per world for online MCTS side-stream (W8xK8=64 sims)")
+    p.add_argument("--mcts-sharp-alpha", type=float, default=0.20, help="Policy sharpening alpha for pi_mcts = visit_dist / Q target")
+    p.add_argument("--mcts-ring-cap", type=int, default=1024, help="Per-rank sliding fresh ring buffer capacity for MCTS-solved combat states")
+    p.add_argument("--mcts-kl-coef", type=float, default=0.10, help="Weight on KL(pi_mcts || pi_theta) auxiliary loss")
+    p.add_argument("--mcts-vwin-coef", type=float, default=0.0, help="Optional weight on BCE(V_win, ep_won) for MCTS side-stream episodes (default 0.0 to keep PPO Critic strictly on-policy)")
+    p.add_argument("--mcts-batch-size", type=int, default=0, help="MCTS aux microbatch size (0 = auto match --microbatch-size for zero torch.compile recompile)")
+    p.add_argument("--mcts-aux-per-epoch", type=int, default=1, help="Number of optimizer steps per PPO epoch applying MCTS aux gradient (1=last chunk, <=0=every chunk)")
+    p.add_argument("--mcts-stop-steps", type=int, default=0, help="Global step to stop MCTS side-stream (0=never)")
     p.add_argument("--max-grad-norm", type=float, default=1.0)
     p.add_argument("--ascension", type=int, default=10)
     p.add_argument("--warmup-inject-start", type=float, default=0.15)
@@ -535,13 +557,30 @@ def main() -> None:
             )
         model.load_state_dict(strip_state_dict_prefix(ckpt["model"]))
         ema_model.load_state_dict(strip_state_dict_prefix(ckpt.get("ema_model", ckpt["model"])))
+        if args.init_macro_logit_scale != 1.0:
+            s_m = float(args.init_macro_logit_scale)
+            with torch.no_grad():
+                model.macro_scorer.out.weight.mul_(s_m)
+                model.macro_scorer.out.bias.mul_(s_m)
+                ema_model.macro_scorer.out.weight.mul_(s_m)
+                ema_model.macro_scorer.out.bias.mul_(s_m)
+        if args.init_combat_logit_scale != 1.0:
+            s_c = float(args.init_combat_logit_scale)
+            with torch.no_grad():
+                model.combat_scorer.out.weight.mul_(s_c)
+                model.combat_scorer.out.bias.mul_(s_c)
+                ema_model.combat_scorer.out.weight.mul_(s_c)
+                ema_model.combat_scorer.out.bias.mul_(s_c)
         ema_steps = max(500, int(ckpt.get("ema_steps", 500)))
         if "pool_wr" in ckpt:
             pool_wr = np.asarray(ckpt["pool_wr"], dtype=np.float64)
         if rank == 0:
+            scale_str = ""
+            if args.init_macro_logit_scale != 1.0 or args.init_combat_logit_scale != 1.0:
+                scale_str = f" logit_scale=(macro={args.init_macro_logit_scale:.2f}, combat={args.init_combat_logit_scale:.2f})"
             print(
                 f"[Init-Ckpt] Loaded weights+EMA+pool_wr from {init_path} "
-                f"(src upd={ckpt.get('update', '?')}, pool_wr={[round(float(x)*100,1) for x in pool_wr]})",
+                f"(src upd={ckpt.get('update', '?')}, pool_wr={[round(float(x)*100,1) for x in pool_wr]}){scale_str}",
                 flush=True,
             )
 
@@ -921,6 +960,40 @@ def main() -> None:
     ep_acts_window: list[float] = []
 
     raw_model = ddp_model.module if hasattr(ddp_model, "module") else ddp_model
+
+    # Optional 1:1 Online Dual-Stream MCTS Side-Stream (lazy import so standard PPO never loads libsts2_search.so)
+    mcts_stream = None
+    mcts_bs = args.mcts_batch_size if args.mcts_batch_size > 0 else args.microbatch_size
+    mcts_dummy_pg = mcts_dummy_ptt = mcts_dummy_pte = mcts_dummy_ptf = mcts_dummy_hp = None
+    if args.mcts_side_envs > 0:
+        from sts2.train.mcts_side_stream import OnlineMctsSideStream
+
+        mcts_stream = OnlineMctsSideStream(
+            n_envs=args.mcts_side_envs,
+            character=args.character,
+            ascension=args.ascension,
+            base_seed=args.seed + 777001 + rank * 100003,
+            device=device,
+            n_worlds=args.mcts_worlds,
+            sims_per_world=args.mcts_sims,
+            sharp_alpha=args.mcts_sharp_alpha,
+            ring_cap=max(args.mcts_ring_cap, mcts_bs),
+            feat_dtype=feat_dtype,
+        )
+        if emit_priv_train:
+            mcts_dummy_pg = torch.zeros((mcts_bs, env.priv_global_f), dtype=feat_dtype, device=device)
+            mcts_dummy_ptt = torch.zeros((mcts_bs, env.priv_max_tokens), dtype=torch.uint8, device=device)
+            mcts_dummy_pte = torch.zeros((mcts_bs, env.priv_max_tokens), dtype=torch.int16, device=device)
+            mcts_dummy_ptf = torch.zeros((mcts_bs, env.priv_max_tokens, env.priv_tok_f), dtype=feat_dtype, device=device)
+            mcts_dummy_hp = torch.zeros((mcts_bs,), dtype=torch.float32, device=device)
+        if rank == 0:
+            print(
+                f"[MCTS Side-Stream] envs={args.mcts_side_envs} W={args.mcts_worlds}xK={args.mcts_sims} "
+                f"budget={args.mcts_budget_sec:.2f}s ring={mcts_stream.ring_cap} bs={mcts_bs} "
+                f"aux/ep={args.mcts_aux_per_epoch} kl_c={args.mcts_kl_coef:.3f} vw_c={args.mcts_vwin_coef:.3f} "
+                f"alpha={args.mcts_sharp_alpha:.2f} stop={args.mcts_stop_steps:,}",
+                flush=True,
+            )
 
     def unwrap_state_dict(m: nn.Module) -> dict[str, torch.Tensor]:
         base = m.module if hasattr(m, "module") else m
@@ -1518,6 +1591,29 @@ def main() -> None:
             leth_fnd_frac = float(b_lethal_fnd_cpu.float().mean().item()) if args.lethal_assist_prob > 0.0 else 0.0
 
         # ------------------------------------------------------------------
+        # 2. Optional 1:1 Online MCTS Side-Stream Collection (wall-clock capped)
+        # ------------------------------------------------------------------
+        dt_mcts_roll = 0.0
+        mcts_added = 0.0
+        mcts_flips = 0.0
+        mcts_ring_cnt = 0
+        mcts_aux_ready = False
+        if mcts_stream is not None and (args.mcts_stop_steps == 0 or global_steps < args.mcts_stop_steps):
+            mcts_info = mcts_stream.step_budget(orig_model, args.mcts_budget_sec, amp_dtype)
+            dt_mcts_roll = float(mcts_info["sec"])
+            mcts_added = float(mcts_info["added"])
+            mcts_flips = float(mcts_info["flips"])
+            mcts_ring_cnt = int(mcts_info["ring_count"])
+            dt_roll += dt_mcts_roll
+            if world > 1 and dist.is_initialized():
+                min_ring_t = torch.tensor([mcts_ring_cnt], dtype=torch.int64, device=device)
+                dist.all_reduce(min_ring_t, op=dist.ReduceOp.MIN)
+                min_ring_global = int(min_ring_t.item())
+            else:
+                min_ring_global = mcts_ring_cnt
+            mcts_aux_ready = min_ring_global >= mcts_bs
+
+        # ------------------------------------------------------------------
         # 3. PPO Update with 50% Priv-Dropout & Dynamic Staged Batch-Doubling
         # ------------------------------------------------------------------
         ddp_model.train()
@@ -1557,6 +1653,9 @@ def main() -> None:
 
         acc_stats = torch.zeros((11,), dtype=torch.float64, device=device)
         n_mb = 0
+        mcts_kl_sum = 0.0
+        mcts_vw_sum = 0.0
+        mcts_aux_n = 0
         use_ddp_nosync = isinstance(ddp_model, DDP) and eff_grad_accum > 1
 
         micro_bs = args.microbatch_size
@@ -1564,6 +1663,7 @@ def main() -> None:
         usable_B = (B_flat // macro_chunk) * macro_chunk
         if usable_B == 0:
             usable_B = B_flat
+        n_chunks_epoch = max(1, (usable_B + macro_chunk - 1) // macro_chunk)
 
         if use_preshuffle:
             flat_all = [
@@ -1599,11 +1699,63 @@ def main() -> None:
                 else None
             )
 
-            for chunk_start in range(0, usable_B, macro_chunk):
+            for chunk_idx, chunk_start in enumerate(range(0, usable_B, macro_chunk)):
                 optimizer.zero_grad(set_to_none=True)
                 chunk_end = min(chunk_start + macro_chunk, B_flat)
                 actual_steps = max(1, math.ceil((chunk_end - chunk_start) / micro_bs))
                 inv_accum_t.fill_(1.0 / float(actual_steps))
+
+                # Optional Online MCTS-PPO Auxiliary Microbatch (folded into DDP no_sync before final PPO microbatch!)
+                if mcts_aux_ready and mcts_stream is not None and (
+                    args.mcts_aux_per_epoch <= 0 or chunk_idx >= n_chunks_epoch - args.mcts_aux_per_epoch
+                ):
+                    mb_m = mcts_stream.sample_batch(mcts_bs)
+                    m_sync_ctx = ddp_model.no_sync() if isinstance(ddp_model, DDP) else contextlib.nullcontext()
+                    with m_sync_ctx:
+                        if amp_dtype is not None and device.type == "cuda":
+                            with torch.autocast(device_type="cuda", dtype=amp_dtype):
+                                m_logits, m_vw_l, _, _, _ = ddp_model(
+                                    mb_m["globals"], mb_m["relics"],
+                                    mb_m["act_types"], mb_m["act_eids"], mb_m["act_feats"],
+                                    mb_m["deck_eids"], mb_m["deck_counts"], mb_m["deck_meta"], mb_m["relic_eids"],
+                                    mb_m["p_pwr_ids"], mb_m["p_pwr_amts"],
+                                    mb_m["e_pwr_tok"], mb_m["e_pwr_ids"], mb_m["e_pwr_amts"],
+                                    mb_m["cand_mask"], mb_m["cand_src"], mb_m["cand_dst"], mb_m["cand_sem"],
+                                    mb_m["cand_feats"], mb_m["is_macro"],
+                                    mcts_dummy_pg, mcts_dummy_ptt, mcts_dummy_pte, mcts_dummy_ptf, mcts_dummy_hp,
+                                )
+                        else:
+                            m_logits, m_vw_l, _, _, _ = ddp_model(
+                                mb_m["globals"], mb_m["relics"],
+                                mb_m["act_types"], mb_m["act_eids"], mb_m["act_feats"],
+                                mb_m["deck_eids"], mb_m["deck_counts"], mb_m["deck_meta"], mb_m["relic_eids"],
+                                mb_m["p_pwr_ids"], mb_m["p_pwr_amts"],
+                                mb_m["e_pwr_tok"], mb_m["e_pwr_ids"], mb_m["e_pwr_amts"],
+                                mb_m["cand_mask"], mb_m["cand_src"], mb_m["cand_dst"], mb_m["cand_sem"],
+                                mb_m["cand_feats"], mb_m["is_macro"],
+                                mcts_dummy_pg, mcts_dummy_ptt, mcts_dummy_pte, mcts_dummy_ptf, mcts_dummy_hp,
+                            )
+                        pi_t = mb_m["pi_mcts"].float()
+                        pi_sum = pi_t.sum(dim=-1, keepdim=True)
+                        pi_valid = pi_sum.squeeze(-1).gt(1e-6).float()
+                        pi_norm = pi_t / pi_sum.clamp(min=1e-8)
+                        log_p_m = F.log_softmax(m_logits.float(), dim=-1)
+                        ce_m = -(pi_norm * log_p_m.clamp(min=-50.0)).sum(dim=-1)
+                        ent_pi = -(pi_norm * pi_norm.clamp(min=1e-8).log()).sum(dim=-1)
+                        kl_m = ((ce_m - ent_pi).clamp(min=0.0) * pi_valid).sum() / pi_valid.sum().clamp(min=1.0)
+                        out_m = mb_m["has_outcome"].float()
+                        out_cnt = out_m.sum()
+                        if out_cnt.item() > 0.5 and args.mcts_vwin_coef > 0.0:
+                            vw_m = (
+                                F.binary_cross_entropy_with_logits(m_vw_l.float(), mb_m["ep_won"], reduction="none") * out_m
+                            ).sum() / out_cnt.clamp(min=1.0)
+                        else:
+                            vw_m = m_vw_l.float().sum() * 0.0
+                        mcts_loss = args.mcts_kl_coef * kl_m + args.mcts_vwin_coef * vw_m
+                        mcts_loss.backward()
+                    mcts_kl_sum += float(kl_m.detach().item())
+                    mcts_vw_sum += float(vw_m.detach().item())
+                    mcts_aux_n += 1
 
                 for acc_i in range(actual_steps):
                     s0 = chunk_start + acc_i * micro_bs
@@ -1691,6 +1843,7 @@ def main() -> None:
                             ent_c_t, ent_m_t, inv_accum_t,
                             cfg.mile_min, cfg.mile_max, cfg.mile_bins,
                             cfg.combat_min, cfg.combat_max, cfg.combat_bins,
+                            args.macro_pg_weight,
                         )
                         loss.backward()
 
@@ -1735,12 +1888,19 @@ def main() -> None:
                     p_cnts[pp] += c_h[pp]
                     p_fcnts[pp] += fc_h[pp]
             leth_str = f" leth={leth_fnd_frac*100:.1f}%/{leth_ovr_frac*100:.1f}%o" if args.lethal_assist_prob > 0.0 else ""
+            mcts_kl_avg = mcts_kl_sum / max(1, mcts_aux_n)
+            mcts_vw_avg = mcts_vw_sum / max(1, mcts_aux_n)
+            mcts_str = (
+                f" mcts=({dt_mcts_roll:.2f}s +{int(mcts_added)}/{int(mcts_flips)}f R={mcts_ring_cnt} kl={mcts_kl_avg:.3f})"
+                if mcts_stream is not None
+                else ""
+            )
             print(
                 f"[v3 Upd {upd:5d}/{total_updates}] steps={global_steps:,} sps={sps:,.0f} "
                 f"(roll={dt_roll:.2f}s opt={dt_opt:.2f}s vram={peak_gb:.1f}G B={eff_global_batch//1024}K) | "
                 f"WR={wr*100:.2f}% floor={fl:.1f} act={ac:.2f} | "
                 f"pg={pg_avg:.4f} vw={vw_avg:.4f} vm={vm_avg:.3f} vc={vc_avg:.3f} hp={hp_avg:.3f} evM={ev_mile:.3f} "
-                f"kl={kl_avg:.4f} clip={clip_avg*100:.1f}% entC={ent_c_avg:.3f} entM={ent_m_avg:.3f}{leth_str} "
+                f"kl={kl_avg:.4f} clip={clip_avg*100:.1f}% entC={ent_c_avg:.3f} entM={ent_m_avg:.3f}{leth_str}{mcts_str} "
                 f"pWR={[round(float(x)*100, 1) for x in pool_wr]} lr={lr_now:.2e}",
                 flush=True,
             )
@@ -1786,6 +1946,13 @@ def main() -> None:
                     "pool_counts": p_cnts,
                     "pool_fail_counts": p_fcnts,
                     "pool_wr": [round(float(x), 4) for x in pool_wr],
+                    "mcts_roll_sec": round(dt_mcts_roll, 4),
+                    "mcts_added": int(mcts_added),
+                    "mcts_flips": int(mcts_flips),
+                    "mcts_ring": int(mcts_ring_cnt),
+                    "mcts_kl": round(mcts_kl_avg, 5),
+                    "mcts_vw_bce": round(mcts_vw_avg, 5),
+                    "macro_pg_weight": float(args.macro_pg_weight),
                     "lr": lr_now,
                 },
             )
@@ -1888,6 +2055,8 @@ def main() -> None:
             if (args.save_every_updates > 0 and upd % (args.save_every_updates * 5) == 0) or upd == total_updates:
                 atomic_torch_save(payload, save_dir / f"ckpt_upd{upd:06d}.pt")
 
+    if mcts_stream is not None:
+        mcts_stream.close()
     if step_pool is not None:
         step_pool.shutdown(wait=True)
     for eh in env_halves:
