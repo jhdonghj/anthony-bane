@@ -218,8 +218,9 @@ class OnlineMctsSideStream:
         n: int,
         use_priv: bool,
         amp_dtype: torch.dtype | None,
+        has_priv_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        m_args = buf.to_device_args(n, use_priv=use_priv)
+        m_args = buf.to_device_args(n, use_priv=use_priv, has_priv_mask=has_priv_mask)
         if amp_dtype is not None and self.device.type == "cuda":
             with torch.autocast(device_type="cuda", dtype=amp_dtype):
                 logits, vw_l, _, _, _ = model(*m_args)
@@ -335,7 +336,10 @@ class OnlineMctsSideStream:
                         self.vec, 1, *self.leaf_buf.pub_ptrs, *self.leaf_buf.priv_ptrs, p_l_cend, p_l_hp,
                     ))
                     if bc > 0:
-                        l_lg, l_v = self._forward_buf(raw_model, self.leaf_buf, bc, True, amp_dtype)
+                        hp_mask = (self.leaf_cend_buf[:bc] == 0).to(torch.float32)
+                        l_lg, l_v = self._forward_buf(
+                            raw_model, self.leaf_buf, bc, True, amp_dtype, has_priv_mask=hp_mask
+                        )
                         self.leaf_logits_buf[:bc].copy_(l_lg, non_blocking=False)
                         self.leaf_vals_buf[:bc].copy_(l_v, non_blocking=False)
                         self.lib.s3_search_expand_and_backprop(
