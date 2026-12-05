@@ -695,6 +695,7 @@ public sealed class CombatAutoPlayer
             if (topOverlay is NCardRewardSelectionScreen rewCardScr)
             {
                 if (!IsCardRewardReady(rewCardScr)) { _cooldown = 0.15; return false; }
+                bool topWantsAlt = res.Options[0].IsReroll || res.Options[0].IsSkipOrDone;
                 foreach (var opt in res.Options)
                 {
                     if (opt.Card != null && MCardRewSelectCard != null)
@@ -706,8 +707,9 @@ public sealed class CombatAutoPlayer
                             FinishStep(opt.Label, 0.45);
                             return true;
                         }
+                        if (!topWantsAlt) break; // Never fall through to Skip while card holders are still animating in!
                     }
-                    else if (opt.IsReroll || opt.IsSkipOrDone)
+                    else if (topWantsAlt && (opt.IsReroll || opt.IsSkipOrDone))
                     {
                         Node altRoot = (FCardRewAltContainer?.GetValue(rewCardScr) as Node) ?? rewCardScr;
                         var altBtns = new List<NCardRewardAlternativeButton>();
@@ -937,8 +939,27 @@ public sealed class CombatAutoPlayer
         {
             var inv = shopRoom.Inventory;
             bool invOpen = inv != null && GodotObject.IsInstanceValid(inv) && inv.IsOpen;
+            var topShopOpt = res.Options[0];
+            bool topWantsLeave = topShopOpt.EnvActId == 141 || topShopOpt.IsSkipOrDone;
+
+            // Never fall through from a desired purchase/potion action to Leave Shop while MerchantButton/slots are animating in!
+            if (topWantsLeave)
+            {
+                if (invOpen && inv != null)
+                {
+                    if (TryClickButton(FInvBackBtn?.GetValue(inv) as NClickableControl, E2Ev3Loc.T("关闭货架", "Close Shop"), 0.45))
+                        return true;
+                }
+                else if (TryClickButton(shopRoom.ProceedButton, topShopOpt.Label, 0.55))
+                    return true;
+                _cooldown = 0.25;
+                return false;
+            }
+
             foreach (var opt in res.Options)
             {
+                if (opt.EnvActId == 141 || opt.IsSkipOrDone)
+                    break; // Top recommendation is NOT Leave — wait for UI instead of walking out!
                 if (opt.EnvActId >= 400 && opt.EnvActId <= 404 && opt.PotionSlot >= 0)
                 {
                     if (TryUsePotionOoc(me, opt.PotionSlot, opt.Label)) return true;
@@ -947,22 +968,13 @@ public sealed class CombatAutoPlayer
                 {
                     if (TryDiscardPotionOoc(me, opt.PotionSlot, opt.Label)) return true;
                 }
-                else if (opt.EnvActId == 141 || opt.IsSkipOrDone)
-                {
-                    if (invOpen && inv != null)
-                    {
-                        if (TryClickButton(FInvBackBtn?.GetValue(inv) as NClickableControl, E2Ev3Loc.T("关闭货架", "Close Shop"), 0.45))
-                            return true;
-                    }
-                    else if (TryClickButton(shopRoom.ProceedButton, opt.Label, 0.55))
-                        return true;
-                }
                 else if (opt.ShopEntry != null)
                 {
                     if (!invOpen)
                     {
-                        if (TryClickButton(shopRoom.MerchantButton, E2Ev3Loc.T("打开商店", "Open Shop"), 0.50))
+                        if (TryClickButton(shopRoom.MerchantButton, E2Ev3Loc.T("打开商店", "Open Shop"), 0.55))
                             return true;
+                        break; // MerchantButton still animating in -> wait next tick!
                     }
                     else if (inv != null && MMerchantSlotSelected != null)
                     {
@@ -978,7 +990,7 @@ public sealed class CombatAutoPlayer
                     }
                 }
             }
-            _cooldown = 0.30;
+            _cooldown = 0.25;
             return false;
         }
 
@@ -988,28 +1000,37 @@ public sealed class CombatAutoPlayer
         {
             var inv = fmRoom.Inventory;
             bool invOpen = inv != null && GodotObject.IsInstanceValid(inv) && inv.IsOpen;
+            var topFakeOpt = res.Options[0];
+            bool topWantsLeave = topFakeOpt.EnvActId == 141 || topFakeOpt.IsSkipOrDone;
+
+            if (topWantsLeave)
+            {
+                if (invOpen && inv != null)
+                {
+                    if (TryClickButton(FInvBackBtn?.GetValue(inv) as NClickableControl, E2Ev3Loc.T("关闭假商店", "Close Fake Shop"), 0.45))
+                        return true;
+                }
+                else if (TryClickButton(FFakeMerchProceed?.GetValue(fmRoom) as NClickableControl, topFakeOpt.Label, 0.55))
+                    return true;
+                _cooldown = 0.25;
+                return false;
+            }
+
             foreach (var opt in res.Options)
             {
+                if (opt.EnvActId == 141 || opt.IsSkipOrDone)
+                    break;
                 if (opt.EnvActId >= 400 && opt.EnvActId <= 404 && opt.PotionSlot >= 0)
                 {
                     if (TryUsePotionOoc(me, opt.PotionSlot, opt.Label)) return true;
-                }
-                else if (opt.EnvActId == 141 || opt.IsSkipOrDone)
-                {
-                    if (invOpen && inv != null)
-                    {
-                        if (TryClickButton(FInvBackBtn?.GetValue(inv) as NClickableControl, E2Ev3Loc.T("关闭假商店", "Close Fake Shop"), 0.45))
-                            return true;
-                    }
-                    else if (TryClickButton(FFakeMerchProceed?.GetValue(fmRoom) as NClickableControl, opt.Label, 0.55))
-                        return true;
                 }
                 else if (opt.ShopEntry != null)
                 {
                     if (!invOpen)
                     {
-                        if (TryClickButton(fmRoom.MerchantButton, E2Ev3Loc.T("打开假商店", "Open Fake Shop"), 0.50))
+                        if (TryClickButton(fmRoom.MerchantButton, E2Ev3Loc.T("打开假商店", "Open Fake Shop"), 0.55))
                             return true;
+                        break;
                     }
                     else if (inv != null && MMerchantSlotSelected != null)
                     {
@@ -1025,7 +1046,7 @@ public sealed class CombatAutoPlayer
                     }
                 }
             }
-            _cooldown = 0.30;
+            _cooldown = 0.25;
             return false;
         }
 
@@ -1033,14 +1054,21 @@ public sealed class CombatAutoPlayer
         if (s.CurrentRoom is RestSiteRoom && NRestSiteRoom.Instance is { } restRoom &&
             GodotObject.IsInstanceValid(restRoom) && restRoom.IsVisibleInTree())
         {
+            var topRestOpt = res.Options[0];
+            bool topWantsLeave = topRestOpt.EnvActId == 124 || topRestOpt.IsSkipOrDone;
+            if (topWantsLeave)
+            {
+                if (TryClickButton(restRoom.ProceedButton, topRestOpt.Label, 0.55))
+                    return true;
+                _cooldown = 0.25;
+                return false;
+            }
+
             foreach (var opt in res.Options)
             {
                 if (opt.EnvActId == 124 || opt.IsSkipOrDone)
-                {
-                    if (TryClickButton(restRoom.ProceedButton, opt.Label, 0.55))
-                        return true;
-                }
-                else if (opt.RestOption != null)
+                    break; // Never fall through from Heal/Smith to Leave Rest Site!
+                if (opt.RestOption != null)
                 {
                     var btn = FindDescendant<NRestSiteButton>(restRoom, b =>
                         b.IsVisibleInTree() && b.IsEnabled &&
@@ -1049,7 +1077,7 @@ public sealed class CombatAutoPlayer
                         return true;
                 }
             }
-            _cooldown = 0.30;
+            _cooldown = 0.25;
             return false;
         }
 
