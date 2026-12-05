@@ -49,7 +49,10 @@ public sealed record AdviceResult(
     string ScreenTag,
     float VWin,
     string Summary,
-    List<RankedOption> Options);
+    List<RankedOption> Options,
+    float MctsQ = -1f,
+    int MctsSimsRun = 0,
+    bool IsLethalShortcut = false);
 
 /// <summary>
 /// Full-coverage Windows Steam MOD advisor for STS2 E2E v3.1 (STSN v25).

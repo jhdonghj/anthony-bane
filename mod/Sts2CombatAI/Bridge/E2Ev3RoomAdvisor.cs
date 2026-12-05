@@ -468,6 +468,9 @@ public static unsafe partial class E2Ev3ModAdvisor
         var ranked = new List<RankedOption>();
         string modeTag = E2Ev3Loc.T("战斗", "Combat");
 
+        float mctsQ = -1f;
+        int mctsSimsDone = 0;
+        bool isLethalShortcut = false;
         if (mctsSims > 0 && nc > 1)
         {
             long combatFp = ComputeCombatMctsFingerprint(s, me, cs);
@@ -514,7 +517,22 @@ public static unsafe partial class E2Ev3ModAdvisor
             if (hitReady && snapVisits != null && snapQ != null)
             {
                 vWin = rootVw;
-                modeTag = E2Ev3Loc.T($"战斗 MCTS({simsRun})", $"Combat MCTS({simsRun})");
+                mctsSimsDone = simsRun;
+                isLethalShortcut = simsRun == 1 && bestAct >= 0 && bestAct < 112 && snapVisits[bestAct] > 1.5f;
+                if (!isLethalShortcut && simsRun > 1)
+                {
+                    if (bestAct >= 0 && bestAct < 112 && snapVisits[bestAct] > 0f)
+                        mctsQ = snapQ[bestAct];
+                    else
+                    {
+                        float bv = 0f;
+                        for (int a = 0; a < 112; a++)
+                            if (snapVisits[a] > bv) { bv = snapVisits[a]; mctsQ = snapQ[a]; }
+                    }
+                }
+                modeTag = isLethalShortcut
+                    ? E2Ev3Loc.T("战斗 · 必杀解", "Combat · Lethal")
+                    : E2Ev3Loc.T($"战斗 MCTS({simsRun})", $"Combat MCTS({simsRun})");
                 float totV = 0f;
                 for (int a = 0; a < 112; a++) totV += snapVisits[a];
                 for (int a = 0; a < 112; a++)
@@ -530,7 +548,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             }
             else
             {
-                modeTag = E2Ev3Loc.T($"战斗 · MCTS({mctsSims})计算中", $"Combat · MCTS({mctsSims})...");
+                modeTag = E2Ev3Loc.T($"战斗 · MCTS(8x{mctsSims})计算中", $"Combat · MCTS(8x{mctsSims})...");
             }
         }
 
@@ -546,7 +564,11 @@ public static unsafe partial class E2Ev3ModAdvisor
 
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
         string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : E2Ev3Loc.T("结束回合", "End Turn");
-        return new AdviceResult(modeTag, vWin, $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc} | {E2Ev3Loc.T("胜率", "Win")}={vWin:P1}", ranked);
+        float shownWin = mctsQ >= 0f ? mctsQ : vWin;
+        return new AdviceResult(
+            modeTag, vWin,
+            $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc} | {E2Ev3Loc.T("胜率", "Win")}={shownWin:P1}",
+            ranked, MctsQ: mctsQ, MctsSimsRun: mctsSimsDone, IsLethalShortcut: isLethalShortcut);
     }
 
     static string FormatEnemyTarget(Creature targetRef, int eIdx)

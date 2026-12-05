@@ -51,6 +51,7 @@ public sealed class AdvisorOverlay
     Button? _autoGlobalBtn;
     Button? _autoLoopBtn;
     Label? _autoStatusLbl;
+    Label? _winLbl;
     Label? _statusLbl;
     Label? _footerLbl;
     readonly OptionRowUi[] _rows = new OptionRowUi[MaxRows];
@@ -224,6 +225,16 @@ public sealed class AdvisorOverlay
         _autoStatusLbl.AddThemeColorOverride("font_color", new Color(0.98f, 0.85f, 0.42f));
         _autoStatusLbl.AddThemeFontSizeOverride("font_size", 12);
         mainVbox.AddChild(_autoStatusLbl);
+
+        _winLbl = new Label
+        {
+            Text = "",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+        };
+        _winLbl.AddThemeColorOverride("font_color", new Color(0.45f, 0.94f, 0.68f));
+        _winLbl.AddThemeFontSizeOverride("font_size", 12);
+        mainVbox.AddChild(_winLbl);
 
         // --- Status / Message Label (used for enemy turn / waiting / errors) ---
         _statusLbl = new Label
@@ -963,6 +974,7 @@ public sealed class AdvisorOverlay
             if (CombatManager.Instance?.IsInProgress == true && topOverlay == null && !isPlayPhase)
             {
                 _titleLbl.Text = $"{charStr} · {E2Ev3Loc.T("敌方回合", "Enemy Turn")}";
+                if (_winLbl != null) _winLbl.Visible = false;
                 HideAllRows();
                 _statusLbl.Visible = true;
                 _statusLbl.Text = E2Ev3Loc.T("等待敌人行动结束...", "Waiting for enemy turn...");
@@ -975,6 +987,7 @@ public sealed class AdvisorOverlay
             if (res == null)
             {
                 _titleLbl.Text = $"{charStr} · AI v3.1";
+                if (_winLbl != null) _winLbl.Visible = false;
                 HideAllRows();
                 _statusLbl.Visible = true;
                 _statusLbl.Text = E2Ev3Loc.T("等待决策...", "Waiting...");
@@ -985,6 +998,7 @@ public sealed class AdvisorOverlay
             }
 
             _titleLbl.Text = $"{charStr} · {res.ScreenTag}";
+            UpdateWinRateLabel(res);
 
             // Update in-scene highlights
             _highlighter.UpdateTargets(res, topOverlay, hand, isPlayPhase);
@@ -1052,10 +1066,56 @@ public sealed class AdvisorOverlay
         }
         catch (Exception ex)
         {
+            if (_winLbl != null) _winLbl.Visible = false;
             HideAllRows();
             _statusLbl.Visible = true;
             _statusLbl.Text = E2Ev3Loc.T($"[AI 桥接异常] {ex.Message}", $"[AI Bridge Error] {ex.Message}");
             _highlighter.Clear();
         }
+    }
+
+    void UpdateWinRateLabel(AdviceResult res)
+    {
+        if (_winLbl == null) return;
+
+        static Color WinColor(float p) =>
+            p >= 0.70f ? new Color(0.42f, 0.94f, 0.64f) :
+            p >= 0.40f ? new Color(0.98f, 0.84f, 0.40f) :
+                         new Color(0.98f, 0.48f, 0.46f);
+
+        if (res.IsLethalShortcut)
+        {
+            _winLbl.Visible = true;
+            _winLbl.Text = res.VWin >= 0f
+                ? E2Ev3Loc.T($"⚡ 发现本回合必杀 · 通关胜率(初评): {res.VWin:P1}", $"⚡ 1-Turn Lethal · Run Win (0-ply): {res.VWin:P1}")
+                : E2Ev3Loc.T("⚡ 发现本回合必杀", "⚡ 1-Turn Lethal Found");
+            _winLbl.AddThemeColorOverride("font_color", new Color(0.45f, 0.96f, 0.66f));
+            return;
+        }
+
+        if (res.MctsQ >= 0f && res.MctsSimsRun > 1)
+        {
+            float q = Math.Clamp(res.MctsQ, 0f, 1f);
+            float raw = Math.Clamp(res.VWin, 0f, 1f);
+            float diff = q - raw;
+            string sign = diff >= 0f ? "+" : "";
+            _winLbl.Visible = true;
+            _winLbl.Text = E2Ev3Loc.T(
+                $"MCTS 胜率: {q:P1}  (初评 {raw:P1}, {sign}{diff:P1})",
+                $"MCTS Win: {q:P1}  (0-ply {raw:P1}, {sign}{diff:P1})");
+            _winLbl.AddThemeColorOverride("font_color", WinColor(q));
+            return;
+        }
+
+        if (res.VWin >= 0f)
+        {
+            float raw = Math.Clamp(res.VWin, 0f, 1f);
+            _winLbl.Visible = true;
+            _winLbl.Text = E2Ev3Loc.T($"通关胜率(初评): {raw:P1}", $"Run Win (0-ply): {raw:P1}");
+            _winLbl.AddThemeColorOverride("font_color", WinColor(raw));
+            return;
+        }
+
+        _winLbl.Visible = false;
     }
 }
