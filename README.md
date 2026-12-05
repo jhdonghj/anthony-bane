@@ -1,18 +1,24 @@
 # Anthony's Bane — Slay the Spire 2 RL AI (E2E v3.1)
 
-An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack for **Slay the Spire 2 (`v0.114.0`, Ascension 10, Strict No-S/L)** supporting **Ironclad** and **The Silent**.
+An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack for **Slay the Spire 2 (`v0.114.0`, Ascension 10, Strict No-S/L)** supporting **Ironclad**, **The Silent**, and **The Fool**.
 
 ## Highlights
 
-- **High-Fidelity C++20 Simulator (`cpp/`)**: Modular combat, macro run engine, map/shop/event/relic/potion/power simulation for Ironclad & Silent, zero external dependencies, built with `-O3`.
+- **High-Fidelity C++20 Simulator (`cpp/`)**: Modular combat, macro run engine, map/shop/event/relic/potion/power simulation for Ironclad, Silent & Fool, zero external dependencies, built with `-O3`.
 - **Entity Transformer Architecture (`python/sts2/model/`)**: Unified E2E v3.1 entity-token Transformer (`v3_d384` / `v3_d256` / `v3_d512`) covering both combat and macro decisions, with asymmetric privileged critic (`V_win`, two-hot `V_mile` & `V_combat`, `aux_hp`).
-- **Distributed PPO & Inference-Time Hybrid Search (`python/sts2/train/`, `cpp/include/sts2/search/`)**:
-  - Multi-worker DDP PPO with `HybridMuonAdamW`, BF16, `torch.compile`, CUDA Graph rollout acceleration, Triton fused dual-timescale GAE, WSD cosine cooldown scheduler (`--schedule-mode wsd`), gated SpireNet-style dense reward shaping (`--dense-reward-shaping`, `--dense-reward-unlock-wr`), failure-balanced combat-practice curriculum, EMA evaluation (`--eval-ema`), and optional 1-turn lethal-assisted critic training (`--lethal-assist-prob`).
-  - Batched C++20 inference-time hybrid planner (`PIMC-DAG-MCTS` with transposition tables, `V_win` leaf valuation, loop fast-forwarding, and optional meta-preserving 1-turn lethal solver).
-- **Windows Steam MOD (`mod/`)**: Dual-character real-time in-game advisor overlay (`.NET 9` + Godot HUD + read-only Harmony hooks + static-linked AVX2/FMA C++20 `sts2_mcts.dll`), supporting both **Ironclad** and **The Silent**, pure-policy (~5 ms/eval) and PIMC-MCTS + 1-turn LethalSolver combat modes, and full zh-CN localization compatibility.
-- **Verified Real-Game Performance (`sts2.dll v0.114.0`, Ascension 10, Strict No-S/L, Pure Policy `mctsSims=0`)**:
-  - **Ironclad**: **80.00% win rate** (`99.72%` lockstep combat parity, `100.00%` action mapping).
-  - **The Silent**: **89.00% win rate** (100 real full runs, 95% Wilson CI `[81.4%, 93.8%]`, Act 2+ `96.0%`, Act 3+ `95.0%`, Act 3 Boss conversion `93.7%`, avg floor `47.36/49`, `99.20%` lockstep combat parity, `100.00%` action mapping).
+- **Distributed WSD PPO + Multi-Group Card-Pool Banning (`python/sts2/train/`)**:
+  - Multi-worker DDP PPO with `HybridMuonAdamW`, BF16, `torch.compile`, CUDA Graph rollout acceleration, Triton fused dual-timescale GAE, WSD cosine cooldown scheduler (`--schedule-mode wsd`), gated SpireNet-style dense reward shaping (`--dense-reward-shaping`, `--dense-reward-unlock-wr`), two-ring FIFO failure-balanced combat-practice curriculum, EMA evaluation (`--eval-ema`), and 1-turn lethal-assisted critic training (`--lethal-assist-prob`).
+  - **Multi-Group Card-Pool Banning (`--card-ban-prob`, `--card-ban-cards`, `--card-ban-stop-steps`)**: Samples orthogonal subsets of over-relied crutch cards to ban on a fraction of full-run resets during exploration before annealing to 0 for an unbiased cosine cooldown — breaking archetype lock-in (`+1.38 pp` on Silent across 8,192 unseen seeds; `+1.07 pp` on Fool across 4,096 unseen seeds).
+- **Inference-Time Hybrid Search (`cpp/include/sts2/search/`)**: Batched C++20 `PIMC-DAG-MCTS` with transposition tables, `V_win` leaf valuation (`L4_vwin_noleth`), loop fast-forwarding, and optional meta-preserving 1-turn lethal solver (`FEED` / `THE_HUNT` / `SHOW_OFF` / `HAND_OF_GREED` / `GOOPY` / `ALCHEMIZE` guards).
+- **Windows Steam MOD (`mod/`)**: Real-time in-game advisor overlay (`.NET 9` + Godot HUD + read-only Harmony hooks + static-linked AVX2/FMA C++20 `sts2_mcts.dll`), supporting pure-policy (~5 ms/eval) and PIMC-MCTS combat modes, plus full zh-CN localization compatibility.
+
+## Verified Performance (Ascension 10, Strict No-S/L)
+
+| Character | Pure Policy (0-ply EMA) | + `L4_vwin_noleth` MCTS | Real-Game (`sts2.dll v0.114.0`) |
+| :--- | :--- | :--- | :--- |
+| **Ironclad** | `82.5%` (sim, 2,048 unseen seeds) | — | **80.00%** (`99.72%` lockstep parity) |
+| **The Silent** | **`90.82%`** (sim, **8,192 unseen seeds**, `7440/8192`) | **`92.77%`** (`1900/2048`, `+1.32 pp`, `p=0.0136`) | **89.00%** (prior `v3.1.1` ckpt; `v3.1.2` upgraded) |
+| **The Fool** | **`73.80%`** (sim, **4,096 unseen seeds**, `3023/4096`) | — | Simulator-verified (`v3.1.1` Multi-Ban R1) |
 
 ---
 
@@ -23,24 +29,25 @@ An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack fo
 ├── Makefile                      # Build C++ shared libraries (env / search / infer) & run unit tests
 ├── cpp/
 │   ├── include/sts2/
-│   │   ├── core/                 # Types, IDs, RNG, cards, relics, potions, powers, monsters, combat & macro engines
+│   │   ├── core/                 # Types, IDs, RNG, state structs
+│   │   ├── sim/                  # Ironclad / Silent / Fool cards, relics, potions, powers, combat & macro engines
 │   │   ├── obs/                  # Unified E2E v3.1 observation encoding & action candidate generation
-│   │   ├── env/                  # Vectorized full-run + combat-practice environment & lethal solver
-│   │   ├── search/               # Batched PIMC-DAG-MCTS hybrid planner
+│   │   ├── env/                  # Vectorized full-run + two-ring combat-practice environment & multi-group card ban
+│   │   ├── search/               # Batched PIMC-DAG-MCTS hybrid planner & meta-preserving 1-turn lethal solver
 │   │   └── infer/                # Standalone C++20 STSN v25 neural inference (FP32 / Hybrid INT8)
 │   ├── src/                      # C API entry points (env_c_api, search_c_api, infer_c_api)
-│   └── tests/                    # C++ unit & regression test suite (6 test binaries)
+│   └── tests/                    # C++ unit & regression test suite (7 test binaries)
 ├── python/sts2/
 │   ├── env/                      # ctypes wrappers for vectorized env & batched search
 │   ├── model/                    # E2Ev3EntityTransformer, layers, presets, STSN v25 .bin exporter
 │   ├── train/                    # DDP PPO, WSD scheduler, Muon optimizer, GAE, CUDA Graph rollout accel
 │   └── eval/                     # Deterministic eval, search eval, autopsy, micro-benchmark
 ├── scripts/
-│   ├── launch_ppo_ddp.sh         # Standard torchrun DDP launcher for WSD PPO (ironclad / silent / mixed)
-│   ├── launch_silent_ddp.sh      # Standard torchrun DDP launcher for Silent WSD PPO + dense reward + lethal critic
+│   ├── launch_ppo_ddp.sh         # Unified torchrun DDP launcher for WSD PPO (ironclad/silent/fool/mixed/mixed_all)
+│   ├── launch_multiban_ddp.sh    # Multi-group card-pool banning iterative fine-tuning launcher
 │   ├── select_best_ckpt.py       # Unbiased multi-seed checkpoint selector with Wilson 95% CI
 │   └── ablate_mcts.py            # Paired multi-seed MCTS / lethal ablation harness
-├── tests/                        # Python schema, model, and parity unit tests
+├── tests/                        # Python schema, model, Native C++20 infer, and E2E parity tests
 └── mod/                          # Windows Steam MOD (C# Bridge + Godot HUD + native C++20 DLL + deploy scripts)
 ```
 
@@ -51,43 +58,44 @@ An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack fo
 ### 1. Build C++ Libraries & Run All Tests
 
 ```bash
-# Build libsts2_env, libsts2_search, libsts2_infer
-make all
+# Build libsts2_env, libsts2_search, libsts2_infer (portable AVX2+FMA)
+make -j8 ARCH_FLAGS="-mavx2 -mfma" all
 
-# Run the C++ unit & mechanics regression test suite
-make test
+# Run all 7 C++ unit & mechanics regression test suites
+make -j8 ARCH_FLAGS="-mavx2 -mfma" test
 
-# Run Python unit tests (requires PyTorch + NumPy)
+# Run Python integration & parity tests (requires PyTorch + NumPy)
 make test-py
 ```
 
-### 2. Training (Distributed WSD PPO)
+### 2. Training (Distributed WSD PPO & Multi-Group Card-Ban)
 
 All launch scripts use standard `torchrun` and can be configured via `NNODES`, `NPROC_PER_NODE`, `NODE_RANK`, `MASTER_ADDR`, and `MASTER_PORT`:
 
 ```bash
-# Ironclad A10 WSD PPO (12B with gated dense reward + lethal critic + cosine cooldown)
-NPROC_PER_NODE=1 bash scripts/launch_ppo_ddp.sh logs/ironclad_v31 ironclad
+# Base WSD PPO (ironclad | silent | fool | mixed | mixed_all)
+NPROC_PER_NODE=8 bash scripts/launch_ppo_ddp.sh logs/silent_v31_wsd silent
 
-# Silent A10 WSD PPO (12B with gated dense reward + lethal critic + cosine cooldown)
-NPROC_PER_NODE=1 bash scripts/launch_silent_ddp.sh logs/silent_v31_wsd
+# Iterative Multi-Group Card-Pool Banning fine-tuning from a converged checkpoint
+NPROC_PER_NODE=8 bash scripts/launch_multiban_ddp.sh logs/silent_multiban silent logs/silent_v31_wsd/latest.pt
 ```
 
 ### 3. Pretrained Weights & Checkpoint Export
 
-Pretrained native STSN v25 `.bin` weights are published in [GitHub Releases](https://github.com/waaadreamer/anthony-bane/releases):
+Pretrained native STSN v25 `.bin` weights (EMA) are published in [GitHub Releases](https://github.com/waaadreamer/anthony-bane/releases):
 
-| Character | Ascension | Real-Game A10 WR | Format | Release Asset | Release Tag |
+| Character | Ascension | Verified A10 WR (0-ply / MCTS) | Format | Release Asset | Release Tag |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Ironclad** | A10 | **80.00%** | STSN v25 (`.bin`, `v3_d384`) | `ironclad_a10_e2e_v31_stsn25.bin` | [`v3.1-ironclad-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-ironclad-a10) |
-| **The Silent** | A10 | **89.00%** | STSN v25 (`.bin`, `v3_d384`) | `silent_a10_e2e_v31_stsn25.bin` | [`v3.1.1-silent-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.1-silent-a10) |
+| **Ironclad** | A10 | **80.00%** real-game (`82.5%` sim) | STSN v25 (`.bin`, `v3_d384` EMA) | `ironclad_a10_e2e_v31_stsn25.bin` | [`v3.1-ironclad-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-ironclad-a10) |
+| **The Silent** | A10 | **`90.82%`** (8,192 sim) / **`92.77%`** MCTS | STSN v25 (`.bin`, `v3_d384` EMA) | `silent_a10_e2e_v31_stsn25.bin` | [`v3.1.2-silent-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.2-silent-a10) |
+| **The Fool** | A10 | **`73.80%`** (4,096 sim) | STSN v25 (`.bin`, `v3_d384` EMA) | `fool_a10_e2e_v31_stsn25.bin` | [`v3.1.1-fool-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.1-fool-a10) |
 
-To export your own PyTorch `.pt` checkpoint to the compact binary STSN v25 `.bin` format:
+To export a PyTorch `.pt` checkpoint (EMA by default) to STSN v25 `.bin`:
 
 ```bash
 PYTHONPATH=python python3 python/sts2/model/export_bin.py \
-    --ckpt logs/ironclad_v31/best.pt \
-    --out checkpoints/ironclad_a10_e2e_v31_stsn25.bin
+    --ckpt logs/silent_multiban/ckpt_upd015000.pt \
+    --out checkpoints/silent_a10_e2e_v31_stsn25.bin
 ```
 
 ### 4. Build & Deploy the Windows Steam MOD

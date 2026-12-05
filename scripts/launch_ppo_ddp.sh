@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Distributed PPO training launcher (single- or multi-node via torchrun).
+# Unified distributed WSD PPO training launcher (single- or multi-node via torchrun).
+# Supports ironclad | silent | fool | mixed | mixed_all.
 # Configure distributed topology via NNODES, NPROC_PER_NODE, NODE_RANK, MASTER_ADDR, MASTER_PORT.
 WORKDIR="${WORKDIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 TORCHRUN="${TORCHRUN:-torchrun}"
@@ -13,13 +14,13 @@ MASTER_PORT="${MASTER_PORT:-29518}"
 
 SAVE_DIR="${1:-logs/e2e_v31_d384}"
 CHARACTER="${2:-ironclad}"
-EXTRA_ARGS="${3:-}"
+shift $(( $# >= 2 ? 2 : $# ))
 
 case "${CHARACTER}" in
-  ironclad|silent|mixed) ;;
+  ironclad|silent|fool|mixed|mixed_all) ;;
   *)
-    echo "ERROR: Invalid CHARACTER='${CHARACTER}' (expected ironclad|silent|mixed)." >&2
-    echo "Usage: $0 [SAVE_DIR] [CHARACTER=ironclad|silent|mixed] [EXTRA_ARGS]" >&2
+    echo "ERROR: Invalid CHARACTER='${CHARACTER}' (expected ironclad|silent|fool|mixed|mixed_all)." >&2
+    echo "Usage: $0 [SAVE_DIR] [CHARACTER=ironclad|silent|fool|mixed|mixed_all] [EXTRA_ARGS...]" >&2
     exit 1
     ;;
 esac
@@ -37,7 +38,7 @@ exec "${TORCHRUN}" \
   --node_rank="${NODE_RANK}" \
   --master_addr="${MASTER_ADDR}" \
   --master_port="${MASTER_PORT}" \
-  python/sts2/train/ppo.py \
+  -m sts2.train.ppo \
   --preset v3_d384 \
   --character "${CHARACTER}" \
   --n-envs 128 --rollout-steps 128 --no-async-rollout \
@@ -58,8 +59,9 @@ exec "${TORCHRUN}" \
   --ent-coef-macro 0.015 --ent-coef-combat 0.003 --ent-min-scale 0.25 \
   --aux-hp-coef 0.25 --priv-dropout 0.50 \
   --combat-practice-prob 0.50 \
-  --eval-every-updates 50 --eval-episodes 256 --eval-envs 8 --eval-seed 990001 \
-  --save-every-updates 200 --log-every-updates 5 \
+  --lethal-assist-prob 0.50 --lethal-max-expansions 128 \
+  --eval-every-updates 50 --eval-episodes 512 --eval-envs 16 --eval-seed 990001 \
+  --save-every-updates 500 --log-every-updates 5 \
   --seed 901 \
   --save-dir "${SAVE_DIR}" --resume auto \
-  ${EXTRA_ARGS}
+  "$@"

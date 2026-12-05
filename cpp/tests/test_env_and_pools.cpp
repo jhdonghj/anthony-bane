@@ -224,24 +224,8 @@ static void test_two_ring_pool_fifo_and_failure_sampling() {
           "3. Two-ring SnapshotPoolV3 FIFO anti-fossilization & smoothed 50% failure sampling");
 }
 
-static void test_fail_seed_and_card_ban() {
-    // 4a. FailedSeedPoolV3: dedup, FIFO cap, win-eviction, max_uses eviction
-    FailedSeedPoolV3 fp;
-    fp.push(101ULL);
-    fp.push(101ULL); // dedup
-    fp.push(202ULL);
-    bool basic_ok = (fp.count == 2);
-    fp.on_replay_result(101ULL, /*won=*/true, /*max_uses=*/3);
-    bool win_evict_ok = (fp.count == 1 && fp.solved_total == 1 && fp.entries[0].seed == 202ULL);
-    fp.on_replay_result(202ULL, false, 3);
-    fp.on_replay_result(202ULL, false, 3);
-    bool uses2_ok = (fp.count == 1 && fp.evicted_total == 0);
-    fp.on_replay_result(202ULL, false, 3);
-    bool max_evict_ok = (fp.count == 0 && fp.evicted_total == 1);
-    for (uint64_t s = 1; s <= 2100; ++s) fp.push(s);
-    bool cap_ok = (fp.count == FailedSeedPoolV3::kCap);
-
-    // 4b. Card-Pool Banning: 0 banned cards across 300 rewards + 100 shops + 100 specific rewards
+static void test_card_ban() {
+    // 4a. Single-group Card-Pool Banning: 0 banned cards across 300 rewards + 100 shops + 100 specific rewards
     E2Ev3VectorEnv* v = e2e_v3_vec_create(2, 55555ULL, 10, 1, 0);
     e2e_v3_vec_set_character(v, 1); // Silent
     const int32_t bans[6] = {
@@ -274,7 +258,7 @@ static void test_fail_seed_and_card_ban() {
             if (is_card_banned(r, r.card_offers[i].id)) ban_zero_leaks = false;
         }
     }
-    // 4c. Multi-Group Card-Pool Banning: samples across 2 disjoint groups and leaks 0 cards from active group
+    // 4b. Multi-Group Card-Pool Banning: samples across 2 disjoint groups and leaks 0 cards from active group
     const int32_t flat_groups[5] = {
         static_cast<int32_t>(CardId::FOOTWORK),
         static_cast<int32_t>(CardId::BACKFLIP),
@@ -308,7 +292,7 @@ static void test_fail_seed_and_card_ban() {
     bool unban_ok = (v->envs[0].ban_count == 0);
     e2e_v3_vec_destroy(v);
 
-    // 4d. Fool Multi-Group Card-Pool Banning zero-leak across rewards/shops/specific rewards
+    // 4c. Fool Multi-Group Card-Pool Banning zero-leak across rewards/shops/specific rewards
     E2Ev3VectorEnv* vf = e2e_v3_vec_create(2, 66666ULL, 10, 1, 0);
     e2e_v3_vec_set_character(vf, 3); // Fool
     const int32_t fool_flat[4] = {
@@ -336,15 +320,15 @@ static void test_fail_seed_and_card_ban() {
     }
     e2e_v3_vec_destroy(vf);
 
-    check(basic_ok && win_evict_ok && uses2_ok && max_evict_ok && cap_ok && ban_zero_leaks && multi_ok && unban_ok && fool_ban_ok,
-          "4. FailedSeedPoolV3 eviction invariants & Multi-Group Card-Pool Banning (Silent+Fool) zero-leak");
+    check(ban_zero_leaks && multi_ok && unban_ok && fool_ban_ok,
+          "4. Multi-Group Card-Pool Banning (Silent+Fool) zero-leak across rewards/shops");
 }
 
 int main() {
     test_post_combat_map_and_event();
     test_passive_pools_and_doubleboss();
     test_two_ring_pool_fifo_and_failure_sampling();
-    test_fail_seed_and_card_ban();
+    test_card_ban();
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

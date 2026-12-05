@@ -64,10 +64,6 @@ def bind_e2e_v3_api(lib: ctypes.CDLL) -> None:
         lib.e2e_v3_vec_set_dense_reward.argtypes = [vp, i32]
         lib.e2e_v3_vec_set_dense_reward.restype = None
 
-    if hasattr(lib, "e2e_v3_vec_set_fail_seed_replay"):
-        lib.e2e_v3_vec_set_fail_seed_replay.argtypes = [vp, f32, i32]
-        lib.e2e_v3_vec_set_fail_seed_replay.restype = None
-
     if hasattr(lib, "e2e_v3_vec_set_card_ban"):
         lib.e2e_v3_vec_set_card_ban.argtypes = [vp, f32, i32_p, i32]
         lib.e2e_v3_vec_set_card_ban.restype = None
@@ -75,10 +71,6 @@ def bind_e2e_v3_api(lib: ctypes.CDLL) -> None:
     if hasattr(lib, "e2e_v3_vec_set_card_ban_groups"):
         lib.e2e_v3_vec_set_card_ban_groups.argtypes = [vp, f32, i32_p, i32_p, i32]
         lib.e2e_v3_vec_set_card_ban_groups.restype = None
-
-    if hasattr(lib, "e2e_v3_get_replay_stats"):
-        lib.e2e_v3_get_replay_stats.argtypes = [vp, i32_p, i32_p, i32_p]
-        lib.e2e_v3_get_replay_stats.restype = None
 
     lib.e2e_v3_vec_reset_all.argtypes = [vp, u64]
     lib.e2e_v3_vec_reset_all.restype = None
@@ -595,13 +587,6 @@ class E2Ev3VectorEnv:
             return
         self.lib.e2e_v3_vec_set_dense_reward(self._vec, 1 if enabled else 0)
 
-    def set_fail_seed_replay(self, prob: float, max_uses: int = 4) -> None:
-        if not hasattr(self.lib, "e2e_v3_vec_set_fail_seed_replay"):
-            if prob > 0.0:
-                raise RuntimeError("Loaded libsts2_env does not export e2e_v3_vec_set_fail_seed_replay")
-            return
-        self.lib.e2e_v3_vec_set_fail_seed_replay(self._vec, float(prob), int(max_uses))
-
     def set_card_ban(self, prob: float, card_ids: list[int] | tuple[int, ...] = ()) -> None:
         if not hasattr(self.lib, "e2e_v3_vec_set_card_ban"):
             if prob > 0.0:
@@ -627,15 +612,6 @@ class E2Ev3VectorEnv:
             self.lib.e2e_v3_vec_set_card_ban_groups(self._vec, float(prob), f_arr, s_arr, len(sizes))
         else:
             self.lib.e2e_v3_vec_set_card_ban_groups(self._vec, float(prob), None, None, 0)
-
-    def get_replay_stats(self) -> tuple[int, int, int]:
-        if not hasattr(self.lib, "e2e_v3_get_replay_stats"):
-            return (0, 0, 0)
-        sz = ctypes.c_int32(0)
-        sol = ctypes.c_int32(0)
-        ev = ctypes.c_int32(0)
-        self.lib.e2e_v3_get_replay_stats(self._vec, ctypes.byref(sz), ctypes.byref(sol), ctypes.byref(ev))
-        return (int(sz.value), int(sol.value), int(ev.value))
 
     def set_character(self, character: str) -> None:
         if character not in CHARACTER_MODE_MAP:

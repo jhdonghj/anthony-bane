@@ -137,7 +137,7 @@ def mcnemar_p(b: int, c: int) -> float:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", type=str, required=True)
-    ap.add_argument("--arms", type=str, default="G0,L0_lethal,L4_sel2,L4_sel5,L4_hptb015,L4_hptb025,L4_deep")
+    ap.add_argument("--arms", type=str, default="G0,L0_lethal,L4_vwin_noleth")
     ap.add_argument("--base-seeds", type=str, default="1100001,2100001")
     ap.add_argument("--eps-per-seed", type=int, default=512)
     ap.add_argument("--n-gpus", type=int, default=1)

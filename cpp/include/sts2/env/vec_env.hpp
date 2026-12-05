@@ -75,73 +75,6 @@ struct SnapshotPoolV3 {
     }
 };
 
-struct FailedSeedEntry {
-    uint64_t seed = 0;
-    uint8_t  uses = 0;
-};
-
-struct FailedSeedPoolV3 {
-    static constexpr int kCap = 2048;
-    std::vector<FailedSeedEntry> entries;
-    int count = 0;
-    int cursor = 0;
-    int32_t solved_total = 0;
-    int32_t evicted_total = 0;
-
-    FailedSeedPoolV3() { entries.resize(kCap); }
-
-    void clear() {
-        count = 0;
-        cursor = 0;
-        solved_total = 0;
-        evicted_total = 0;
-    }
-
-    void push(uint64_t seed) {
-        if (seed == 0) return;
-        for (int i = 0; i < count; ++i) {
-            if (entries[i].seed == seed) {
-                entries[i].uses = 0;
-                return;
-            }
-        }
-        if (count < kCap) {
-            entries[count++] = {seed, 0};
-            return;
-        }
-        entries[cursor] = {seed, 0};
-        cursor = (cursor + 1) % kCap;
-    }
-
-    void on_replay_result(uint64_t seed, bool won, int max_uses) {
-        for (int i = 0; i < count; ++i) {
-            if (entries[i].seed == seed) {
-                if (won) {
-                    solved_total++;
-                    entries[i] = entries[count - 1];
-                    count--;
-                    if (count == 0 || cursor >= count) cursor = 0;
-                } else {
-                    entries[i].uses++;
-                    if (max_uses > 0 && static_cast<int>(entries[i].uses) >= max_uses) {
-                        evicted_total++;
-                        entries[i] = entries[count - 1];
-                        count--;
-                        if (count == 0 || cursor >= count) cursor = 0;
-                    }
-                }
-                return;
-            }
-        }
-    }
-
-    uint64_t sample(uint64_t sd) const noexcept {
-        if (count <= 0) return 0;
-        const uint64_t h = sd ^ 0xA24BAED4963EE407ULL;
-        return entries[static_cast<int>(h % static_cast<uint64_t>(count))].seed;
-    }
-};
-
 struct E2Ev3VectorEnv {
     std::vector<RunState> envs;
     std::vector<RunState> post_combat_states;
@@ -165,11 +98,6 @@ struct E2Ev3VectorEnv {
     std::vector<int8_t>   harvest_pool;
     std::vector<uint8_t>  harvest_is_fail;
 
-    std::vector<uint64_t> cur_run_seed;
-    std::vector<uint8_t>  cur_run_is_fail_replay;
-    std::vector<uint8_t>  fail_seed_event; // 0=none, 1=push_new_fail, 2=replay_won, 3=replay_lost
-    std::vector<uint64_t> fail_seed_val;
-
     std::vector<uint8_t>  combat_lethal_active;
     std::vector<uint8_t>  last_lethal_overridden;
     std::vector<uint8_t>  last_lethal_found;
@@ -178,16 +106,12 @@ struct E2Ev3VectorEnv {
     uint8_t ascension = 10;
     uint8_t auto_reset = 1;
     uint8_t emit_priv = 1;
-    uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed
+    uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed(IC+Sil), 3=Fool, 4=MixedAll
     uint8_t dense_reward_shaping = 0;
     float   warmup_inject_prob = 0.0f;
     float   combat_practice_prob = 0.50f;
     float   lethal_assist_prob = 0.0f;
     int32_t lethal_max_expansions = 128;
-
-    float   fail_seed_replay_prob = 0.0f;
-    int32_t fail_seed_max_uses = 4;
-    FailedSeedPoolV3 failed_seeds;
 
     static constexpr int MAX_BAN_GROUPS = 8;
     float   card_ban_prob = 0.0f;
