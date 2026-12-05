@@ -399,7 +399,8 @@ public sealed class AdvisorOverlay
     {
         _mctsSims = _mctsSims switch
         {
-            0 => 32,
+            0 => 16,
+            16 => 32,
             32 => 64,
             _ => 0,
         };
@@ -472,7 +473,7 @@ public sealed class AdvisorOverlay
         if (_hlBtn != null)
             _hlBtn.Text = _highlighter.Enabled ? E2Ev3Loc.T("高亮:开", "HL:On") : E2Ev3Loc.T("高亮:关", "HL:Off");
         if (_mctsBtn != null)
-            _mctsBtn.Text = _mctsSims > 0 ? $"MCTS:{_mctsSims}" : E2Ev3Loc.T("纯策略", "Policy");
+            _mctsBtn.Text = _mctsSims > 0 ? $"MCTS:8x{_mctsSims}" : E2Ev3Loc.T("纯策略", "Policy");
         if (_expandBtn != null)
             _expandBtn.Text = _expanded ? E2Ev3Loc.T("-精简", "-Top3") : E2Ev3Loc.T("+全部", "+All");
 
