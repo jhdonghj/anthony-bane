@@ -533,17 +533,44 @@ public static unsafe partial class E2Ev3ModAdvisor
                 modeTag = isLethalShortcut
                     ? E2Ev3Loc.T("战斗 · 必杀解", "Combat · Lethal")
                     : E2Ev3Loc.T($"战斗 MCTS({simsRun})", $"Combat MCTS({simsRun})");
+                static bool IsLiveCardActionPlayable(int actId, CardModel? cRef, Creature? tRef)
+                {
+                    if (actId < 1 || actId > 60) return true;
+                    if (cRef == null) return false;
+                    try
+                    {
+                        if (!cRef.CanPlay()) return false;
+                        if (cRef.TargetType == TargetType.AnyEnemy && (tRef == null || !tRef.IsAlive || !cRef.CanPlayTargeting(tRef)))
+                            return false;
+                    }
+                    catch { return false; }
+                    return true;
+                }
+
                 float totV = 0f;
                 for (int a = 0; a < 112; a++) totV += snapVisits[a];
+                var seenActs = new HashSet<int>();
                 for (int a = 0; a < 112; a++)
                 {
                     if (snapVisits[a] <= 0f) continue;
                     string lbl = DescribeCombatAct(a, me, out CardModel? cRef, out Creature? tRef, out int pSlot);
+                    if (!IsLiveCardActionPlayable(a, cRef, tRef)) continue;
+                    seenActs.Add(a);
                     ranked.Add(new RankedOption(
                         $"{lbl} [Q={snapQ[a]:P1}, N={(int)snapVisits[a]}]",
                         snapVisits[a] + (a == bestAct ? 1e6f : 0f),
                         totV > 0 ? snapVisits[a] / totV : 0f,
                         Card: cRef, Target: tRef, EnvActId: a, IsSkipOrDone: a == 0, PotionSlot: pSlot));
+                }
+                // Append any unvisited live-legal policy candidates (including End Turn) as safety fallback so AutoPlay never stalls
+                for (int k = 0; k < Math.Min(nc, 64); k++)
+                {
+                    int act = _candActs[k];
+                    if (seenActs.Contains(act)) continue;
+                    string lbl = DescribeCombatAct(act, me, out CardModel? cRef, out Creature? tRef, out int pSlot);
+                    if (!IsLiveCardActionPlayable(act, cRef, tRef)) continue;
+                    seenActs.Add(act);
+                    ranked.Add(new RankedOption(lbl, -1000f + _candLogits[k], 0.001f, Card: cRef, Target: tRef, EnvActId: act, IsSkipOrDone: act == 0, PotionSlot: pSlot));
                 }
             }
             else
@@ -558,6 +585,17 @@ public static unsafe partial class E2Ev3ModAdvisor
             {
                 int act = _candActs[k];
                 string lbl = DescribeCombatAct(act, me, out CardModel? cRef, out Creature? tRef, out int pSlot);
+                if (act >= 1 && act <= 60)
+                {
+                    if (cRef == null) continue;
+                    try
+                    {
+                        if (!cRef.CanPlay()) continue;
+                        if (cRef.TargetType == TargetType.AnyEnemy && (tRef == null || !tRef.IsAlive || !cRef.CanPlayTargeting(tRef)))
+                            continue;
+                    }
+                    catch { continue; }
+                }
                 ranked.Add(new RankedOption(lbl, _candLogits[k], _candProbs[k], Card: cRef, Target: tRef, EnvActId: act, IsSkipOrDone: act == 0, PotionSlot: pSlot));
             }
         }

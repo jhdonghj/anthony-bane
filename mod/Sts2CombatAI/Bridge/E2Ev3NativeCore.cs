@@ -776,9 +776,9 @@ public static unsafe partial class E2Ev3ModAdvisor
 
     // Split local card energy cost modifiers cleanly into CF_FREE_TURN / CF_FREE_COMBAT / cost_override / cost_delta_until_played,
     // leaving EndOfCombat relative deltas (AddThisCombat: BansheesCry/Melancholy/Transfigure) to LiveNecroExtra.*_cost_delta_combat
-    // and leaving cost_override = -1 for unmodified cards so global modifiers (Corruption/FreeAttack/BrilliantScarf/Stomp/FranticEscape/Tangled/SpikedGauntlets)
+    // and leaving cost_override = -1 for unmodified cards so global modifiers (Corruption/FreeAttack/BrilliantScarf/Stomp/Pinpoint/FranticEscape/Tangled/SpikedGauntlets)
     // are computed natively in cards_ironclad.hpp:get_card_cost_fast with ZERO double-counting!
-    static void FillCardCostAndFlags(CardModel c, ref byte flags, out sbyte costOverride, out sbyte costDelta, bool isConfused = false, int attacksPlayedTurn = 0)
+    static void FillCardCostAndFlags(CardModel c, ref byte flags, out sbyte costOverride, out sbyte costDelta, bool isConfused = false, int attacksPlayedTurn = 0, int skillsPlayedTurn = 0)
     {
         costOverride = -1;
         costDelta = 0;
@@ -794,10 +794,12 @@ public static unsafe partial class E2Ev3ModAdvisor
                 if (localC == 0 && baseC > 0) flags |= (1 << 5);
                 return;
             }
-            if (c.Id.Entry == "STOMP")
+            if (c.Id.Entry is "STOMP" or "PINPOINT")
             {
-                // STOMP implements -attacks_played_turn as an EndOfTurn local modifier, while cards_ironclad.hpp
-                // ALREADY subtracts attacks_played_turn! Evaluate full modifier list chronologically and align C++ cost!
+                // STOMP (-attacks_played_turn) and PINPOINT (-skills_played_turn) implement their per-turn discount as
+                // EndOfTurn local modifiers in sts2.dll, while cards_ironclad.hpp:get_card_cost_fast ALREADY subtracts
+                // attacks_played_turn / skills_played_turn! Evaluate full modifier list chronologically and align C++ cost!
+                int turnDiscountCnt = c.Id.Entry == "STOMP" ? attacksPlayedTurn : skillsPlayedTurn;
                 if (LocalCostModsField?.GetValue(c.EnergyCost) is List<LocalCostModifier> smods && smods.Count > 0)
                 {
                     int EvalStompFull(LocalCostModifierExpiration drop)
@@ -817,8 +819,8 @@ public static unsafe partial class E2Ev3ModAdvisor
                         else flags |= (1 << 6);
                         return;
                     }
-                    int expectedNextStompC = Math.Max(0, nextTurn - attacksPlayedTurn);
-                    if (localC == 0 && expectedNextStompC > 0)
+                    int expectedNextC = Math.Max(0, nextTurn - turnDiscountCnt);
+                    if (localC == 0 && expectedNextC > 0)
                     {
                         flags |= (1 << 5); // CF_FREE_TURN
                         if (permBase != baseC) costOverride = (sbyte)Math.Clamp(permBase, 0, 10);
@@ -827,7 +829,7 @@ public static unsafe partial class E2Ev3ModAdvisor
                         return;
                     }
                     if (permBase != baseC) costOverride = (sbyte)Math.Clamp(permBase, 0, 10);
-                    int expectedUnclamped = permBase + combatDelta - attacksPlayedTurn;
+                    int expectedUnclamped = permBase + combatDelta - turnDiscountCnt;
                     if (Math.Max(0, expectedUnclamped) != localC)
                     {
                         costDelta = (sbyte)Math.Clamp(localC - expectedUnclamped, -120, 120);
@@ -1891,6 +1893,7 @@ public static unsafe partial class E2Ev3ModAdvisor
 
         bool isConfused = PowAmt(me.Creature, "CONFUSED_POWER") > 0;
         int apTurn = d.attacks_played_turn;
+        int spTurn = d.skills_played_turn;
         handList.Clear();
         int hc = 0;
         foreach (var c in pcs.Hand.Cards)
@@ -1899,7 +1902,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             handList.Add(c);
             d.hand_ids[hc] = (ushort)CardIdOf(c);
             byte fl = CardFlagsOf(c);
-            FillCardCostAndFlags(c, ref fl, out sbyte cOv, out sbyte cDel, isConfused, apTurn);
+            FillCardCostAndFlags(c, ref fl, out sbyte cOv, out sbyte cDel, isConfused, apTurn, spTurn);
             d.hand_flags[hc] = fl;
             d.hand_cost_override[hc] = cOv;
             ext.hand_cost_delta[hc] = cDel;
@@ -1916,7 +1919,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             if (dc >= 80) break;
             d.draw_ids[dc] = (ushort)CardIdOf(c);
             byte fl = CardFlagsOf(c);
-            FillCardCostAndFlags(c, ref fl, out sbyte cOv, out sbyte cDel, isConfused, apTurn);
+            FillCardCostAndFlags(c, ref fl, out sbyte cOv, out sbyte cDel, isConfused, apTurn, spTurn);
             d.draw_flags[dc] = fl;
             d.draw_cost[dc] = cOv;
             ext.draw_cost_delta[dc] = cDel;
@@ -1933,7 +1936,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             if (disc >= 80) break;
             d.discard_ids[disc] = (ushort)CardIdOf(c);
             byte fl = CardFlagsOf(c);
-            FillCardCostAndFlags(c, ref fl, out sbyte cOv, out sbyte cDel, isConfused, apTurn);
+            FillCardCostAndFlags(c, ref fl, out sbyte cOv, out sbyte cDel, isConfused, apTurn, spTurn);
             d.discard_flags[disc] = fl;
             d.discard_cost[disc] = cOv;
             ext.discard_cost_delta[disc] = cDel;
