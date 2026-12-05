@@ -13,7 +13,7 @@ An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack fo
 - **Verified Real-Game Performance (`sts2.dll v0.114.0`, Ascension 10, Strict No-S/L, Pure Policy `mctsSims=0`)**:
   - **Ironclad**: **80.00% win rate** (`99.72%` lockstep combat parity, `100.00%` action mapping).
   - **The Silent**: **89.00% win rate** (100 real full runs, 95% Wilson CI `[81.4%, 93.8%]`, Act 2+ `96.0%`, Act 3+ `95.0%`, Act 3 Boss conversion `93.7%`, avg floor `47.36/49`, `99.20%` lockstep combat parity, `100.00%` action mapping).
-  - **The Fool (Preview)**: **68.00% win rate** (100 real full runs, 95% Wilson CI `[58.3%, 76.3%]`, Act 2+ `96.0%`, Act 3+ `90.0%`, avg floor `46.43/49`, `98.25%` lockstep argmax agreement, `100.00%` action mapping).
+  - **The Fool (Preview)**: **75.00% win rate** (100 real full runs, 95% Wilson CI `[65.7%, 82.5%]`, Act 2+ `96.0%`, Act 3+ `92.0%`, Act 3 Boss conversion `81.5%`, avg floor `46.78/49`, `99.04%` PLAY/POT & `97.28%` END_TURN lockstep parity, `100.00%` action mapping).
 
 ---
 
@@ -86,7 +86,7 @@ Pretrained native STSN v25 `.bin` weights are published in [GitHub Releases](htt
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Ironclad** | A10 | **80.00%** | STSN v25 (`.bin`, `v3_d384`) | `ironclad_a10_e2e_v31_stsn25.bin` | [`v3.1-ironclad-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-ironclad-a10) |
 | **The Silent** | A10 | **89.00%** | STSN v25 (`.bin`, `v3_d384`) | `silent_a10_e2e_v31_stsn25.bin` | [`v3.1.1-silent-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.1-silent-a10) |
-| **The Fool** | A10 | **68.00%** *(preview)* | STSN v25 (`.bin`, `v3_d384`) | `fool_a10_e2e_v31_stsn25.bin` | [`v3.1-fool-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-fool-a10) |
+| **The Fool** | A10 | **75.00%** *(preview)* | STSN v25 (`.bin`, `v3_d384`) | `fool_a10_e2e_v31_stsn25.bin` | [`v3.1-fool-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-fool-a10) |
 
 To export your own PyTorch `.pt` checkpoint to the compact binary STSN v25 `.bin` format:
 

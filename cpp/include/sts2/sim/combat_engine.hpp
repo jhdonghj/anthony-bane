@@ -4008,26 +4008,32 @@ inline void finish_card_destination(CombatState& s, CardInstance c, bool should_
     }
     if (meta.type == CT_POWER) {
         // Powers leave combat piles
+    } else if (c.id == CardId::MOURNING_BLOW) {
+        // MourningBlow.cs: OnPlay calls CombatState.CreateCard<Sadness>() -> fires CardGenerated
+        // (increments sadness_generated_combat & triggers Fertilizer +1 Str), then transforms into Sadness!
+        CardInstance sad = make_generated_card(s, CardId::SADNESS, /*free_this_turn=*/false);
+        if (s.player.sadness_generated_combat < 255) s.player.sadness_generated_combat++;
+        if (s.player.fool_relic_mask & FRF_FERTILIZER) {
+            apply_power_ex(s, s.player.powers, PowerId::STRENGTH_POWER, 1, true, false, depth);
+        }
+        if (should_exhaust) {
+            exhaust_card(s, sad, false, depth);
+        } else if (put_on_draw_top && s.player.draw.count < MAX_PILE) {
+            for (int k = s.player.draw.count; k > 0; --k)
+                s.player.draw.cards[k] = s.player.draw.cards[k - 1];
+            s.player.draw.cards[0] = sad;
+            s.player.draw.count++;
+        } else {
+            if (s.player.hand.count < MAX_HAND) s.player.hand.push_back(sad);
+            else s.player.discard.push_back(sad);
+        }
     } else if (should_exhaust) {
-        // MourningBlow.cs + CardModel.cs:1394-1429: TransformIntoAfterPlay transforms into Sadness BEFORE moving to Exhaust!
-        CardInstance out_c = (c.id == CardId::MOURNING_BLOW)
-            ? make_generated_card(s, CardId::SADNESS, /*free_this_turn=*/false)
-            : c;
-        exhaust_card(s, out_c, false, depth);
+        exhaust_card(s, c, false, depth);
     } else if (put_on_draw_top && s.player.draw.count < MAX_PILE) {
-        // MourningBlow.cs:29-35 transforms into Sadness and only redirects Discard -> Hand (Rebound/Nostalgia puts transformed Sadness on top of draw!)
-        CardInstance out_c = (c.id == CardId::MOURNING_BLOW)
-            ? make_generated_card(s, CardId::SADNESS, /*free_this_turn=*/false)
-            : c;
         for (int k = s.player.draw.count; k > 0; --k)
             s.player.draw.cards[k] = s.player.draw.cards[k - 1];
-        s.player.draw.cards[0] = out_c;
+        s.player.draw.cards[0] = c;
         s.player.draw.count++;
-    } else if (c.id == CardId::MOURNING_BLOW) {
-        // MourningBlow.cs (IsLastInSeries): transforms into Sadness and redirects Discard -> Hand (no SadnessGenerated increment!)
-        CardInstance sad = make_generated_card(s, CardId::SADNESS, /*free_this_turn=*/false);
-        if (s.player.hand.count < MAX_HAND) s.player.hand.push_back(sad);
-        else s.player.discard.push_back(sad);
     } else {
         s.player.discard.push_back(c);
     }

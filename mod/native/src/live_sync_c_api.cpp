@@ -30,6 +30,9 @@ static inline uint16_t find_relic_catalog_idx_by_id(RelicId rid) noexcept {
     for (uint16_t i = 0; i < kNumSilentRelics; ++i) {
         if (kSilentRelicCatalog[i].id == rid) return static_cast<uint16_t>(kSilentRelicCatBase + i);
     }
+    for (uint16_t i = 0; i < kNumFoolRelics; ++i) {
+        if (kFoolRelicCatalog[i].id == rid) return static_cast<uint16_t>(kFoolRelicCatBase + i);
+    }
     return 0xFFFF;
 }
 
@@ -333,7 +336,9 @@ struct LiveFoolExtra {
     int16_t  orb_charges[10];
     int16_t  deck_misc[80];
     uint8_t  sadness_generated_combat;
-    uint8_t  _pad[3];
+    uint8_t  toric_turns;
+    uint8_t  automation_cards_left;
+    uint8_t  _pad0;
 };
 static_assert(sizeof(LiveFoolExtra) == 216, "LiveFoolExtra ABI size must be 216 bytes");
 
@@ -1369,6 +1374,9 @@ STS2_API void e2e_v3_set_fool_extra(RunState* r, const LiveFoolExtra* f) {
     p.wah_started_turn    = f->wah_started_turn;
     p.cho_started_turn    = f->cho_started_turn;
     p.ki_started_turn     = f->ki_started_turn;
+    p.first_wah_ordinal   = (f->wah_started_turn > 0) ? uint16_t(0xFFFF) : uint16_t(0);
+    p.first_cho_ordinal   = (f->cho_started_turn > 0) ? uint16_t(0xFFFF) : uint16_t(0);
+    p.first_ki_ordinal    = (f->ki_started_turn  > 0) ? uint16_t(0xFFFF) : uint16_t(0);
     p.fool_turn_flags     = f->fool_turn_flags;
     p.encore_played_since = f->encore_played_since;
     p.ennui_sadness_amt   = f->ennui_sadness_amt;
@@ -1397,6 +1405,14 @@ STS2_API void e2e_v3_set_fool_extra(RunState* r, const LiveFoolExtra* f) {
     }
     if (any_misc && r->phase == PHASE_DECK_SELECT && r->deck_sel_purpose != DSEL_NONE) {
         build_deck_select_groups(*r, r->deck_sel_purpose, r->deck_sel_enchant_id);
+    }
+    if (f->toric_turns > 0 || f->automation_cards_left > 0) {
+        for (int pk = 0; pk < p.powers.count; ++pk) {
+            if (f->toric_turns > 0 && p.powers.slots[pk].id == PowerId::TORIC_TOUGHNESS_POWER)
+                p.powers.slots[pk].skip_next_tick = f->toric_turns;
+            else if (f->automation_cards_left > 0 && p.powers.slots[pk].id == PowerId::AUTOMATION_POWER)
+                p.powers.slots[pk].skip_next_tick = f->automation_cards_left;
+        }
     }
 }
 

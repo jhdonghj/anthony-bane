@@ -5,7 +5,7 @@ Standalone tri-character Windows Steam MOD (`.NET 9` + Godot HUD + read-only Har
 - Verified on real **`sts2.dll v0.114.0`** Ascension 10 full runs (pure policy `mctsSims=0`, Strict No-S/L):
   - **Ironclad**: **80.00% win rate**, **99.72%** lockstep combat parity, **100.00%** action mapping.
   - **The Silent**: **89.00% win rate** (`89/100`, Act 3+ `95.0%`, avg floor `47.36/49`), **99.20%** lockstep combat parity, **100.00%** action mapping.
-  - **The Fool (Preview)**: **68.00% win rate** (`68/100`, Act 2+ `96.0%`, Act 3+ `90.0%`, avg floor `46.43/49`), **98.25%** lockstep argmax agreement, **100.00%** action mapping.
+  - **The Fool (Preview)**: **75.00% win rate** (`75/100`, Act 2+ `96.0%`, Act 3+ `92.0%`, avg floor `46.78/49`), **99.04%** PLAY/POT & **97.28%** END_TURN lockstep parity, **100.00%** action mapping.
 
 ---
 

@@ -451,7 +451,7 @@ static bool test_5_stretch_bounce_sadness_joy_mourning() {
     CHECK(step_action(s, 1 + 0 * 6), "Play DefendFool after Stretch consumed");
     CHECK(s.player.block == (cfm.base_blk + 6) * 2 + 5, "DefendFool gets base 5 block");
 
-    // MourningBlow transforms into Sadness in Hand without bumping sadness_generated_combat
+    // MourningBlow calls CombatState.CreateCard<Sadness>() -> bumps sadness_generated_combat & triggers Fertilizer!
     CombatState s_mb{};
     setup_fool_combat(
         s_mb,
@@ -459,7 +459,8 @@ static bool test_5_stretch_bounce_sadness_joy_mourning() {
         {},
         1, 100, FRF_FERTILIZER, 10, 1);
     CHECK(step_action(s_mb, 1 + 0 * 6 + 0), "Play MourningBlow");
-    CHECK(s_mb.player.sadness_generated_combat == 0, "MourningBlow transform does NOT bump sadness_generated_combat");
+    CHECK(s_mb.player.sadness_generated_combat == 1, "MourningBlow CreateCard<Sadness> bumps sadness_generated_combat");
+    CHECK(s_mb.player.powers.get(PowerId::STRENGTH_POWER) == 1, "MourningBlow triggers Fertilizer (+1 Str)");
     bool has_sad_in_hand = false;
     for (int i = 0; i < s_mb.player.hand.count; ++i) {
         if (s_mb.player.hand.cards[i].id == CardId::SADNESS) has_sad_in_hand = true;
