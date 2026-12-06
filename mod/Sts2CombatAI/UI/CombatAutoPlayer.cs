@@ -280,6 +280,7 @@ public sealed class CombatAutoPlayer
         {
             "IRONCLAD" => E2Ev3Loc.T("铁甲战士", "Ironclad"),
             "FOOL" => E2Ev3Loc.T("愚者", "Fool"),
+            "NECROBINDER" => E2Ev3Loc.T("亡灵契约师", "Necrobinder"),
             _ => E2Ev3Loc.T("静默猎手", "Silent"),
         };
         string ascTag = LoopAscension >= 0 ? $" A{LoopAscension}" : "";
@@ -1405,11 +1406,17 @@ public sealed class CombatAutoPlayer
     {
         if (opt.IsSkipOrDone)
         {
+            static NClickableControl? PickActive(object? a, object? b)
+            {
+                if (a is NClickableControl ca && GodotObject.IsInstanceValid(ca) && ca.IsVisibleInTree() && ca.IsEnabled) return ca;
+                if (b is NClickableControl cb && GodotObject.IsInstanceValid(cb) && cb.IsVisibleInTree() && cb.IsEnabled) return cb;
+                return (a as NClickableControl) ?? (b as NClickableControl);
+            }
             NClickableControl? btn = topOverlay switch
             {
-                NDeckCardSelectScreen dc => (FDeckConfirm?.GetValue(dc) as NClickableControl) ?? (FDeckClose?.GetValue(dc) as NClickableControl),
-                NDeckTransformSelectScreen dt => (FDeckTrConfirm?.GetValue(dt) as NClickableControl) ?? (FDeckTrClose?.GetValue(dt) as NClickableControl),
-                NDeckEnchantSelectScreen de => (FDeckEnchConfirm?.GetValue(de) as NClickableControl) ?? (FDeckEnchClose?.GetValue(de) as NClickableControl),
+                NDeckCardSelectScreen dc => PickActive(FDeckConfirm?.GetValue(dc), FDeckClose?.GetValue(dc)),
+                NDeckTransformSelectScreen dt => PickActive(FDeckTrConfirm?.GetValue(dt), FDeckTrClose?.GetValue(dt)),
+                NDeckEnchantSelectScreen de => PickActive(FDeckEnchConfirm?.GetValue(de), FDeckEnchClose?.GetValue(de)),
                 NDeckUpgradeSelectScreen du => FDeckUpgClose?.GetValue(du) as NClickableControl,
                 _ => null,
             };

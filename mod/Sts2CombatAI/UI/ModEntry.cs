@@ -9,7 +9,7 @@ using MegaCrit.Sts2.Core.Nodes;
 namespace Sts2CombatAI;
 
 /// <summary>
-/// Steam MOD entry point for STS2 E2E v3.1 AI Advisor (Ironclad + The Silent + The Fool).
+/// Steam MOD entry point for STS2 E2E v3.1 AI Advisor (Ironclad + The Silent + The Fool + The Necrobinder).
 /// Initializes read-only Harmony selection hooks, loads sts2_mcts.dll + STSN v25 weights,
 /// and attaches the floating HUD overlay (AdvisorOverlay) to NGame.Instance.
 /// </summary>
@@ -38,6 +38,9 @@ public static class ModEntry
             string? foolBin = Path.Combine(modDir, "fool_a10_e2e_v31_stsn25.bin");
             if (!File.Exists(foolBin)) foolBin = null;
 
+            string? necroBin = Path.Combine(modDir, "necrobinder_a10_e2e_v31_stsn25.bin");
+            if (!File.Exists(necroBin)) necroBin = null;
+
             _harmony = new Harmony("com.sts2rl.combat_ai_v31");
             E2Ev3ScreenHooks.Install(_harmony);
 
@@ -52,15 +55,15 @@ public static class ModEntry
             if (onRunReady != null)
                 _harmony.Patch(onRunReady, postfix: new HarmonyMethod(post));
 
-            if (ironcladBin != null || silentBin != null || foolBin != null)
+            if (ironcladBin != null || silentBin != null || foolBin != null || necroBin != null)
             {
                 // Default useInt8=0 (Exact FP32, ~5ms/eval, exact parity with A10 real-game benchmarks)
-                E2Ev3ModAdvisor.InitTri(ironcladBin, silentBin, foolBin, useInt8: 0);
-                GD.Print($"[Sts2CombatAI] Loaded E2E v3.1 models: Ironclad={ironcladBin ?? "none"}, Silent={silentBin ?? "none"}, Fool={foolBin ?? "none"}");
+                E2Ev3ModAdvisor.InitQuad(ironcladBin, silentBin, foolBin, necroBin, useInt8: 0);
+                GD.Print($"[Sts2CombatAI] Loaded E2E v3.1 models: Ironclad={ironcladBin ?? "none"}, Silent={silentBin ?? "none"}, Fool={foolBin ?? "none"}, Necrobinder={necroBin ?? "none"}");
             }
             else
             {
-                GD.PrintErr($"[Sts2CombatAI] No model files found in {modDir} (expected ironclad / silent / fool_a10_e2e_v31_stsn25.bin)");
+                GD.PrintErr($"[Sts2CombatAI] No model files found in {modDir} (expected ironclad / silent / fool / necrobinder_a10_e2e_v31_stsn25.bin)");
             }
 
             if (NGame.Instance != null)

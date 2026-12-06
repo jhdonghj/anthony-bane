@@ -227,6 +227,16 @@ public static unsafe partial class E2Ev3ModAdvisor
         hc.Add(cs.RoundNumber);
         hc.Add(me.Creature.CurrentHp);
         hc.Add(me.Creature.Block);
+        try
+        {
+            if (PlayerOstyProp?.GetValue(me) is Creature osty)
+            {
+                hc.Add(osty.IsAlive);
+                hc.Add(osty.CurrentHp);
+                hc.Add(osty.MaxHp);
+            }
+        }
+        catch { }
         hc.Add(me.PlayerCombatState?.Energy ?? -1);
         hc.Add(CombatManager.Instance?.History?.Entries?.Count() ?? 0);
         for (int i = 0; i < me.PotionSlots.Count; i++)
@@ -249,6 +259,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             hc.Add(en.IsAlive);
             hc.Add(en.CurrentHp);
             hc.Add(en.Block);
+            hc.Add(PowAmt(en, "DOOM_POWER"));
             hc.Add(en.Monster?.NextMove?.StateId ?? "");
         }
         return hc.ToHashCode();
@@ -1428,6 +1439,10 @@ public static unsafe partial class E2Ev3ModAdvisor
             else if (rew is CardReward or SpecialCardReward)
             {
                 ranked.Add(new RankedOption(E2Ev3Loc.T("打开选牌奖励", "Open Card Reward"), 40f, 0.8f, EnvActId: 1001, Reward: rew));
+            }
+            else if (rew.GetType().Name == "CardRemovalReward")
+            {
+                ranked.Add(new RankedOption(E2Ev3Loc.T("打开删牌奖励", "Open Card Removal"), 38f, 0.78f, EnvActId: 1003, Reward: rew));
             }
             else if (rew is PotionReward pr && pr.Potion != null)
             {

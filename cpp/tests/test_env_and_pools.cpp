@@ -320,8 +320,36 @@ static void test_card_ban() {
     }
     e2e_v3_vec_destroy(vf);
 
-    check(ban_zero_leaks && multi_ok && unban_ok && fool_ban_ok,
-          "4. Multi-Group Card-Pool Banning (Silent+Fool) zero-leak across rewards/shops");
+    // 4d. Necrobinder Multi-Group Card-Pool Banning zero-leak across rewards/shops/specific rewards
+    E2Ev3VectorEnv* vn = e2e_v3_vec_create(2, 66667ULL, 10, 1, 0);
+    e2e_v3_vec_set_character(vn, 5); // Necrobinder
+    const int32_t necro_flat[4] = {
+        static_cast<int32_t>(CardId::END_OF_DAYS),
+        static_cast<int32_t>(CardId::THE_SCYTHE),
+        static_cast<int32_t>(CardId::BANSHEES_CRY),
+        static_cast<int32_t>(CardId::CALCIFY),
+    };
+    const int32_t necro_gsz[2] = {2, 2};
+    e2e_v3_vec_set_card_ban_groups(vn, 1.0f, necro_flat, necro_gsz, 2);
+    e2e_v3_vec_reset_all(vn, 77772ULL);
+    bool necro_ban_ok = (vn->envs[0].character == CHAR_NECROBINDER && vn->envs[0].ban_count == 2);
+    RunState& rn = vn->envs[0];
+    for (int t = 0; t < 200; ++t) {
+        populate_card_reward(rn, t % 3);
+        for (int i = 0; i < rn.num_card_offers; ++i) if (is_card_banned(rn, rn.card_offers[i].id)) necro_ban_ok = false;
+    }
+    for (int t = 0; t < 60; ++t) {
+        enter_shop_room(rn);
+        for (int i = 0; i < 5; ++i) if (is_card_banned(rn, rn.shop.cards[i].id)) necro_ban_ok = false;
+    }
+    for (int t = 0; t < 60; ++t) {
+        populate_specific_card_reward(rn, static_cast<uint8_t>(2 + (t % 3)), 0, 0);
+        for (int i = 0; i < rn.num_card_offers; ++i) if (is_card_banned(rn, rn.card_offers[i].id)) necro_ban_ok = false;
+    }
+    e2e_v3_vec_destroy(vn);
+
+    check(ban_zero_leaks && multi_ok && unban_ok && fool_ban_ok && necro_ban_ok,
+          "4. Multi-Group Card-Pool Banning (Silent+Fool+Necro) zero-leak across rewards/shops");
 }
 
 int main() {

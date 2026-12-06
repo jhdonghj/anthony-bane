@@ -99,6 +99,7 @@ def run_autopsy(
             "BASH", "SHOCKWAVE", "UPPERCUT", "THUNDERCLAP", "TREMBLE", "DOMINATE",
             "ASSASSINATE", "EXPOSE",
             "WAH_TOUCH", "HOBBLING_SHOT", "UPROOT", "NAIL", "THE_EMPRESS",
+            "FEAR", "HIGH_FIVE", "PUTREFY",
         )
     }
     VULN_CIDS.discard(-1)
@@ -113,6 +114,10 @@ def run_autopsy(
             "ECSTASY", "SIMPLETON",
             "HIDDEN_ROOTS", "ALL_IS_WELL", "MYTHIC_FORM", "SONG_PATH", "VIOLENT_CHORD", "TUNE",
             "MOTIF", "LOST_LUTE", "LULLABY", "YAH",
+            "CALCIFY", "CALL_OF_THE_VOID", "COUNTDOWN", "DANSE_MACABRE", "DEMESNE",
+            "DEVOUR_LIFE", "HAUNT", "LETHALITY", "NECRO_MASTERY",
+            "NEUROSURGE", "PAGESTORM", "REAPER_FORM", "SENTRY_MODE", "SHROUD",
+            "SLEIGHT_OF_FLESH", "SPIRIT_OF_ASH", "FORBIDDEN_GRIMOIRE",
         )
     }
     KEY_POWERS.discard(-1)
@@ -569,7 +574,7 @@ def main() -> None:
     p.add_argument("--eps-per-seed", type=int, default=512)
     p.add_argument("--n-envs", type=int, default=256)
     p.add_argument("--fast", action="store_true", help="Skip detailed per-step audit")
-    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "mixed_all"], default="ironclad")
+    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "mixed_all"], default="ironclad")
     p.add_argument("--out", type=str, default="")
     args = p.parse_args()
 

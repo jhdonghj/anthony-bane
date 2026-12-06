@@ -16,16 +16,18 @@ struct LethalScoreV3 {
     int32_t value = -1000000;      // composite meta-preserving score
     int32_t max_hp_gain = 0;       // FEED fatal max HP gained
     int32_t the_hunt_gain = 0;     // THE_HUNT fatal extra Rare card rewards earned
-    int32_t showoff_gain = 0;      // SHOW_OFF fatal permanent Aim gained
+    int32_t showoff_gain = 0;      // SHOW_OFF / THE_SCYTHE permanent scaling gained
     int32_t gold_gain = 0;         // HAND_OF_GREED fatal gold earned
     int32_t goopy_gain = 0;        // GOOPY enchant permanent block increments earned
-    int32_t final_hp = -1000000;   // Exact post-combat player HP (incl. NOT_YET, FEED, BurningBlood, MeatOnTheBone)
+    int32_t grimoire_gain = 0;     // FORBIDDEN_GRIMOIRE post-combat free deck removals earned
+    int32_t final_hp = -1000000;   // Exact post-combat player HP (incl. NOT_YET, FEED, BurningBlood, MeatOnTheBone, BookRepairKnife)
     int32_t neg_self_dmg = 0;      // -(raw self damage cards / HP lost)
     int32_t neg_depth = 0;         // Prefer shorter clean lethal sequence on exact tie
 
     inline bool better_than(const LethalScoreV3& o) const noexcept {
         if (value != o.value) return value > o.value;
         if (the_hunt_gain != o.the_hunt_gain) return the_hunt_gain > o.the_hunt_gain;
+        if (grimoire_gain != o.grimoire_gain) return grimoire_gain > o.grimoire_gain;
         if (max_hp_gain != o.max_hp_gain) return max_hp_gain > o.max_hp_gain;
         if (showoff_gain != o.showoff_gain) return showoff_gain > o.showoff_gain;
         if (gold_gain != o.gold_gain) return gold_gain > o.gold_gain;
@@ -56,7 +58,7 @@ inline int32_t sum_showoff_misc(const CombatState& cs) noexcept {
     int32_t tot = 0;
     auto scan = [&](const auto& pile) {
         for (int i = 0; i < pile.count; ++i) {
-            if (pile.cards[i].id == CardId::SHOW_OFF) tot += pile.cards[i].misc;
+            if (pile.cards[i].id == CardId::SHOW_OFF || pile.cards[i].id == CardId::THE_SCYTHE) tot += pile.cards[i].misc;
         }
     };
     scan(cs.player.hand); scan(cs.player.draw); scan(cs.player.discard); scan(cs.player.exhaust);
@@ -76,7 +78,8 @@ inline bool is_vuln_card(CardId cid) noexcept {
            cid == CardId::SQUASH || cid == CardId::BREAK_ID || cid == CardId::ASSASSINATE ||
            cid == CardId::EXPOSE ||
            cid == CardId::WAH_TOUCH || cid == CardId::HOBBLING_SHOT || cid == CardId::UPROOT ||
-           cid == CardId::NAIL || cid == CardId::THE_EMPRESS;
+           cid == CardId::NAIL || cid == CardId::THE_EMPRESS ||
+           cid == CardId::FEAR || cid == CardId::HIGH_FIVE || cid == CardId::PUTREFY;
 }
 
 inline bool is_vuln_payoff_card(CardId cid) noexcept {
@@ -91,9 +94,11 @@ inline int lethal_move_priority(const CombatState& s, int hand_idx) noexcept {
     if (c.id == CardId::BLOODLETTING || c.id == CardId::LUMINESCE || c.id == CardId::PRODUCTION || c.id == CardId::FORGOTTEN_RITUAL ||
         c.id == CardId::ADRENALINE || c.id == CardId::TACTICIAN ||
         c.id == CardId::JOY || c.id == CardId::THE_EMPEROR || c.id == CardId::EPIC_RETRIEVAL ||
-        c.id == CardId::RECALL || c.id == CardId::UPROOT || c.id == CardId::WREST || c.id == CardId::BOW_SMACK) return 90;
-    if (c.id == CardId::FEED || c.id == CardId::THE_HUNT || c.id == CardId::HAND_OF_GREED || c.id == CardId::SHOW_OFF) return 85;
-    if (is_vuln_card(c.id)) return 80;
+        c.id == CardId::RECALL || c.id == CardId::UPROOT || c.id == CardId::WREST || c.id == CardId::BOW_SMACK ||
+        c.id == CardId::WISP || c.id == CardId::BORROWED_TIME || c.id == CardId::NEUROSURGE) return 90;
+    if (c.id == CardId::FEED || c.id == CardId::THE_HUNT || c.id == CardId::HAND_OF_GREED ||
+        c.id == CardId::SHOW_OFF || c.id == CardId::THE_SCYTHE || c.id == CardId::FORBIDDEN_GRIMOIRE) return 85;
+    if (is_vuln_card(c.id) || c.id == CardId::DEBILITATE) return 80;
     if (ct == CT_POWER) return 75;
     if (c.enchant_id == static_cast<uint8_t>(EnchantId::GOOPY)) return 74;
     if (c.id == CardId::ONE_TWO_PUNCH || c.id == CardId::RAGE || c.id == CardId::APOTHEOSIS ||
@@ -102,7 +107,14 @@ inline int lethal_move_priority(const CombatState& s, int hand_idx) noexcept {
         c.id == CardId::NOCK || c.id == CardId::QUIETUS || c.id == CardId::BRACE ||
         c.id == CardId::KI_VERSE || c.id == CardId::DISLIKE_YOU || c.id == CardId::JUDGEMENT ||
         c.id == CardId::CODA || c.id == CardId::TIMBER || c.id == CardId::HEAVY_SHOT ||
-        c.id == CardId::SKY_SHOT || c.id == CardId::DIVINE_SHOT || c.id == CardId::THE_SHOT) return 72;
+        c.id == CardId::SKY_SHOT || c.id == CardId::DIVINE_SHOT || c.id == CardId::THE_SHOT ||
+        c.id == CardId::END_OF_DAYS || c.id == CardId::TIMES_UP || c.id == CardId::BURY ||
+        c.id == CardId::REAP || c.id == CardId::BANSHEES_CRY || c.id == CardId::UNLEASH ||
+        c.id == CardId::PROTECTOR || c.id == CardId::SQUEEZE || c.id == CardId::RATTLE ||
+        c.id == CardId::HANG || c.id == CardId::VEILPIERCER ||
+        c.id == CardId::NO_ESCAPE || c.id == CardId::DEATHBRINGER || c.id == CardId::SCOURGE ||
+        c.id == CardId::REANIMATE || c.id == CardId::BODYGUARD || c.id == CardId::SPUR ||
+        c.id == CardId::PULL_AGGRO || c.id == CardId::DIRGE || c.id == CardId::AFTERLIFE) return 72;
     if (ct == CT_ATTACK) return 65;
     if (m.base_blk > 0 || m.upg_blk > 0) return 45;
     return 30;
@@ -127,15 +139,19 @@ inline int32_t solve_deterministic_lethal_1turn(
     bool has_showoff_in_hand = false;
     bool has_hog_in_hand = false;
     bool has_goopy_in_hand = false;
+    bool has_grimoire_in_hand = false;
+    bool has_doom_kill_in_hand = (root.eidolon_rem_cnt > 0);
     bool has_alchemize_in_hand = false;
     bool has_heal_in_hand = false;
     for (int h = 0; h < root.player.hand.count; ++h) {
         const CardInstance& hc = root.player.hand.cards[h];
         if (hc.id == CardId::FEED) has_feed_in_hand = true;
         if (hc.id == CardId::THE_HUNT) has_hunt_in_hand = true;
-        if (hc.id == CardId::SHOW_OFF) has_showoff_in_hand = true;
+        if (hc.id == CardId::SHOW_OFF || hc.id == CardId::THE_SCYTHE) has_showoff_in_hand = true;
         if (hc.id == CardId::HAND_OF_GREED) has_hog_in_hand = true;
         if (hc.enchant_id == static_cast<uint8_t>(EnchantId::GOOPY)) has_goopy_in_hand = true;
+        if (hc.id == CardId::FORBIDDEN_GRIMOIRE) has_grimoire_in_hand = true;
+        if (hc.id == CardId::END_OF_DAYS || hc.id == CardId::EIDOLON) has_doom_kill_in_hand = true;
         if (hc.id == CardId::ALCHEMIZE) has_alchemize_in_hand = true;
         if (hc.id == CardId::NOT_YET && root.player.hp < root.player.max_hp) has_heal_in_hand = true;
         if (can_play_card_untargeted(root, h)) any_playable = true;
@@ -146,6 +162,8 @@ inline int32_t solve_deterministic_lethal_1turn(
     // (skip on the final Act 3 Boss 2 fight where post-combat potions have no future value).
     const bool is_final_boss = (r.act >= 3 && r.current_room_type == MPT_BOSS &&
                                 (!r.map.has_second_boss || r.boss_stage >= 1));
+    const bool grimoire_useful = !is_final_boss && run_has_removable_card(r);
+    if (!grimoire_useful) has_grimoire_in_hand = false;
     if (has_alchemize_in_hand && !is_final_boss && !(root.player.relic_mask2 & RF2_SOZU)) {
         bool has_open_slot = false;
         const int n_slots = std::min<int>(root.player.potion_slots, MAX_POTIONS);
@@ -160,11 +178,22 @@ inline int32_t solve_deterministic_lethal_1turn(
     if (root.player.has_relic(RelicId::BURNING_BLOOD)) post_heal_ub += 6;
     if (root.player.relic_mask & RF_BLACK_BLOOD) post_heal_ub += 12;
     if ((root.player.relic_mask & RF_MEAT_ON_THE_BONE) && root.player.hp <= (root.player.max_hp / 2)) post_heal_ub += 12;
+    if (has_doom_kill_in_hand && (root.player.necro_relic_mask & NRF_BOOK_REPAIR_KNIFE)) {
+        int32_t non_minion_alive = 0;
+        for (int ei = 0; ei < root.num_enemies && ei < MAX_ENEMIES; ++ei) {
+            if (root.enemies[ei].alive && !(root.enemies[ei].flags & EF_REVIVING) &&
+                root.enemies[ei].powers.get(PowerId::MINION_POWER) <= 0) {
+                non_minion_alive++;
+            }
+        }
+        post_heal_ub += 3 * non_minion_alive;
+    }
     const int32_t clean_hp_target = std::min<int32_t>(root.player.max_hp, static_cast<int32_t>(root.player.hp) + post_heal_ub);
     const uint8_t root_potions_used = root.player.potions_used_combat;
     const uint16_t root_lt_flag = root.player.relic_flags & RRF_LIZARD_TAIL_USD;
     const int32_t root_max_hp = root.player.max_hp;
     const int32_t root_hunt = root.player.powers.get(PowerId::THE_HUNT_POWER);
+    const int32_t root_grimoire = root.player.powers.get(PowerId::FORBIDDEN_GRIMOIRE_POWER);
     const int32_t root_showoff_misc = has_showoff_in_hand ? sum_showoff_misc(root) : 0;
     const int32_t root_hog_gold = static_cast<int32_t>(root.hand_of_greed_gold);
     const int32_t root_goopy = has_goopy_in_hand ? sum_goopy_amt(root) : 0;
@@ -287,14 +316,16 @@ inline int32_t solve_deterministic_lethal_1turn(
                 const int32_t sd = self_dmg_cnt + (is_self_dmg_card(played_card.id) ? 1 : 0);
                 const int32_t mhp_gain = static_cast<int32_t>(nxt.player.max_hp) - root_max_hp;
                 const int32_t hunt_gain = std::max<int32_t>(0, static_cast<int32_t>(nxt.player.powers.get(PowerId::THE_HUNT_POWER)) - root_hunt);
+                const int32_t fg_gain = grimoire_useful ? std::max<int32_t>(0, static_cast<int32_t>(nxt.player.powers.get(PowerId::FORBIDDEN_GRIMOIRE_POWER)) - root_grimoire) : 0;
                 const int32_t so_gain = has_showoff_in_hand ? std::max<int32_t>(0, sum_showoff_misc(nxt) - root_showoff_misc) : 0;
                 const int32_t gold_gain = std::max<int32_t>(0, static_cast<int32_t>(nxt.hand_of_greed_gold) - root_hog_gold);
                 const int32_t goopy_gain = has_goopy_in_hand ? std::max<int32_t>(0, sum_goopy_amt(nxt) - root_goopy) : 0;
                 const int32_t fhp = static_cast<int32_t>(nxt.player.hp);
                 LethalScoreV3 sc{};
-                sc.value = fhp + 3 * mhp_gain + 15 * hunt_gain + 5 * so_gain + (gold_gain / 2) + 4 * goopy_gain;
+                sc.value = fhp + 3 * mhp_gain + 15 * hunt_gain + 12 * fg_gain + 5 * so_gain + (gold_gain / 2) + 4 * goopy_gain;
                 sc.max_hp_gain = mhp_gain;
                 sc.the_hunt_gain = hunt_gain;
+                sc.grimoire_gain = fg_gain;
                 sc.showoff_gain = so_gain;
                 sc.gold_gain = gold_gain;
                 sc.goopy_gain = goopy_gain;
@@ -310,6 +341,7 @@ inline int32_t solve_deterministic_lethal_1turn(
                     // Fast optimal early exit when no meta-reward card can improve further and 0 HP lost
                     if ((!has_feed_in_hand || mhp_gain > 0) &&
                         (!has_hunt_in_hand || hunt_gain > 0) &&
+                        (!has_grimoire_in_hand || fg_gain > 0) &&
                         (!has_showoff_in_hand || so_gain > 0) &&
                         (!has_hog_in_hand || gold_gain > 0) &&
                         (!has_goopy_in_hand || goopy_gain > 0) &&

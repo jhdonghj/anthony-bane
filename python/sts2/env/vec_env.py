@@ -106,6 +106,10 @@ def bind_e2e_v3_api(lib: ctypes.CDLL) -> None:
     lib.e2e_v3_get_pool_stats.argtypes = [vp, i32_p, i32_p]
     lib.e2e_v3_get_pool_stats.restype = None
 
+    if hasattr(lib, "e2e_v3_vec_get_mcts_meta"):
+        lib.e2e_v3_vec_get_mcts_meta.argtypes = [vp, u8_p, u8_p, u8_p, u8_p]
+        lib.e2e_v3_vec_get_mcts_meta.restype = None
+
     lib.e2e_v3_test_setup_combat_with_powers.argtypes = [vp, i32, i32]
     lib.e2e_v3_test_reverse_hand.argtypes = [vp, i32]
     lib.e2e_v3_test_reverse_enemies.argtypes = [vp, i32]
@@ -129,6 +133,7 @@ CHARACTER_MODE_MAP: dict[str, int] = {
     "mixed": 2,
     "fool": 3,
     "mixed_all": 4,
+    "necrobinder": 5,
 }
 
 CHARACTER_MEMBER_SETS: dict[str, frozenset[str]] = {
@@ -136,7 +141,8 @@ CHARACTER_MEMBER_SETS: dict[str, frozenset[str]] = {
     "silent": frozenset({"silent"}),
     "mixed": frozenset({"ironclad", "silent"}),
     "fool": frozenset({"fool"}),
-    "mixed_all": frozenset({"ironclad", "silent", "fool"}),
+    "necrobinder": frozenset({"necrobinder"}),
+    "mixed_all": frozenset({"ironclad", "silent", "fool", "necrobinder"}),
 }
 
 
@@ -745,6 +751,22 @@ class E2Ev3VectorEnv:
         f4 = (ctypes.c_int32 * 4)()
         self.lib.e2e_v3_get_pool_stats(self._vec, c4, f4)
         return [int(c4[i]) for i in range(4)], [int(f4[i]) for i in range(4)]
+
+    def get_mcts_meta(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        if not hasattr(self, "_mcts_is_fc"):
+            u8_p = ctypes.POINTER(ctypes.c_uint8)
+            self._mcts_is_fc = np.zeros(self.n_envs, dtype=np.uint8)
+            self._mcts_nleg = np.zeros(self.n_envs, dtype=np.uint8)
+            self._mcts_act = np.zeros(self.n_envs, dtype=np.uint8)
+            self._mcts_rk = np.zeros(self.n_envs, dtype=np.uint8)
+            self._p_mcts_meta = (
+                self._mcts_is_fc.ctypes.data_as(u8_p),
+                self._mcts_nleg.ctypes.data_as(u8_p),
+                self._mcts_act.ctypes.data_as(u8_p),
+                self._mcts_rk.ctypes.data_as(u8_p),
+            )
+        self.lib.e2e_v3_vec_get_mcts_meta(self._vec, *self._p_mcts_meta)
+        return self._mcts_is_fc, self._mcts_nleg, self._mcts_act, self._mcts_rk
 
     def close(self) -> None:
         if getattr(self, "_vec", None):

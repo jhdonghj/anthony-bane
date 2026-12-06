@@ -102,6 +102,7 @@ class MicroPlayTracker:
                 "BASH", "SHOCKWAVE", "UPPERCUT", "THUNDERCLAP", "TREMBLE", "DOMINATE",
                 "ASSASSINATE", "EXPOSE",
                 "WAH_TOUCH", "HOBBLING_SHOT", "UPROOT", "NAIL", "THE_EMPRESS",
+                "FEAR", "HIGH_FIVE", "PUTREFY",
             )
         }
         self.VULN_CIDS.discard(-1)
@@ -116,6 +117,10 @@ class MicroPlayTracker:
                 "ECSTASY", "SIMPLETON",
                 "HIDDEN_ROOTS", "ALL_IS_WELL", "MYTHIC_FORM", "SONG_PATH", "VIOLENT_CHORD", "TUNE",
                 "MOTIF", "LOST_LUTE", "LULLABY", "YAH",
+                "CALCIFY", "CALL_OF_THE_VOID", "COUNTDOWN", "DANSE_MACABRE", "DEMESNE",
+                "DEVOUR_LIFE", "HAUNT", "LETHALITY", "NECRO_MASTERY",
+                "NEUROSURGE", "PAGESTORM", "REAPER_FORM", "SENTRY_MODE", "SHROUD",
+                "SLEIGHT_OF_FLESH", "SPIRIT_OF_ASH", "FORBIDDEN_GRIMOIRE",
             )
         }
         self.KEY_POWERS.discard(-1)
@@ -1180,7 +1185,7 @@ def main() -> None:
     p.add_argument("--eps-per-seed", type=int, default=512)
     p.add_argument("--n-envs", type=int, default=256)
     p.add_argument("--ascension", type=int, default=10)
-    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "mixed_all"], default="ironclad")
+    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "mixed_all"], default="ironclad")
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--out-json", default="")
     p.add_argument("--name", default="")

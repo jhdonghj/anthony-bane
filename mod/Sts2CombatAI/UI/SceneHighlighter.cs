@@ -18,6 +18,7 @@ using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Events;
 using MegaCrit.Sts2.Core.Nodes.Events.Custom;
 using MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere;
+using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Potions;
 using MegaCrit.Sts2.Core.Nodes.Relics;
 using MegaCrit.Sts2.Core.Nodes.RestSite;
@@ -1026,6 +1027,10 @@ public sealed class SceneHighlighter
 
     static Control? PickVisibleBtn(params Control?[] btns)
     {
+        foreach (var b in btns)
+            if (b != null && GodotObject.IsInstanceValid(b) && b.IsVisibleInTree() &&
+                (b is not NClickableControl cc || cc.IsEnabled))
+                return b;
         foreach (var b in btns)
             if (b != null && GodotObject.IsInstanceValid(b) && b.IsVisibleInTree()) return b;
         return null;

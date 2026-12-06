@@ -103,7 +103,10 @@ inline void encode_privileged_state(
                     c.id == CardId::DEEP_STRETCH || c.id == CardId::TRICK_SHOT ||
                     c.id == CardId::JOY || c.id == CardId::WHEEL_OF_FORTUNE ||
                     c.id == CardId::THE_HIGH_PRIESTESS || c.id == CardId::THE_HERMIT ||
-                    c.id == CardId::THE_SUN || c.id == CardId::STEADY_CADENCE) {
+                    c.id == CardId::THE_SUN || c.id == CardId::STEADY_CADENCE ||
+                    c.id == CardId::SOUL || c.id == CardId::PARSE ||
+                    c.id == CardId::SCOURGE || c.id == CardId::FETCH ||
+                    c.id == CardId::NEUROSURGE) {
                     top5_draw++;
                 }
             }

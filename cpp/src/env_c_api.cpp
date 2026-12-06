@@ -28,14 +28,24 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
     using namespace sts2;
     if (c.done || c.choice.mode != CHOICE_NONE || c.player.hand.count <= 0) return false;
     int32_t total_ehp = 0;
+    int32_t max_enemy_doom = 0;
+    int32_t max_enemy_hang = 0;
+    int32_t sum_enemy_doom = 0;
     bool any_vuln = false;
     bool any_dislike = false;
+    bool any_debilitate = false;
     for (int e = 0; e < c.num_enemies && e < MAX_ENEMIES; ++e) {
         const EnemyState& en = c.enemies[e];
         if (!en.alive || (en.flags & EF_REVIVING)) continue;
         total_ehp += static_cast<int32_t>(en.hp) + static_cast<int32_t>(en.block);
         if (en.powers.get(PowerId::VULNERABLE_POWER) > 0) any_vuln = true;
         if (en.powers.get(PowerId::DISLIKE_YOU_POWER) > 0) any_dislike = true;
+        if (en.powers.get(PowerId::DEBILITATE_POWER) > 0) any_debilitate = true;
+        int32_t eh = std::max<int32_t>(0, static_cast<int32_t>(en.powers.get(PowerId::HANG_POWER)));
+        if (eh > max_enemy_hang) max_enemy_hang = eh;
+        int32_t ed = std::max<int32_t>(0, static_cast<int32_t>(en.powers.get(PowerId::DOOM_POWER)));
+        if (ed > max_enemy_doom) max_enemy_doom = ed;
+        sum_enemy_doom += ed;
     }
     if (total_ehp <= 0) return false;
 
@@ -45,11 +55,15 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
     const int32_t quietus = std::max<int32_t>(0, c.player.powers.get(PowerId::QUIETUS_POWER));
     const int32_t honing = std::max<int32_t>(0, c.player.powers.get(PowerId::HONING_POWER));
     const int32_t serrated = std::max<int32_t>(0, c.player.powers.get(PowerId::SERRATED_ARROWS_POWER));
+    const int32_t calcify = std::max<int32_t>(0, c.player.powers.get(PowerId::CALCIFY_POWER));
+    const int32_t lethality = std::max<int32_t>(0, c.player.powers.get(PowerId::LETHALITY_POWER));
     bool any_playable = false;
     bool has_vuln_card = any_vuln;
     bool has_burst = (c.player.powers.get(PowerId::BURST_POWER) > 0 || c.player.powers.get(PowerId::KI_VERSE_POWER) > 0 ||
-                      quietus > 0 || honing > 0 || serrated > 0 || any_dislike);
+                      c.player.powers.get(PowerId::GIGANTIFICATION_POWER) > 0 || c.player.powers.get(PowerId::DOUBLE_DAMAGE_POWER) > 0 ||
+                      quietus > 0 || honing > 0 || serrated > 0 || lethality > 0 || any_dislike || any_debilitate);
     bool has_high_burst_card = false;
+    bool has_end_of_days = false;
     int32_t dmg_ub = 24; // cushion for relics/powers (Panache/LetterOpener/Tingsha/Thorns/etc.)
 
     for (int h = 0; h < c.player.hand.count; ++h) {
@@ -58,7 +72,9 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
         const CardId cid = hc.id;
         if (search::is_vuln_card(cid)) has_vuln_card = true;
         if (cid == CardId::BURST || cid == CardId::ONE_TWO_PUNCH || cid == CardId::KI_VERSE ||
-            cid == CardId::QUIETUS || cid == CardId::DISLIKE_YOU) has_burst = true;
+            cid == CardId::QUIETUS || cid == CardId::DISLIKE_YOU || cid == CardId::LETHALITY ||
+            cid == CardId::DEBILITATE) has_burst = true;
+        if (cid == CardId::END_OF_DAYS) has_end_of_days = true;
         if (cid == CardId::GRAND_FINALE || cid == CardId::FINISHER || cid == CardId::SKEWER ||
             cid == CardId::MURDER || cid == CardId::FLECHETTES || cid == CardId::OUTBREAK ||
             cid == CardId::STORM_OF_STEEL || cid == CardId::KNIFE_TRAP || cid == CardId::BLADE_DANCE ||
@@ -69,21 +85,36 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
             cid == CardId::ANGUISH || cid == CardId::TIMBER || cid == CardId::CODA ||
             cid == CardId::REPEAT_SHOT || cid == CardId::MELODIC_SHOT || cid == CardId::SKY_SHOT ||
             cid == CardId::DIVINE_SHOT || cid == CardId::THE_TOWER || cid == CardId::THE_SHOT ||
-            cid == CardId::THE_MOON || cid == CardId::CHO_CHORUS || cid == CardId::SHOW_OFF) {
+            cid == CardId::THE_MOON || cid == CardId::CHO_CHORUS || cid == CardId::SHOW_OFF ||
+            cid == CardId::END_OF_DAYS || cid == CardId::TIMES_UP || cid == CardId::BURY ||
+            cid == CardId::REAP || cid == CardId::BANSHEES_CRY || cid == CardId::ERADICATE ||
+            cid == CardId::SQUEEZE || cid == CardId::UNLEASH || cid == CardId::PROTECTOR ||
+            cid == CardId::RATTLE || cid == CardId::SOUL_STORM || cid == CardId::PULL_FROM_BELOW ||
+            cid == CardId::THE_SCYTHE || cid == CardId::HANG || cid == CardId::EIDOLON ||
+            cid == CardId::DEATH_MARCH ||
+            (c.player.powers.get(PowerId::NECRO_MASTERY_POWER) > 0 && (cid == CardId::SACRIFICE || cid == CardId::BONE_SHARDS))) {
             has_high_burst_card = true;
         }
         const CardMeta m = get_card_meta(cid);
         const CardType ct = get_effective_card_type(hc, m);
         if (ct == CT_ATTACK) {
             int32_t bd = std::max<int32_t>({static_cast<int32_t>(m.base_dmg), static_cast<int32_t>(m.upg_dmg), 12});
+            if (cid == CardId::THE_SCYTHE) bd += std::max<int32_t>(0, hc.misc);
+            if (cid == CardId::TIMES_UP) bd = std::max<int32_t>(bd, max_enemy_doom);
+            if (cid == CardId::DEATH_MARCH) bd += 6 * static_cast<int32_t>(c.player.non_initial_draws_turn);
+            if (cid == CardId::SOUL_STORM) bd += 3 * static_cast<int32_t>(c.player.exhaust.count);
             int32_t aim_b = is_shoot_card(cid) ? (cid == CardId::HEAVY_SHOT ? aim * 4 : aim) : 0;
-            int32_t q_mult = is_shoot_card(cid) ? std::max<int32_t>(1, quietus) : 1;
-            dmg_ub += (bd + str + acc + aim_b) * 3 * q_mult;
+            int32_t osty_b = is_osty_attack_card(cid) ? (calcify + c.player.osty_max_hp) : 0;
+            int32_t q_mult = is_shoot_card(cid) ? std::max<int32_t>(1, quietus)
+                           : ((cid == CardId::HANG && max_enemy_hang > 1) ? std::min<int32_t>(32, max_enemy_hang) : 1);
+            dmg_ub += (bd + str + acc + aim_b + osty_b) * 3 * q_mult;
         } else {
-            dmg_ub += 28;
+            dmg_ub += (cid == CardId::END_OF_DAYS) ? (sum_enemy_doom + 80) : 28;
         }
     }
     if (!any_playable) return false;
+    // EndOfDays bypasses arbitrary enemy Block (can kill low-HP high-Block enemies even with 0 prior Doom!)
+    if (has_end_of_days) return true;
     if (has_high_burst_card && total_ehp <= 260) return true;
     int32_t mult = (has_vuln_card ? 2 : 1) * (has_burst ? 2 : 1);
     return total_ehp <= dmg_ub * mult;
@@ -144,8 +175,6 @@ STS2_API E2Ev3VectorEnv* e2e_v3_vec_create(
     v->combat_lethal_active.assign(n, 0);
     v->last_lethal_overridden.assign(n, 0);
     v->last_lethal_found.assign(n, 0);
-    v->full_combat_start_hp.assign(n, 80);
-    v->full_combat_start_max_hp.assign(n, 80);
     v->seeds.resize(n);
     v->ascension = static_cast<uint8_t>(std::clamp(ascension, 0, 10));
     v->auto_reset = auto_reset ? 1 : 0;
@@ -187,7 +216,7 @@ STS2_API void e2e_v3_vec_set_curriculum(
 
 STS2_API void e2e_v3_vec_set_character(E2Ev3VectorEnv* v, int32_t character_mode) {
     if (!v) return;
-    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 4));
+    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 5));
     for (int p = 0; p < 4; ++p) {
         v->pools[p].clear();
     }
@@ -718,6 +747,34 @@ STS2_API void e2e_v3_get_pool_stats(E2Ev3VectorEnv* v, int32_t* out_counts4, int
     for (int p = 0; p < 4; ++p) {
         if (out_counts4) out_counts4[p] = v->pools[p].count;
         if (out_fail_counts4) out_fail_counts4[p] = v->pools[p].fail_count;
+    }
+}
+
+STS2_API void e2e_v3_vec_get_mcts_meta(
+    const E2Ev3VectorEnv* v,
+    uint8_t* out_is_full_cbt,
+    uint8_t* out_num_legal,
+    uint8_t* out_act,
+    uint8_t* out_rk)
+{
+    if (!v) return;
+    const int n = static_cast<int>(v->envs.size());
+    for (int i = 0; i < n; ++i) {
+        const RunState& r = v->envs[i];
+        const uint8_t is_fc = (!r.done && r.phase == PHASE_COMBAT && v->practice_pool_id[i] < 0) ? 1 : 0;
+        if (out_is_full_cbt) out_is_full_cbt[i] = is_fc;
+        if (out_act) out_act[i] = r.act;
+        if (out_rk) out_rk[i] = sts2::search::room_kind_of(r);
+        if (out_num_legal) {
+            if (!is_fc) {
+                out_num_legal[i] = 0;
+            } else {
+                const uint8_t* mk = v->cur_cand_masks.data() + static_cast<size_t>(i) * OBS_MAX_CANDS;
+                int cnt = 0;
+                for (int c = 0; c < OBS_MAX_CANDS; ++c) cnt += (mk[c] != 0);
+                out_num_legal[i] = static_cast<uint8_t>(cnt);
+            }
+        }
     }
 }
 

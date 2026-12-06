@@ -150,6 +150,7 @@ public static class E2Ev3Loc
             5 => T("附魔卡牌", "Enchant"),
             6 => T("星盘变化", "Astrolabe"),
             7 => T("利爪变化", "Claws"),
+            12 => T("移除卡牌(可选)", "Remove (Opt)"),
             _ => T("牌组选择", "Deck Select"),
         };
         return remaining > 1
@@ -168,6 +169,11 @@ public static class E2Ev3Loc
         12 => T("诡计选牌", "Hand Trick"),
         13 => T("噩梦复制", "Nightmare"),
         14 => T("熵增选牌", "Entropy"),
+        15 => T("绽放变身", "Florescence"),
+        18 => T("隐者弃牌", "The Hermit"),
+        23 => T("雕刻打击(虚无)", "Sculpting Strike"),
+        24 => T("瞬抓(保留)", "Snap (Retain)"),
+        25 => T("变身(重放+1)", "Transfigure"),
         _ => T("手牌选择", "Hand Choice"),
     };
 
@@ -176,6 +182,12 @@ public static class E2Ev3Loc
         3 => T("弃牌堆选牌", "Discard Pile"),
         7 => T("液态记忆", "Liquid Memories"),
         9 => T("抽牌堆选牌", "Draw Pile"),
+        16 => T("气吟选牌", "Ki Chant"),
+        17 => T("锁定选牌", "Locked In"),
+        19 => T("掘墓取牌", "Graveblast"),
+        20 => T("打捞取牌", "Dredge"),
+        21 => T("净化消耗", "Cleanse"),
+        22 => T("招魂变身", "Seance"),
         _ => T("牌堆选牌", "Pile Choice"),
     };
 }

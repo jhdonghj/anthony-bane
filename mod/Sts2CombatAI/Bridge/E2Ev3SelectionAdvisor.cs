@@ -67,6 +67,7 @@ public static unsafe partial class E2Ev3ModAdvisor
     static IntPtr _netIronclad = IntPtr.Zero;
     static IntPtr _netSilent = IntPtr.Zero;
     static IntPtr _netFool = IntPtr.Zero;
+    static IntPtr _netNecro = IntPtr.Zero;
     static IntPtr _rsPtr = IntPtr.Zero;
     static readonly int[] _candActs = new int[64];
     static readonly int[] _candSem = new int[64];
@@ -105,10 +106,11 @@ public static unsafe partial class E2Ev3ModAdvisor
     static readonly FieldInfo? FHandFilter = typeof(NPlayerHand).GetField("_currentSelectionFilter", BF);
     static readonly FieldInfo? FHandCombatState = typeof(NPlayerHand).GetField("_combatState", BF);
 
-    public static bool IsReady => _rsPtr != IntPtr.Zero && (_netIronclad != IntPtr.Zero || _netSilent != IntPtr.Zero || _netFool != IntPtr.Zero || _net != IntPtr.Zero);
+    public static bool IsReady => _rsPtr != IntPtr.Zero && (_netIronclad != IntPtr.Zero || _netSilent != IntPtr.Zero || _netFool != IntPtr.Zero || _netNecro != IntPtr.Zero || _net != IntPtr.Zero);
     public static bool HasIroncladModel => _netIronclad != IntPtr.Zero;
     public static bool HasSilentModel => _netSilent != IntPtr.Zero;
     public static bool HasFoolModel => _netFool != IntPtr.Zero;
+    public static bool HasNecroModel => _netNecro != IntPtr.Zero;
 
     static bool IsSilent(Player me) =>
         string.Equals(me.Character?.Id.Entry, "SILENT", StringComparison.OrdinalIgnoreCase);
@@ -119,17 +121,27 @@ public static unsafe partial class E2Ev3ModAdvisor
     static bool IsFool(Player me) =>
         string.Equals(me.Character?.Id.Entry, "FOOL", StringComparison.OrdinalIgnoreCase);
 
+    static bool IsNecrobinder(Player me) =>
+        string.Equals(me.Character?.Id.Entry, "NECROBINDER", StringComparison.OrdinalIgnoreCase);
+
     public static string GetCharacterLabel(Player me) => (me.Character?.Id.Entry ?? "").ToUpperInvariant() switch
     {
         "IRONCLAD" => E2Ev3Loc.T("铁甲战士", "Ironclad"),
         "SILENT" => E2Ev3Loc.T("静默猎手", "Silent"),
         "FOOL" => E2Ev3Loc.T("愚者", "Fool"),
+        "NECROBINDER" => E2Ev3Loc.T("亡灵契约师", "Necrobinder"),
         var other => string.IsNullOrEmpty(other) ? E2Ev3Loc.T("未知角色", "Unknown") : other,
     };
 
     static bool SelectActiveNet(Player me, out string? missingReason)
     {
         missingReason = null;
+        if (IsNecrobinder(me))
+        {
+            if (_netNecro != IntPtr.Zero) { _net = _netNecro; return true; }
+            missingReason = E2Ev3Loc.T("未加载亡灵契约师权重 (请放入 necrobinder_a10_e2e_v31_stsn25.bin)", "Necrobinder weights not loaded (add necrobinder_a10_e2e_v31_stsn25.bin)");
+            return false;
+        }
         if (IsFool(me))
         {
             if (_netFool != IntPtr.Zero) { _net = _netFool; return true; }
@@ -148,7 +160,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             missingReason = E2Ev3Loc.T("未加载铁甲战士权重 (请放入 ironclad_a10_e2e_v31_stsn25.bin)", "Ironclad weights not loaded (add ironclad_a10_e2e_v31_stsn25.bin)");
             return false;
         }
-        missingReason = E2Ev3Loc.T($"当前模型暂不支持角色: {me.Character?.Id.Entry ?? "Unknown"} (仅支持铁甲战士 / 静默猎手 / 愚者)", $"Unsupported character: {me.Character?.Id.Entry ?? "Unknown"} (Ironclad / Silent / Fool only)");
+        missingReason = E2Ev3Loc.T($"当前模型暂不支持角色: {me.Character?.Id.Entry ?? "Unknown"} (仅支持铁甲战士 / 静默猎手 / 愚者 / 亡灵契约师)", $"Unsupported character: {me.Character?.Id.Entry ?? "Unknown"} (Ironclad / Silent / Fool / Necrobinder only)");
         return false;
     }
 
@@ -168,19 +180,26 @@ public static unsafe partial class E2Ev3ModAdvisor
             throw new Exception($"LiveSilentExtra ABI mismatch: C#={sizeof(LiveSilentExtra)} C++={e2e_v3_live_silent_extra_size()}");
         if (sizeof(LiveFoolExtra) != e2e_v3_live_fool_extra_size())
             throw new Exception($"LiveFoolExtra ABI mismatch: C#={sizeof(LiveFoolExtra)} C++={e2e_v3_live_fool_extra_size()}");
+        if (sizeof(LiveNecroExtra) != e2e_v3_live_necro_extra_size())
+            throw new Exception($"LiveNecroExtra ABI mismatch: C#={sizeof(LiveNecroExtra)} C++={e2e_v3_live_necro_extra_size()}");
     }
 
     public static void Init(string binPath, int useInt8 = 0)
     {
-        InitTri(ironcladBinPath: binPath, silentBinPath: null, foolBinPath: null, useInt8: useInt8);
+        InitQuad(ironcladBinPath: binPath, silentBinPath: null, foolBinPath: null, necroBinPath: null, useInt8: useInt8);
     }
 
     public static void InitDual(string? ironcladBinPath, string? silentBinPath, int useInt8 = 0)
     {
-        InitTri(ironcladBinPath: ironcladBinPath, silentBinPath: silentBinPath, foolBinPath: null, useInt8: useInt8);
+        InitQuad(ironcladBinPath: ironcladBinPath, silentBinPath: silentBinPath, foolBinPath: null, necroBinPath: null, useInt8: useInt8);
     }
 
     public static void InitTri(string? ironcladBinPath, string? silentBinPath, string? foolBinPath, int useInt8 = 0)
+    {
+        InitQuad(ironcladBinPath: ironcladBinPath, silentBinPath: silentBinPath, foolBinPath: foolBinPath, necroBinPath: null, useInt8: useInt8);
+    }
+
+    public static void InitQuad(string? ironcladBinPath, string? silentBinPath, string? foolBinPath, string? necroBinPath, int useInt8 = 0)
     {
         VerifyNativeAbi();
         Dispose();
@@ -199,9 +218,14 @@ public static unsafe partial class E2Ev3ModAdvisor
             _netFool = e2e_v3_net_load(foolBinPath, useInt8);
             if (_netFool == IntPtr.Zero) throw new Exception($"e2e_v3_net_load failed for {foolBinPath}");
         }
-        if (_netIronclad == IntPtr.Zero && _netSilent == IntPtr.Zero && _netFool == IntPtr.Zero)
+        if (!string.IsNullOrEmpty(necroBinPath) && System.IO.File.Exists(necroBinPath))
+        {
+            _netNecro = e2e_v3_net_load(necroBinPath, useInt8);
+            if (_netNecro == IntPtr.Zero) throw new Exception($"e2e_v3_net_load failed for {necroBinPath}");
+        }
+        if (_netIronclad == IntPtr.Zero && _netSilent == IntPtr.Zero && _netFool == IntPtr.Zero && _netNecro == IntPtr.Zero)
             throw new Exception("No STSN v25 .bin checkpoint loaded.");
-        _net = _netIronclad != IntPtr.Zero ? _netIronclad : (_netSilent != IntPtr.Zero ? _netSilent : _netFool);
+        _net = _netIronclad != IntPtr.Zero ? _netIronclad : (_netSilent != IntPtr.Zero ? _netSilent : (_netFool != IntPtr.Zero ? _netFool : _netNecro));
         _rsPtr = e2e_v2_run_state_create();
     }
 
@@ -211,6 +235,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         if (_netIronclad != IntPtr.Zero) { mcts_net_destroy(_netIronclad); _netIronclad = IntPtr.Zero; }
         if (_netSilent != IntPtr.Zero) { mcts_net_destroy(_netSilent); _netSilent = IntPtr.Zero; }
         if (_netFool != IntPtr.Zero) { mcts_net_destroy(_netFool); _netFool = IntPtr.Zero; }
+        if (_netNecro != IntPtr.Zero) { mcts_net_destroy(_netNecro); _netNecro = IntPtr.Zero; }
         _net = IntPtr.Zero;
     }
 
@@ -487,7 +512,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         }
         LiveRunSyncState r = default;
         FillRunBase(s, me, ref r, 0); // PHASE_COMBAT = 0
-        SyncLiveRun(_rsPtr, s, me, ref r, (IntPtr)(&cb), (IntPtr)(&ext));
+        SyncLiveRun(_rsPtr, s, me, ref r, (IntPtr)(&cb), (IntPtr)(&ext), handCardsOverride: _handList);
 
         string src = (ctx?.Source?.Id.Entry ?? "").ToUpperInvariant();
         string pk = (ctx?.PromptKey ?? prefs.Prompt?.LocEntryKey ?? "").ToUpperInvariant();
@@ -496,7 +521,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         // Exact C++ enum ChoiceMode (state.hpp):
         // 1=EXHAUST_HAND, 2=UPGRADE_HAND, 5=ASHWATER_EXHAUST, 6=GAMBLERS_BREW, 8=TOUCH_OF_INSANITY,
         // 11=DISCARD_HAND, 12=HAND_TRICK_SLY, 13=NIGHTMARE_HAND, 14=ENTROPY_HAND,
-        // 15=FLORESCENCE, 18=HERMIT_HAND
+        // 15=FLORESCENCE, 18=HERMIT_HAND, 23=SCULPTING_STRIKE, 24=SNAP_RETAIN, 25=TRANSFIGURE
         bool canFinish = prefs.Cancelable || alreadySelected.Count >= prefs.MinSelect;
         int mode;
         int pendingDraw = 0;
@@ -515,6 +540,12 @@ public static unsafe partial class E2Ev3ModAdvisor
         }
         else if (src.Contains("THE_HERMIT") || src.Contains("HERMIT"))
             mode = 18; // CHOICE_HERMIT_HAND
+        else if (src.Contains("SCULPTING_STRIKE") || pk.Contains("SCULPTING_STRIKE"))
+            mode = 23; // CHOICE_SCULPTING_STRIKE (add Ethereal)
+        else if (src == "SNAP" || src.Contains("SNAP") || pk.StartsWith("SNAP."))
+            mode = 24; // CHOICE_SNAP_RETAIN (add Retain)
+        else if (src.Contains("TRANSFIGURE") || pk.Contains("TRANSFIGURE"))
+            mode = 25; // CHOICE_TRANSFIGURE (+1 combat cost & +1 BaseReplayCount)
         else if (src.Contains("NIGHTMARE"))
             mode = 13; // CHOICE_NIGHTMARE_HAND
         else if (src.Contains("HAND_TRICK"))
@@ -596,26 +627,54 @@ public static unsafe partial class E2Ev3ModAdvisor
     {
         SyncCombatIntoRun(s, me, cs);
         string src = (ctx?.Source?.Id.Entry ?? "").ToUpperInvariant();
+        string pk = (ctx?.PromptKey ?? prefs.Prompt?.LocEntryKey ?? "").ToUpperInvariant();
         var pcs = me.PlayerCombatState!;
         var selSet = new HashSet<CardModel>(alreadySelected, ReferenceEqualityComparer.Instance);
         var avail = cards.Where(c => !selSet.Contains(c)).ToList();
 
-        bool isDraw = pile?.Type == PileType.Draw || src.Contains("DROPLET") || src.Contains("SECRET") || src.Contains("SEEKER") || src.Contains("STRATAGEM") || src.Contains("KI_CHANT") || src.Contains("LOCKED_IN");
+        bool isDraw = pile?.Type == PileType.Draw || src.Contains("DROPLET") || src.Contains("SECRET") ||
+                      src.Contains("SEEKER") || src.Contains("STRATAGEM") || src.Contains("KI_CHANT") ||
+                      src.Contains("LOCKED_IN") || src.Contains("CLEANSE") || src.Contains("SEANCE") ||
+                      (pile == null && (pk == "TO_EXHAUST" || pk == "TO_TRANSFORM"));
         bool isLiquidMem = src.Contains("LIQUID_MEMORIES");
-        // Exact C++ enum ChoiceMode (state.hpp): 3=HEADBUTT_DISCARD, 7=LIQUID_MEMORIES, 9=DROPLET_PRECOG, 16=KICHANT, 17=LOCKED_IN
-        int mode = isDraw
-            ? (src.Contains("KI_CHANT") ? 16 : (src.Contains("LOCKED_IN") ? 17 : 9))
-            : (isLiquidMem ? 7 : 3);
+        // Exact C++ enum ChoiceMode (state.hpp):
+        // 3=HEADBUTT_DISCARD, 7=LIQUID_MEMORIES, 9=DROPLET_PRECOG, 16=KICHANT, 17=LOCKED_IN,
+        // 19=GRAVEBLAST, 20=DREDGE, 21=CLEANSE, 22=SEANCE
+        int mode;
+        if (isDraw)
+        {
+            if (src.Contains("KI_CHANT") || pk.Contains("KI_CHANT")) mode = 16;
+            else if (src.Contains("LOCKED_IN") || pk.Contains("LOCKED_IN")) mode = 17;
+            else if (src.Contains("CLEANSE") || pk.Contains("EXHAUST")) mode = 21;
+            else if (src.Contains("SEANCE") || pk.Contains("TRANSFORM")) mode = 22;
+            else mode = 9;
+        }
+        else
+        {
+            if (isLiquidMem) mode = 7;
+            else if (src.Contains("GRAVEBLAST") || pk.Contains("GRAVEBLAST")) mode = 19;
+            else if (src.Contains("DREDGE") || pk.Contains("DREDGE")) mode = 20;
+            else mode = 3;
+        }
 
         var refPile = isDraw ? pcs.DrawPile.Cards : pcs.DiscardPile.Cards;
-        // Fallback if UI passed empty cards (e.g. before grid populate)
-        if (avail.Count == 0 && refPile.Count > 0)
+        // Fallback only if UI passed empty cards list (e.g. before grid populate); never pull filtered-out cards when avail is empty!
+        if (cards.Count == 0 && refPile.Count > 0)
             avail = refPile.Where(c => !selSet.Contains(c)).ToList();
+        // Multi-select combat pile screen (e.g. Dredge up to 3): once MaxSelect or all displayed cards are selected, recommend Confirm!
+        if ((prefs.MaxSelect > 0 && selSet.Count >= prefs.MaxSelect) || (avail.Count == 0 && selSet.Count > 0))
+        {
+            string confirmLbl = E2Ev3Loc.T("确认提交选择", "Confirm Selection");
+            return new AdviceResult(E2Ev3Loc.PileChoiceModeTag(mode), -1f, confirmLbl,
+                new List<RankedOption> { new(confirmLbl, 100f, 1.0f, EnvActId: 310, IsSkipOrDone: true) });
+        }
 
         LiveCombatChoiceSync chs = default;
         chs.mode = mode;
         if (mode == 16)
             chs.pending_draw = Math.Clamp(avail.Count, 1, 10);
+        else if (mode == 20)
+            chs.pending_draw = Math.Clamp(Math.Max(1, prefs.MaxSelect - selSet.Count), 1, 10);
         int nCand = 0;
         var matched = new List<CardModel>();
         foreach (var c in avail)
@@ -739,8 +798,9 @@ public static unsafe partial class E2Ev3ModAdvisor
         {
             // >3 cards (e.g. ChoicesParadox 5-pick-1, multi-Exhume) or mixed upgrade state:
             // Anchor-calibrate every card against character's basic Strike in slot 0 so all N cards share ONE logit scale!
-            int anchorCid = IsFool(me) ? E2Ev3Ids.Cards["STRIKE_FOOL"]
-                : (IsSilent(me) ? E2Ev3Ids.Cards["STRIKE_SILENT"] : E2Ev3Ids.Cards["STRIKE_IRONCLAD"]);
+            int anchorCid = IsNecrobinder(me) ? E2Ev3Ids.Cards["STRIKE_NECROBINDER"]
+                : (IsFool(me) ? E2Ev3Ids.Cards["STRIKE_FOOL"]
+                : (IsSilent(me) ? E2Ev3Ids.Cards["STRIKE_SILENT"] : E2Ev3Ids.Cards["STRIKE_IRONCLAD"]));
             foreach (var (grp, isUpg) in new[] { (upgGrp, true), (baseGrp, false) })
             {
                 for (int off = 0; off < grp.Count; off += 2)
@@ -957,6 +1017,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         {
             if (src.Contains("CLAWS") || E2Ev3ScreenHooks.ActiveRelic is Claws) purpose = 7;
             else if (src.Contains("DOLLY") || src.Contains("MIRROR") || E2Ev3ScreenHooks.ActiveRelic is DollysMirror || pk.Contains("DUP") || pm.Contains("DUP")) purpose = 4;
+            else if (pk.Contains("COMBAT_REWARD_CARD_REMOVAL") || (prefs.Cancelable && (pk == "TO_REMOVE" || pm.Contains("REMOV")) && s.CurrentRoom is CombatRoom)) purpose = 12;
             else if (pk == "TO_REMOVE" || pm.Contains("REMOV")) purpose = 2;
             else if (pk == "TO_TRANSFORM" || pm.Contains("TRANSFORM")) purpose = (src.Contains("ASTROLABE") || E2Ev3ScreenHooks.ActiveRelic is Astrolabe) ? 6 : 3;
             else if (pk == "TO_ENCHANT" || pm.Contains("ENCHANT") || enchant != null || ctx?.Enchantment != null) purpose = 5;
@@ -993,7 +1054,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         r.deck_sel_purpose = purpose;
         r.deck_sel_remaining = Math.Clamp(prefs.MaxSelect - selSet.Count, 1, 16);
 
-        SyncLiveRun(_rsPtr, s, me, ref r, IntPtr.Zero, IntPtr.Zero);
+        SyncLiveRun(_rsPtr, s, me, ref r, IntPtr.Zero, IntPtr.Zero, skipDeckCards: selSet.Count > 0 ? selSet : null);
         e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int nc, _candActs, _candSem, _candProbs, _candLogits, out float vWin, out _, out _);
 
         var ranked = new List<RankedOption>();
@@ -1002,7 +1063,10 @@ public static unsafe partial class E2Ev3ModAdvisor
             int act = _candActs[k];
             if (act == 412)
             {
-                ranked.Add(new RankedOption(E2Ev3Loc.T("完成 / 停止变化", "Done / Stop"), _candLogits[k], _candProbs[k], EnvActId: act, IsSkipOrDone: true));
+                string skipLbl = purpose == 12
+                    ? E2Ev3Loc.T("跳过移除卡牌", "Skip Card Removal")
+                    : E2Ev3Loc.T("完成 / 停止变化", "Done / Stop");
+                ranked.Add(new RankedOption(skipLbl, _candLogits[k], _candProbs[k], EnvActId: act, IsSkipOrDone: true));
             }
             else if (act >= 200 && act <= 259 &&
                      e2e_v2_get_deck_group(_rsPtr, act - 200, out int cid, out int upg, out int geid, out _, out _, out _) != 0)

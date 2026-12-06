@@ -40,6 +40,7 @@ enum DeckSelectPurpose : uint8_t {
     DSEL_WOOD_CARVING       = 9,  // WoodCarvings: interactively select 1 Basic removable card to transform into Peck/ToricToughness
     DSEL_AMALGAMATE_STRIKE  = 10, // Amalgamator: interactively select 2 removable Basic Strikes -> UltimateStrike
     DSEL_AMALGAMATE_DEFEND  = 11, // Amalgamator: interactively select 2 removable Basic Defends -> UltimateDefend
+    DSEL_REMOVE_OPT         = 12, // ForbiddenGrimoirePower: skippable post-combat CardRemovalReward (ACT_EXT_DECK_SKIP)
 };
 
 // Unified flat action layout (E2E_MAX_ACTIONS = 192, multiple of 64 for BF16 Tensor Cores!)
@@ -357,6 +358,7 @@ struct RunState {
     EventOptionDef event_opts[MAX_EVENT_OPTS];
     uint8_t        pending_event_combat_relic = 0; // bit0=PunchOff Relic, bit1=PunchOff Potion, bit2=DenseVeg DreamCatcher
     uint8_t        pending_free_shop_remove = 0;   // LordsParasol deferred free removal if shop relic queued deck select
+    uint8_t        pending_grimoire_removals = 0;  // ForbiddenGrimoirePower dedicated skippable post-reward CardRemovalReward count (never clobbered by relics!)
     uint8_t        event_combat_tag = 0;           // 0=normal, 3/4/5=BattlewornDummyV1/2/3, 6=FakeMerchant, 7=MysteriousKnight
 
     // Round-8 FakeMerchant shop state & specific reward queues (internal RunState only, zero ABI impact!)
@@ -408,6 +410,9 @@ struct RunState {
     uint16_t fool_relic_mask = 0;            // FoolRelicFlags bitmask (9 official Fool relics)
     uint16_t owned_fool_catalog_bits = 0;    // Ownership bits for catalog indices 273..281
     uint16_t seen_fool_catalog_bits = 0;     // RelicGrabBag depletion bits for catalog indices 273..281
+    uint16_t necro_relic_mask = 0;           // NecroRelicFlags bitmask (9 official Necrobinder relics)
+    uint16_t owned_necro_catalog_bits = 0;   // Ownership bits for catalog indices 282..290
+    uint16_t seen_necro_catalog_bits = 0;    // RelicGrabBag depletion bits for catalog indices 282..290
 };
 
 static_assert(std::is_trivially_copyable_v<RunState>, "RunState MUST be trivially copyable POD for zero-copy snapshots!");
@@ -416,16 +421,18 @@ static_assert(std::is_trivially_copyable_v<RunState>, "RunState MUST be triviall
 // Helper utilities: Character, Deck, Relics, Potions, Economy
 // ============================================================================
 
-static constexpr int kNumAllRelicCatalog = kNumRelicCatalog + kNumSilentRelics + kNumFoolRelics; // 282
+static constexpr int kNumAllRelicCatalog = kNumRelicCatalog + kNumSilentRelics + kNumFoolRelics + kNumNecroRelics; // 291
 
 inline CardId char_basic_strike(uint8_t ch) noexcept {
-    if (ch == CHAR_SILENT) return CardId::STRIKE_SILENT;
-    if (ch == CHAR_FOOL)   return CardId::STRIKE_FOOL;
+    if (ch == CHAR_SILENT)      return CardId::STRIKE_SILENT;
+    if (ch == CHAR_FOOL)        return CardId::STRIKE_FOOL;
+    if (ch == CHAR_NECROBINDER) return CardId::STRIKE_NECROBINDER;
     return CardId::STRIKE_IRONCLAD;
 }
 inline CardId char_basic_defend(uint8_t ch) noexcept {
-    if (ch == CHAR_SILENT) return CardId::DEFEND_SILENT;
-    if (ch == CHAR_FOOL)   return CardId::DEFEND_FOOL;
+    if (ch == CHAR_SILENT)      return CardId::DEFEND_SILENT;
+    if (ch == CHAR_FOOL)        return CardId::DEFEND_FOOL;
+    if (ch == CHAR_NECROBINDER) return CardId::DEFEND_NECROBINDER;
     return CardId::DEFEND_IRONCLAD;
 }
 inline bool is_valid_relic_cat(uint16_t cat_idx) noexcept {
@@ -434,19 +441,22 @@ inline bool is_valid_relic_cat(uint16_t cat_idx) noexcept {
 inline RelicId get_catalog_relic_id(uint16_t cat_idx) noexcept {
     if (cat_idx < kNumRelicCatalog) return kRelicCatalog[cat_idx].id;
     if (cat_idx < kFoolRelicCatBase) return kSilentRelicCatalog[cat_idx - kSilentRelicCatBase].id;
-    if (cat_idx < kNumAllRelicCatalog) return kFoolRelicCatalog[cat_idx - kFoolRelicCatBase].id;
+    if (cat_idx < kNecroRelicCatBase) return kFoolRelicCatalog[cat_idx - kFoolRelicCatBase].id;
+    if (cat_idx < kNumAllRelicCatalog) return kNecroRelicCatalog[cat_idx - kNecroRelicCatBase].id;
     return RelicId::NONE;
 }
 inline uint8_t get_catalog_relic_rarity(uint16_t cat_idx) noexcept {
     if (cat_idx < kNumRelicCatalog) return kRelicCatalog[cat_idx].rarity;
     if (cat_idx < kFoolRelicCatBase) return kSilentRelicCatalog[cat_idx - kSilentRelicCatBase].rarity;
-    if (cat_idx < kNumAllRelicCatalog) return kFoolRelicCatalog[cat_idx - kFoolRelicCatBase].rarity;
+    if (cat_idx < kNecroRelicCatBase) return kFoolRelicCatalog[cat_idx - kFoolRelicCatBase].rarity;
+    if (cat_idx < kNumAllRelicCatalog) return kNecroRelicCatalog[cat_idx - kNecroRelicCatBase].rarity;
     return 0;
 }
 inline bool get_catalog_relic_allowed_in_shops(uint16_t cat_idx) noexcept {
     if (cat_idx < kNumRelicCatalog) return kRelicCatalog[cat_idx].allowed_in_shops != 0;
     if (cat_idx < kFoolRelicCatBase) return kSilentRelicCatalog[cat_idx - kSilentRelicCatBase].allowed_in_shops != 0;
-    if (cat_idx < kNumAllRelicCatalog) return kFoolRelicCatalog[cat_idx - kFoolRelicCatBase].allowed_in_shops != 0;
+    if (cat_idx < kNecroRelicCatBase) return kFoolRelicCatalog[cat_idx - kFoolRelicCatBase].allowed_in_shops != 0;
+    if (cat_idx < kNumAllRelicCatalog) return kNecroRelicCatalog[cat_idx - kNecroRelicCatBase].allowed_in_shops != 0;
     return false;
 }
 
@@ -457,8 +467,11 @@ inline bool run_has_catalog_relic(const RunState& r, uint16_t cat_idx) noexcept 
     if (cat_idx < kFoolRelicCatBase) {
         return (r.owned_silent_catalog_bits & (1u << (cat_idx - kSilentRelicCatBase))) != 0;
     }
-    if (cat_idx < kNumAllRelicCatalog) {
+    if (cat_idx < kNecroRelicCatBase) {
         return (r.owned_fool_catalog_bits & (1u << (cat_idx - kFoolRelicCatBase))) != 0;
+    }
+    if (cat_idx < kNumAllRelicCatalog) {
+        return (r.owned_necro_catalog_bits & (1u << (cat_idx - kNecroRelicCatBase))) != 0;
     }
     return true;
 }
@@ -470,8 +483,11 @@ inline bool run_has_seen_catalog_relic(const RunState& r, uint16_t cat_idx) noex
     if (cat_idx < kFoolRelicCatBase) {
         return ((r.seen_silent_catalog_bits | r.owned_silent_catalog_bits) & (1u << (cat_idx - kSilentRelicCatBase))) != 0;
     }
-    if (cat_idx < kNumAllRelicCatalog) {
+    if (cat_idx < kNecroRelicCatBase) {
         return ((r.seen_fool_catalog_bits | r.owned_fool_catalog_bits) & (1u << (cat_idx - kFoolRelicCatBase))) != 0;
+    }
+    if (cat_idx < kNumAllRelicCatalog) {
+        return ((r.seen_necro_catalog_bits | r.owned_necro_catalog_bits) & (1u << (cat_idx - kNecroRelicCatBase))) != 0;
     }
     return true;
 }
@@ -481,8 +497,10 @@ inline void run_mark_seen_catalog_relic(RunState& r, uint16_t cat_idx) noexcept 
         r.seen_catalog_bits[cat_idx >> 3] |= static_cast<uint8_t>(1u << (cat_idx & 7));
     } else if (cat_idx < kFoolRelicCatBase) {
         r.seen_silent_catalog_bits |= static_cast<uint16_t>(1u << (cat_idx - kSilentRelicCatBase));
-    } else if (cat_idx < kNumAllRelicCatalog) {
+    } else if (cat_idx < kNecroRelicCatBase) {
         r.seen_fool_catalog_bits |= static_cast<uint16_t>(1u << (cat_idx - kFoolRelicCatBase));
+    } else if (cat_idx < kNumAllRelicCatalog) {
+        r.seen_necro_catalog_bits |= static_cast<uint16_t>(1u << (cat_idx - kNecroRelicCatBase));
     }
 }
 
@@ -493,9 +511,12 @@ inline void run_mark_catalog_relic(RunState& r, uint16_t cat_idx) noexcept {
     } else if (cat_idx < kFoolRelicCatBase) {
         r.owned_silent_catalog_bits |= static_cast<uint16_t>(1u << (cat_idx - kSilentRelicCatBase));
         r.seen_silent_catalog_bits  |= static_cast<uint16_t>(1u << (cat_idx - kSilentRelicCatBase));
-    } else if (cat_idx < kNumAllRelicCatalog) {
+    } else if (cat_idx < kNecroRelicCatBase) {
         r.owned_fool_catalog_bits |= static_cast<uint16_t>(1u << (cat_idx - kFoolRelicCatBase));
         r.seen_fool_catalog_bits  |= static_cast<uint16_t>(1u << (cat_idx - kFoolRelicCatBase));
+    } else if (cat_idx < kNumAllRelicCatalog) {
+        r.owned_necro_catalog_bits |= static_cast<uint16_t>(1u << (cat_idx - kNecroRelicCatBase));
+        r.seen_necro_catalog_bits  |= static_cast<uint16_t>(1u << (cat_idx - kNecroRelicCatBase));
     }
 }
 
@@ -581,6 +602,18 @@ inline PotionId roll_random_potion(Rng& rng, uint8_t* out_rarity = nullptr, uint
             return kFoolPotionPoolRare[rng.next_int(kNum_kFoolPotionPoolRare)];
         }
     }
+    if (character == CHAR_NECROBINDER) {
+        if (u < 0.65f) {
+            if (out_rarity) *out_rarity = 2;
+            return kNecroPotionPoolCommon[rng.next_int(kNum_kNecroPotionPoolCommon)];
+        } else if (u < 0.90f) {
+            if (out_rarity) *out_rarity = 3;
+            return kNecroPotionPoolUncommon[rng.next_int(kNum_kNecroPotionPoolUncommon)];
+        } else {
+            if (out_rarity) *out_rarity = 4;
+            return kNecroPotionPoolRare[rng.next_int(kNum_kNecroPotionPoolRare)];
+        }
+    }
     if (u < 0.65f) {
         if (out_rarity) *out_rarity = 2;
         return kPotionPoolCommon[rng.next_int(kNum_kPotionPoolCommon)];
@@ -611,6 +644,14 @@ inline PotionId roll_uniform_ooc_potion(Rng& rng, uint8_t character = CHAR_IRONC
         if (idx < kNum_kFoolPotionPoolUncommon) return kFoolPotionPoolUncommon[idx];
         return kFoolPotionPoolRare[idx - kNum_kFoolPotionPoolUncommon];
     }
+    if (character == CHAR_NECROBINDER) {
+        const int tot = kNum_kNecroPotionPoolCommon + kNum_kNecroPotionPoolUncommon + kNum_kNecroPotionPoolRare;
+        int idx = rng.next_int(tot);
+        if (idx < kNum_kNecroPotionPoolCommon) return kNecroPotionPoolCommon[idx];
+        idx -= kNum_kNecroPotionPoolCommon;
+        if (idx < kNum_kNecroPotionPoolUncommon) return kNecroPotionPoolUncommon[idx];
+        return kNecroPotionPoolRare[idx - kNum_kNecroPotionPoolUncommon];
+    }
     const int tot = kNum_kPotionPoolCommon + kNum_kPotionPoolUncommon + kNum_kPotionPoolRare;
     int idx = rng.next_int(tot);
     if (idx < kNum_kPotionPoolCommon) return kPotionPoolCommon[idx];
@@ -639,7 +680,9 @@ inline bool is_card_basic_master(const MasterCard& c) noexcept {
     return c.id == CardId::STRIKE_IRONCLAD || c.id == CardId::DEFEND_IRONCLAD || c.id == CardId::BASH ||
            c.id == CardId::STRIKE_SILENT || c.id == CardId::DEFEND_SILENT ||
            c.id == CardId::NEUTRALIZE || c.id == CardId::SURVIVOR ||
-           c.id == CardId::STRIKE_FOOL || c.id == CardId::DEFEND_FOOL || c.id == CardId::FOOLISH_SHOT;
+           c.id == CardId::STRIKE_FOOL || c.id == CardId::DEFEND_FOOL || c.id == CardId::FOOLISH_SHOT ||
+           c.id == CardId::STRIKE_NECROBINDER || c.id == CardId::DEFEND_NECROBINDER ||
+           c.id == CardId::BODYGUARD || c.id == CardId::UNLEASH;
 }
 
 inline CardType get_master_card_type(const MasterCard& c) noexcept {
@@ -654,9 +697,10 @@ inline CardType get_master_card_type(const MasterCard& c) noexcept {
 
 inline bool is_card_removable_master(const MasterCard& c) noexcept {
     // Exact sts2.dll CardKeyword.Eternal & CardType.Quest enforcement:
-    // AscendersBane, CurseOfTheBell, Greed, Enthralled, BadLuck, Folly, Quest cards (ByrdonisEgg, LanternKey, SpoilsMap),
-    // and TezcatarasEmber-enchanted cards are non-removable/non-transformable!
+    // AscendersBane, CurseOfTheBell, Greed, Enthralled, BadLuck, Folly, ForbiddenGrimoire (CMF_ETERNAL),
+    // Quest cards (ByrdonisEgg, LanternKey, SpoilsMap), and TezcatarasEmber-enchanted cards are non-removable/non-transformable!
     if (c.id == CardId::NONE) return false;
+    if (get_card_meta(c.id).meta_flags & CMF_ETERNAL) return false;
     if (c.id == CardId::ASCENDERS_BANE || c.id == CardId::CURSE_OF_THE_BELL ||
         c.id == CardId::GREED || c.id == CardId::ENTHRALLED ||
         c.id == CardId::BAD_LUCK || c.id == CardId::FOLLY ||
@@ -687,7 +731,7 @@ inline bool is_card_enchantable_with(const MasterCard& c, EnchantId eid) noexcep
             return eff_type == CT_ATTACK;
         case EnchantId::NIMBLE:
             if (c.id == CardId::MAD_SCIENCE && (c.misc & 0x4000)) return eff_type == CT_SKILL;
-            if (c.id == CardId::FISTICUFFS || c.id == CardId::ENTRENCH || c.id == CardId::MIRAGE) return true; // Exact sts2.dll: GainsBlock=true!
+            if (c.id == CardId::FISTICUFFS || c.id == CardId::ENTRENCH || c.id == CardId::MIRAGE || c.id == CardId::SACRIFICE) return true; // Exact sts2.dll: GainsBlock=true!
             if (c.id == CardId::DRUM_OF_BATTLE || c.id == CardId::OFFERING || c.id == CardId::MAUL) return false;
             return m.base_blk > 0 || m.upg_blk > 0;
         case EnchantId::IMBUED:
@@ -697,7 +741,8 @@ inline bool is_card_enchantable_with(const MasterCard& c, EnchantId eid) noexcep
         case EnchantId::SPIRAL:
             return c.id == CardId::STRIKE_IRONCLAD || c.id == CardId::DEFEND_IRONCLAD ||
                    c.id == CardId::STRIKE_SILENT || c.id == CardId::DEFEND_SILENT ||
-                   c.id == CardId::STRIKE_FOOL || c.id == CardId::DEFEND_FOOL; // sts2.dll Spiral: Basic Strike/Defend only!
+                   c.id == CardId::STRIKE_FOOL || c.id == CardId::DEFEND_FOOL ||
+                   c.id == CardId::STRIKE_NECROBINDER || c.id == CardId::DEFEND_NECROBINDER; // sts2.dll Spiral: Basic Strike/Defend only!
         case EnchantId::SLITHER:
             return !(m.meta_flags & CMF_XCOST) && is_card_playable_type(c.id, eff_type);
         case EnchantId::ROYALLY_APPROVED:
@@ -769,6 +814,7 @@ inline bool is_transform_colorless_source(CardId id) noexcept {
         id == CardId::ABUNDANCE || id == CardId::APOTHEOSIS || id == CardId::APPARITION ||
         id == CardId::BREAK_ID || id == CardId::BRIGHTEST_FLAME || id == CardId::CORRUPTION ||
         id == CardId::DIVINE_SHOT || id == CardId::LOST_LUTE ||
+        id == CardId::PROTECTOR || id == CardId::FORBIDDEN_GRIMOIRE ||
         id == CardId::MAUL || id == CardId::NEOWS_FURY ||
         id == CardId::RELAX || id == CardId::SUPPRESS || id == CardId::WHISTLE ||
         id == CardId::WISH || id == CardId::WRAITH_FORM ||
@@ -841,6 +887,18 @@ inline CardId roll_transformed_card(const MasterCard& orig, Rng& rng, uint8_t ch
         for (int t = 0; t < 8 && pick == orig.id; ++t) pick = at(rng.next_int(tot));
         return pick;
     }
+    if (character == CHAR_NECROBINDER) {
+        const int tot = kNum_kDraftNecroCommon + kNum_kDraftNecroUncommon + kNum_kDraftNecroRare;
+        auto at = [&](int idx) noexcept -> CardId {
+            if (idx < kNum_kDraftNecroCommon) return kDraftNecroCommon[idx];
+            idx -= kNum_kDraftNecroCommon;
+            if (idx < kNum_kDraftNecroUncommon) return kDraftNecroUncommon[idx];
+            return kDraftNecroRare[idx - kNum_kDraftNecroUncommon];
+        };
+        CardId pick = at(rng.next_int(tot));
+        for (int t = 0; t < 8 && pick == orig.id; ++t) pick = at(rng.next_int(tot));
+        return pick;
+    }
     const int tot = kNum_kDraftIcCommon + kNum_kDraftIcUncommon + kNum_kDraftIcRare;
     auto at = [&](int idx) noexcept -> CardId {
         if (idx < kNum_kDraftIcCommon) return kDraftIcCommon[idx];
@@ -871,6 +929,11 @@ inline CardId roll_class_card_by_rarity(Rng& rng, uint8_t rarity, uint8_t charac
         if (rarity == 4) return kDraftFoolRare[rng.next_int(kNum_kDraftFoolRare)];
         if (rarity == 3) return kDraftFoolUncommon[rng.next_int(kNum_kDraftFoolUncommon)];
         return kDraftFoolCommon[rng.next_int(kNum_kDraftFoolCommon)];
+    }
+    if (character == CHAR_NECROBINDER) {
+        if (rarity == 4) return kDraftNecroRare[rng.next_int(kNum_kDraftNecroRare)];
+        if (rarity == 3) return kDraftNecroUncommon[rng.next_int(kNum_kDraftNecroUncommon)];
+        return kDraftNecroCommon[rng.next_int(kNum_kDraftNecroCommon)];
     }
     if (rarity == 4) return kDraftIcRare[rng.next_int(kNum_kDraftIcRare)];
     if (rarity == 3) return kDraftIcUncommon[rng.next_int(kNum_kDraftIcUncommon)];
@@ -1024,11 +1087,11 @@ inline uint16_t pull_relic_from_pool(RunState& r, const uint16_t* pool, int n, R
         const RelicId cid = get_catalog_relic_id(ci);
         if (for_shop && !get_catalog_relic_allowed_in_shops(ci)) continue;
         if (late_act3 && is_relic_banned_late_act3(cid)) continue;
-        if (shared_only && (is_ironclad_class_relic(cid) || is_silent_class_relic(cid) || is_fool_class_relic(cid))) continue;
+        if (shared_only && (is_ironclad_class_relic(cid) || is_silent_class_relic(cid) || is_fool_class_relic(cid) || is_necro_class_relic(cid))) continue;
         if (r.character != CHAR_IRONCLAD && is_ironclad_class_relic(cid)) continue;
         cands[nc++] = ci;
     }
-    // For Silent / Fool runs, include class RelicPool relics of the matching rarity (unless shared_only like Treasure Chest)!
+    // For Silent / Fool / Necrobinder runs, include class RelicPool relics of the matching rarity (unless shared_only like Treasure Chest)!
     if (r.character == CHAR_SILENT && !shared_only && silent_extra_rarity >= 2 && silent_extra_rarity <= 5) {
         for (uint16_t k = 0; k < kNumSilentRelics && nc < kNumAllRelicCatalog; ++k) {
             const uint16_t ci = static_cast<uint16_t>(kSilentRelicCatBase + k);
@@ -1043,6 +1106,14 @@ inline uint16_t pull_relic_from_pool(RunState& r, const uint16_t* pool, int n, R
             if (kFoolRelicCatalog[k].rarity != silent_extra_rarity) continue;
             if (run_has_seen_catalog_relic(r, ci)) continue;
             if (for_shop && !kFoolRelicCatalog[k].allowed_in_shops) continue;
+            cands[nc++] = ci;
+        }
+    } else if (r.character == CHAR_NECROBINDER && !shared_only && silent_extra_rarity >= 2 && silent_extra_rarity <= 5) {
+        for (uint16_t k = 0; k < kNumNecroRelics && nc < kNumAllRelicCatalog; ++k) {
+            const uint16_t ci = static_cast<uint16_t>(kNecroRelicCatBase + k);
+            if (kNecroRelicCatalog[k].rarity != silent_extra_rarity) continue;
+            if (run_has_seen_catalog_relic(r, ci)) continue;
+            if (for_shop && !kNecroRelicCatalog[k].allowed_in_shops) continue;
             cands[nc++] = ci;
         }
     }
@@ -1152,6 +1223,27 @@ inline void queue_pending_deck_sel(RunState& r, uint8_t purpose, uint8_t count, 
 inline void run_obtain_relic(RunState& r, uint16_t cat_idx) noexcept {
     if (!is_valid_relic_cat(cat_idx) || run_has_catalog_relic(r, cat_idx)) return;
     run_mark_catalog_relic(r, cat_idx);
+    if (cat_idx >= kNecroRelicCatBase) {
+        const NecroRelicCatalogEntry& ne = kNecroRelicCatalog[cat_idx - kNecroRelicCatBase];
+        if (ne.id == RelicId::PHYLACTERY_UNBOUND) {
+            // TouchOfOrobas replaces BoundPhylactery -> PhylacteryUnbound in-place!
+            r.necro_relic_mask &= static_cast<uint16_t>(~NRF_BOUND_PHYLACTERY);
+            r.owned_necro_catalog_bits &= ~(1ULL << (kCatIdx_BOUND_PHYLACTERY - kNecroRelicCatBase));
+            bool replaced = false;
+            for (int i = 0; i < r.num_relics; ++i) {
+                if (r.relic_ids[i] == RelicId::BOUND_PHYLACTERY) {
+                    r.relic_ids[i] = RelicId::PHYLACTERY_UNBOUND;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced && r.num_relics < MAX_RUN_RELICS) r.relic_ids[r.num_relics++] = ne.id;
+        } else {
+            if (r.num_relics < MAX_RUN_RELICS) r.relic_ids[r.num_relics++] = ne.id;
+        }
+        r.necro_relic_mask |= ne.necro_flag;
+        return;
+    }
     if (cat_idx >= kFoolRelicCatBase) {
         const FoolRelicCatalogEntry& fe = kFoolRelicCatalog[cat_idx - kFoolRelicCatBase];
         if (fe.id == RelicId::STORYTELLER) {
@@ -1446,11 +1538,13 @@ inline void run_obtain_relic(RunState& r, uint16_t cat_idx) noexcept {
     // Exact sts2.dll Act 2 & Act 3 Ancient Relic On-Obtain Effects
     // =========================================================================
     else if (e.id == RelicId::TOUCH_OF_OROBAS) {
-        // Upgrades BurningBlood -> BlackBlood (IC), RingOfTheSnake -> RingOfTheDrake (Silent), SongBow -> Storyteller (Fool)!
+        // Upgrades BurningBlood -> BlackBlood (IC), RingOfTheSnake -> RingOfTheDrake (Silent), SongBow -> Storyteller (Fool), BoundPhylactery -> PhylacteryUnbound (Necro)!
         if (r.character == CHAR_SILENT) {
             if (r.silent_relic_mask & SRF_RING_OF_THE_SNAKE) run_obtain_relic(r, kCatIdx_RING_OF_THE_DRAKE);
         } else if (r.character == CHAR_FOOL) {
             if (r.fool_relic_mask & FRF_SONG_BOW) run_obtain_relic(r, kCatIdx_STORYTELLER);
+        } else if (r.character == CHAR_NECROBINDER) {
+            if (r.necro_relic_mask & NRF_BOUND_PHYLACTERY) run_obtain_relic(r, kCatIdx_PHYLACTERY_UNBOUND);
         } else {
             if (r.has_burning_blood) run_obtain_relic(r, kCatIdx_BLACK_BLOOD);
         }
@@ -1549,10 +1643,11 @@ inline void run_obtain_relic(RunState& r, uint16_t cat_idx) noexcept {
         run_add_card(r, kCurses[c1], 0);
         for (int k = 0; k < 3; ++k) run_add_card(r, CardId::APPARITION, 0);
     } else if (e.id == RelicId::DUSTY_TOME) {
-        // Exact sts2.dll DustyTome: Ironclad -> Corruption+, Silent -> WraithForm+, Fool -> LostLute+!
-        const CardId dt_id = (r.character == CHAR_SILENT) ? CardId::WRAITH_FORM
-                           : (r.character == CHAR_FOOL)   ? CardId::LOST_LUTE
-                                                          : CardId::CORRUPTION;
+        // Exact sts2.dll DustyTome: Ironclad -> Corruption+, Silent -> WraithForm+, Fool -> LostLute+, Necrobinder -> ForbiddenGrimoire+!
+        const CardId dt_id = (r.character == CHAR_SILENT)      ? CardId::WRAITH_FORM
+                           : (r.character == CHAR_FOOL)        ? CardId::LOST_LUTE
+                           : (r.character == CHAR_NECROBINDER) ? CardId::FORBIDDEN_GRIMOIRE
+                                                               : CardId::CORRUPTION;
         run_add_card(r, dt_id, 1);
     } else if (e.id == RelicId::EMPTY_CAGE) {
         r.pending_deck_sel_purpose = DSEL_REMOVE;
@@ -1582,13 +1677,15 @@ inline void run_obtain_relic(RunState& r, uint16_t cat_idx) noexcept {
     // Exact sts2.dll Remaining 19 Ancient Relics & Event Relics On-Obtain Effects
     // =========================================================================
     else if (e.id == RelicId::ARCHAIC_TOOTH) {
-        // Exact sts2.dll ArchaicTooth.cs: Bash -> Break, Neutralize -> Suppress, FoolishShot -> DivineShot!
-        const CardId src_id = (r.character == CHAR_SILENT) ? CardId::NEUTRALIZE
-                            : (r.character == CHAR_FOOL)   ? CardId::FOOLISH_SHOT
-                                                           : CardId::BASH;
-        const CardId dst_id = (r.character == CHAR_SILENT) ? CardId::SUPPRESS
-                            : (r.character == CHAR_FOOL)   ? CardId::DIVINE_SHOT
-                                                           : CardId::BREAK_ID;
+        // Exact sts2.dll ArchaicTooth.cs: Bash -> Break, Neutralize -> Suppress, FoolishShot -> DivineShot, Unleash -> Protector!
+        const CardId src_id = (r.character == CHAR_SILENT)      ? CardId::NEUTRALIZE
+                            : (r.character == CHAR_FOOL)        ? CardId::FOOLISH_SHOT
+                            : (r.character == CHAR_NECROBINDER) ? CardId::UNLEASH
+                                                                : CardId::BASH;
+        const CardId dst_id = (r.character == CHAR_SILENT)      ? CardId::SUPPRESS
+                            : (r.character == CHAR_FOOL)        ? CardId::DIVINE_SHOT
+                            : (r.character == CHAR_NECROBINDER) ? CardId::PROTECTOR
+                                                                : CardId::BREAK_ID;
         for (int i = 0; i < r.deck_count; ++i) {
             if (r.deck[i].id == src_id) {
                 const uint8_t keep_upg = r.deck[i].upgraded;
@@ -1699,6 +1796,8 @@ inline void run_remove_catalog_relic(RunState& r, uint16_t cat_idx) noexcept {
     r.owned_silent_catalog_bits = 0;
     r.fool_relic_mask = 0;
     r.owned_fool_catalog_bits = 0;
+    r.necro_relic_mask = 0;
+    r.owned_necro_catalog_bits = 0;
     std::memset(r.owned_catalog_bits, 0, sizeof(r.owned_catalog_bits));
     for (int i = 0; i < r.num_relics; ++i) {
         bool found = false;
@@ -1727,6 +1826,16 @@ inline void run_remove_catalog_relic(RunState& r, uint16_t cat_idx) noexcept {
                 if (kFoolRelicCatalog[k].id == r.relic_ids[i]) {
                     r.owned_fool_catalog_bits |= static_cast<uint16_t>(1u << k);
                     r.fool_relic_mask |= kFoolRelicCatalog[k].fool_flag;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found) {
+            for (uint16_t k = 0; k < kNumNecroRelics; ++k) {
+                if (kNecroRelicCatalog[k].id == r.relic_ids[i]) {
+                    r.owned_necro_catalog_bits |= static_cast<uint16_t>(1u << k);
+                    r.necro_relic_mask |= kNecroRelicCatalog[k].necro_flag;
                     break;
                 }
             }
@@ -1763,7 +1872,8 @@ inline bool build_deck_select_groups(RunState& r, uint8_t purpose, uint8_t ench_
         bool ok = false;
         switch (purpose) {
             case DSEL_UPGRADE:           ok = is_card_upgradable_master(c); break;
-            case DSEL_REMOVE:            ok = is_card_removable_master(c); break;
+            case DSEL_REMOVE:
+            case DSEL_REMOVE_OPT:        ok = is_card_removable_master(c); break;
             case DSEL_TRANSFORM:         ok = is_card_removable_master(c); break;
             case DSEL_TRANSFORM_UPG:     ok = is_card_removable_master(c); break;
             case DSEL_CLAWS_MAUL:        ok = is_card_removable_master(c) && c.id != CardId::MAUL; break;
@@ -1892,6 +2002,9 @@ inline void populate_card_reward(RunState& r, int odds_mode, bool force_rare = f
                 } else if (r.character == CHAR_FOOL) {
                     cid = (prar == 4) ? kFoolPwrRare[r.reward_rng.next_int(kNum_kFoolPwrRare)]
                                       : kFoolPwrUncommon[r.reward_rng.next_int(kNum_kFoolPwrUncommon)];
+                } else if (r.character == CHAR_NECROBINDER) {
+                    cid = (prar == 4) ? kNecroPwrRare[r.reward_rng.next_int(kNum_kNecroPwrRare)]
+                                      : kNecroPwrUncommon[r.reward_rng.next_int(kNum_kNecroPwrUncommon)];
                 } else {
                     cid = (prar == 4) ? kIcPwrRare[r.reward_rng.next_int(kNum_kIcPwrRare)]
                                       : kIcPwrUncommon[r.reward_rng.next_int(kNum_kIcPwrUncommon)];
@@ -1983,6 +2096,19 @@ inline void populate_shop_card_slot(RunState& r, int idx, bool is_colorless, Car
             } else {
                 if (rar == 4) cid = kFoolPwrRare[r.shop_rng.next_int(kNum_kFoolPwrRare)];
                 else cid = kFoolPwrUncommon[r.shop_rng.next_int(kNum_kFoolPwrUncommon)];
+            }
+        } else if (r.character == CHAR_NECROBINDER) {
+            if (want_type == CT_ATTACK) {
+                if (rar == 4) cid = kNecroAtkRare[r.shop_rng.next_int(kNum_kNecroAtkRare)];
+                else if (rar == 3) cid = kNecroAtkUncommon[r.shop_rng.next_int(kNum_kNecroAtkUncommon)];
+                else cid = kNecroAtkCommon[r.shop_rng.next_int(kNum_kNecroAtkCommon)];
+            } else if (want_type == CT_SKILL) {
+                if (rar == 4) cid = kNecroSklRare[r.shop_rng.next_int(kNum_kNecroSklRare)];
+                else if (rar == 3) cid = kNecroSklUncommon[r.shop_rng.next_int(kNum_kNecroSklUncommon)];
+                else cid = kNecroSklCommon[r.shop_rng.next_int(kNum_kNecroSklCommon)];
+            } else {
+                if (rar == 4) cid = kNecroPwrRare[r.shop_rng.next_int(kNum_kNecroPwrRare)];
+                else cid = kNecroPwrUncommon[r.shop_rng.next_int(kNum_kNecroPwrUncommon)];
             }
         } else {
             if (want_type == CT_ATTACK) {
@@ -2351,11 +2477,14 @@ inline void enter_ancient_room(RunState& r) noexcept {
                 ? ((r.silent_relic_mask & SRF_RING_OF_THE_SNAKE) != 0)
                 : (r.character == CHAR_FOOL)
                     ? ((r.fool_relic_mask & FRF_SONG_BOW) != 0)
-                    : (r.has_burning_blood != 0);
+                    : (r.character == CHAR_NECROBINDER)
+                        ? ((r.necro_relic_mask & NRF_BOUND_PHYLACTERY) != 0)
+                        : (r.has_burning_blood != 0);
             if (has_starter_relic && !run_has_catalog_relic(r, kCatIdx_TOUCH_OF_OROBAS)) op3[n3++] = kCatIdx_TOUCH_OF_OROBAS;
-            const CardId arch_card = (r.character == CHAR_SILENT) ? CardId::NEUTRALIZE
-                                   : (r.character == CHAR_FOOL)   ? CardId::FOOLISH_SHOT
-                                                                  : CardId::BASH;
+            const CardId arch_card = (r.character == CHAR_SILENT)      ? CardId::NEUTRALIZE
+                                   : (r.character == CHAR_FOOL)        ? CardId::FOOLISH_SHOT
+                                   : (r.character == CHAR_NECROBINDER) ? CardId::UNLEASH
+                                                                       : CardId::BASH;
             bool has_arch = false;
             for (int i = 0; i < r.deck_count; ++i) if (r.deck[i].id == arch_card) { has_arch = true; break; }
             if (has_arch && !run_has_catalog_relic(r, kCatIdx_ARCHAIC_TOOTH)) op3[n3++] = kCatIdx_ARCHAIC_TOOTH;
@@ -2524,9 +2653,9 @@ inline bool run_has_card(const RunState& r, CardId cid) noexcept {
 }
 
 inline uint8_t get_potion_rarity_code(PotionId pid) noexcept {
-    if (pid == PotionId::POISON_POTION || pid == PotionId::PRECISION_POTION) return 2;
-    if (pid == PotionId::CUNNING_POTION || pid == PotionId::BOTTLED_SONG) return 3;
-    if (pid == PotionId::GHOST_IN_A_JAR || pid == PotionId::CRYSTALLINE_EUPHORIA) return 4;
+    if (pid == PotionId::POISON_POTION || pid == PotionId::PRECISION_POTION || pid == PotionId::POTION_OF_DOOM) return 2;
+    if (pid == PotionId::CUNNING_POTION || pid == PotionId::BOTTLED_SONG || pid == PotionId::BONE_BREW) return 3;
+    if (pid == PotionId::GHOST_IN_A_JAR || pid == PotionId::CRYSTALLINE_EUPHORIA || pid == PotionId::POT_OF_GHOULS) return 4;
     for (int i = 0; i < kNum_kPotionPoolCommon; ++i) if (kPotionPoolCommon[i] == pid) return 2;
     for (int i = 0; i < kNum_kPotionPoolUncommon; ++i) if (kPotionPoolUncommon[i] == pid) return 3;
     for (int i = 0; i < kNum_kPotionPoolRare; ++i) if (kPotionPoolRare[i] == pid) return 4;
@@ -2578,6 +2707,11 @@ inline void populate_specific_card_reward(RunState& r, uint8_t rar, uint8_t type
         else if (rar == 3) add_pool(kDraftFoolUncommon, kNum_kDraftFoolUncommon, true);
         else add_pool(kDraftFoolCommon, kNum_kDraftFoolCommon, true);
         if (nc == 0) add_pool(kDraftFoolCommon, kNum_kDraftFoolCommon, false);
+    } else if (r.character == CHAR_NECROBINDER) {
+        if (rar == 4) add_pool(kDraftNecroRare, kNum_kDraftNecroRare, true);
+        else if (rar == 3) add_pool(kDraftNecroUncommon, kNum_kDraftNecroUncommon, true);
+        else add_pool(kDraftNecroCommon, kNum_kDraftNecroCommon, true);
+        if (nc == 0) add_pool(kDraftNecroCommon, kNum_kDraftNecroCommon, false);
     } else {
         if (rar == 4) add_pool(kDraftIcRare, kNum_kDraftIcRare, true);
         else if (rar == 3) add_pool(kDraftIcUncommon, kNum_kDraftIcUncommon, true);
@@ -2784,12 +2918,16 @@ inline void resolve_crystal_sphere_minigame(RunState& r, int divinations) noexce
                         ? kSilentPotionPoolCommon[r.event_rng.next_int(kNum_kSilentPotionPoolCommon)]
                         : (r.character == CHAR_FOOL)
                             ? kFoolPotionPoolCommon[r.event_rng.next_int(kNum_kFoolPotionPoolCommon)]
-                            : kPotionPoolCommon[r.event_rng.next_int(kNum_kPotionPoolCommon)]); break;
+                            : (r.character == CHAR_NECROBINDER)
+                                ? kNecroPotionPoolCommon[r.event_rng.next_int(kNum_kNecroPotionPoolCommon)]
+                                : kPotionPoolCommon[r.event_rng.next_int(kNum_kPotionPoolCommon)]); break;
             case 2: push_spec_potion(r, (r.character == CHAR_SILENT)
                         ? kSilentPotionPoolRare[r.event_rng.next_int(kNum_kSilentPotionPoolRare)]
                         : (r.character == CHAR_FOOL)
                             ? kFoolPotionPoolRare[r.event_rng.next_int(kNum_kFoolPotionPoolRare)]
-                            : kPotionPoolRare[r.event_rng.next_int(kNum_kPotionPoolRare)]); break;
+                            : (r.character == CHAR_NECROBINDER)
+                                ? kNecroPotionPoolRare[r.event_rng.next_int(kNum_kNecroPotionPoolRare)]
+                                : kPotionPoolRare[r.event_rng.next_int(kNum_kPotionPoolRare)]); break;
             case 3: push_spec_card_reward(r, 2, 0, 0); break;
             case 4: push_spec_card_reward(r, 3, 0, 0); break;
             case 5: push_spec_card_reward(r, 4, 0, 0); break;
@@ -3597,6 +3735,7 @@ inline void start_run_combat(RunState& r, int enc_idx, uint8_t room_kind /*0=Mon
     r.combat.player.character = r.character;
     r.combat.player.silent_relic_mask = r.silent_relic_mask;
     r.combat.player.fool_relic_mask = r.fool_relic_mask;
+    r.combat.player.necro_relic_mask = r.necro_relic_mask;
     r.combat.floor_num = r.floor;
     if (r.character == CHAR_FOOL && r.combat.player.arrow_slots_total == 0) {
         r.combat.player.arrow_slots_total = 1;
@@ -3899,6 +4038,14 @@ inline void advance_after_rewards(RunState& r) noexcept {
             return;
         }
     }
+    // 3a. ForbiddenGrimoirePower skippable post-combat CardRemovalReward (runs AFTER relic/card/potion rewards; dedicated counter cannot be clobbered!)
+    if (r.pending_grimoire_removals > 0) {
+        uint8_t cnt = r.pending_grimoire_removals;
+        r.pending_grimoire_removals = 0;
+        uint8_t ret_p = (r.reward_return_phase == PHASE_SHOP) ? PHASE_SHOP : PHASE_MAP;
+        enter_deck_select(r, DSEL_REMOVE_OPT, cnt, ret_p);
+        if (r.phase == PHASE_DECK_SELECT) return;
+    }
     // 3b. Returning mid-shop (Orrery/Cauldron/DollysMirror) or mid-event (EndlessConveyor potion replacement)?
     if ((r.reward_return_phase == PHASE_SHOP && r.current_room_type == MPT_SHOP) ||
         (r.reward_return_phase == PHASE_EVENT && r.current_room_type == MPT_UNKNOWN)) {
@@ -3978,9 +4125,9 @@ inline void sync_combat_to_run_counters(RunState& r) noexcept {
                         mc.enchant_amt = ci.enchant_amt;
                     }
                 }
-                if (ci.id == CardId::SHOW_OFF && ci.deck_slot < r.deck_count) {
+                if ((ci.id == CardId::SHOW_OFF || ci.id == CardId::THE_SCYTHE) && ci.deck_slot < r.deck_count) {
                     MasterCard& mc = r.deck[ci.deck_slot];
-                    if (mc.id == CardId::SHOW_OFF && ci.misc > mc.misc) {
+                    if (mc.id == ci.id && ci.misc > mc.misc) {
                         mc.misc = ci.misc;
                     }
                 }
@@ -4105,6 +4252,11 @@ inline void settle_finished_combat(RunState& r) noexcept {
             } else {
                 r.pending_relic_rewards = static_cast<uint8_t>(std::min<int>(5, r.pending_relic_rewards + 1));
             }
+            // ForbiddenGrimoirePower also adds skippable CardRemovalReward on BattlewornDummy victory!
+            int16_t fg_cnt_d = r.combat.player.powers.get(PowerId::FORBIDDEN_GRIMOIRE_POWER);
+            if (fg_cnt_d > 0 && r.combat.fled == 0) {
+                r.pending_grimoire_removals = static_cast<uint8_t>(std::min<int>(10, static_cast<int>(r.pending_grimoire_removals) + fg_cnt_d));
+            }
         }
         advance_after_rewards(r);
         return;
@@ -4225,6 +4377,10 @@ inline void settle_finished_combat(RunState& r) noexcept {
         if (hunt_cnt > 0 && r.combat.fled == 0 && !is_run_ending_boss) {
             r.pending_card_rewards = static_cast<uint8_t>(std::min<int>(6, r.pending_card_rewards + hunt_cnt));
         }
+        int16_t fg_cnt = r.combat.player.powers.get(PowerId::FORBIDDEN_GRIMOIRE_POWER);
+        if (fg_cnt > 0 && r.combat.fled == 0 && !is_run_ending_boss) {
+            r.pending_grimoire_removals = static_cast<uint8_t>(std::min<int>(10, static_cast<int>(r.pending_grimoire_removals) + fg_cnt));
+        }
     }
 
     advance_after_rewards(r);
@@ -4254,11 +4410,17 @@ inline void run_reset(
     r.fool_relic_mask = 0;
     r.owned_fool_catalog_bits = 0;
     r.seen_fool_catalog_bits = 0;
+    r.necro_relic_mask = 0;
+    r.owned_necro_catalog_bits = 0;
+    r.seen_necro_catalog_bits = 0;
     r.max_act_reached = 1;
     r.ascension = ascension;
-    r.max_hp = (character == CHAR_SILENT) ? 70 : (character == CHAR_FOOL ? 77 : 80);
+    r.max_hp = (character == CHAR_SILENT)      ? 70
+             : (character == CHAR_FOOL)        ? 77
+             : (character == CHAR_NECROBINDER) ? 66
+                                               : 80;
     // Exact sts2.dll AncientEventModel::CalculateVars + Creature.cs:270 ((int)(MaxHp * 0.8m) truncates!):
-    // A0-A1 heals 100%; A2+ WearyTraveler heals 80% truncated -> 64/80 (IC), 56/70 (Silent), 61/77 (Fool)!
+    // A0-A1 heals 100%; A2+ WearyTraveler heals 80% truncated -> 64/80 (IC), 56/70 (Silent), 61/77 (Fool), 52/66 (Necro)!
     r.hp = (ascension >= 2)
         ? static_cast<int16_t>(std::floor(static_cast<double>(r.max_hp) * Sts2MacroConstants::kWearyHealFrac + 1e-9))
         : r.max_hp;
@@ -4277,6 +4439,12 @@ inline void run_reset(
         r.relic_ids[0] = RelicId::SONG_BOW;
         r.num_relics = 1;
         run_mark_catalog_relic(r, kCatIdx_SONG_BOW);
+    } else if (character == CHAR_NECROBINDER) {
+        r.has_burning_blood = 0;
+        r.necro_relic_mask = NRF_BOUND_PHYLACTERY;
+        r.relic_ids[0] = RelicId::BOUND_PHYLACTERY;
+        r.num_relics = 1;
+        run_mark_catalog_relic(r, kCatIdx_BOUND_PHYLACTERY);
     } else {
         r.has_burning_blood = 1;
         r.relic_ids[0] = RelicId::BURNING_BLOOD;
@@ -4310,6 +4478,12 @@ inline void run_reset(
         for (int i = 0; i < 5; ++i) r.deck[r.deck_count++] = {CardId::STRIKE_FOOL, 0, 0, 0, 0};
         for (int i = 0; i < 4; ++i) r.deck[r.deck_count++] = {CardId::DEFEND_FOOL, 0, 0, 0, 0};
         r.deck[r.deck_count++] = {CardId::FOOLISH_SHOT, 0, 0, 0, 0};
+    } else if (character == CHAR_NECROBINDER) {
+        // Official STS2 v0.114.0 Necrobinder Starter Deck: 4x Strike, 4x Defend, 1x Bodyguard, 1x Unleash (+ Ascender's Bane on A5+)
+        for (int i = 0; i < 4; ++i) r.deck[r.deck_count++] = {CardId::STRIKE_NECROBINDER, 0, 0, 0, 0};
+        for (int i = 0; i < 4; ++i) r.deck[r.deck_count++] = {CardId::DEFEND_NECROBINDER, 0, 0, 0, 0};
+        r.deck[r.deck_count++] = {CardId::BODYGUARD, 0, 0, 0, 0};
+        r.deck[r.deck_count++] = {CardId::UNLEASH, 0, 0, 0, 0};
     } else {
         // Official STS2 v0.114.0 Ironclad Starter Deck: 5x Strike, 4x Defend, 1x Bash (+ Ascender's Bane on A5+)
         for (int i = 0; i < 5; ++i) r.deck[r.deck_count++] = {CardId::STRIKE_IRONCLAD, 0, 0, 0, 0};
@@ -4396,6 +4570,7 @@ inline void compute_e2e_action_mask(const RunState& r, uint8_t* mask) noexcept {
                             cj.cost_override_base_cnt == ci.cost_override_base_cnt &&
                             cj.cost_delta_turn == ci.cost_delta_turn &&
                             cj.cost_delta_until_played == ci.cost_delta_until_played &&
+                            cj.cost_delta_combat == ci.cost_delta_combat &&
                             cj.afflictions == ci.afflictions &&
                             cj.misc == ci.misc && cj.enchant_id == ci.enchant_id &&
                             cj.enchant_amt == ci.enchant_amt && cj.enchant_flags == ci.enchant_flags &&
@@ -4587,6 +4762,7 @@ inline void execute_deck_select_group(RunState& r, int g_raw) noexcept {
                     upgrade_master_card_in_place(r.deck[didx]);
                     break;
                 case DSEL_REMOVE:
+                case DSEL_REMOVE_OPT:
                 case DSEL_AMALGAMATE_STRIKE:
                 case DSEL_AMALGAMATE_DEFEND:
                     run_remove_deck_idx(r, didx);
@@ -5183,8 +5359,11 @@ inline float run_step(RunState& r, int32_t action) noexcept {
                             : (r.character == CHAR_FOOL)
                                 ? ((prar >= 4) ? kFoolPwrRare[r.event_rng.next_int(kNum_kFoolPwrRare)]
                                                : kFoolPwrUncommon[r.event_rng.next_int(kNum_kFoolPwrUncommon)])
-                                : ((prar >= 4) ? kIcPwrRare[r.event_rng.next_int(kNum_kIcPwrRare)]
-                                               : kIcPwrUncommon[r.event_rng.next_int(kNum_kIcPwrUncommon)]);
+                                : (r.character == CHAR_NECROBINDER)
+                                    ? ((prar >= 4) ? kNecroPwrRare[r.event_rng.next_int(kNum_kNecroPwrRare)]
+                                                   : kNecroPwrUncommon[r.event_rng.next_int(kNum_kNecroPwrUncommon)])
+                                    : ((prar >= 4) ? kIcPwrRare[r.event_rng.next_int(kNum_kIcPwrRare)]
+                                                   : kIcPwrUncommon[r.event_rng.next_int(kNum_kIcPwrUncommon)]);
                         run_add_card(r, pcid, 0);
                         advance_after_rewards(r);
                     } else if (opt.sub_param == EVRC_IC_ZERO_COST) {
@@ -5205,6 +5384,13 @@ inline float run_step(RunState& r, int32_t action) noexcept {
                             zcid = (zrar >= 4) ? kFoolZeroRare[r.event_rng.next_int(2)]
                                  : (zrar == 3) ? kFoolZeroUncommon[r.event_rng.next_int(6)]
                                                : kFoolZeroCommon[r.event_rng.next_int(4)];
+                        } else if (r.character == CHAR_NECROBINDER) {
+                            static constexpr CardId kNecroZeroCommon[2]   = {CardId::POKE, CardId::WISP};
+                            static constexpr CardId kNecroZeroUncommon[2] = {CardId::FETCH, CardId::RIGHT_HAND_HAND};
+                            static constexpr CardId kNecroZeroRare[5]     = {CardId::MISERY, CardId::NEUROSURGE, CardId::OBLIVION, CardId::SHARED_FATE, CardId::UNDEATH};
+                            zcid = (zrar >= 4) ? kNecroZeroRare[r.event_rng.next_int(5)]
+                                 : (zrar == 3) ? kNecroZeroUncommon[r.event_rng.next_int(2)]
+                                               : kNecroZeroCommon[r.event_rng.next_int(2)];
                         } else {
                             static constexpr CardId kIcZeroCommon[1]   = {CardId::ANGER};
                             static constexpr CardId kIcZeroUncommon[5] = {CardId::BATTLE_TRANCE, CardId::BLOODLETTING, CardId::BULLY, CardId::RAGE, CardId::SPITE};
@@ -5253,7 +5439,9 @@ inline float run_step(RunState& r, int32_t action) noexcept {
                                         ? kSilentPotionPoolUncommon[r.reward_rng.next_int(kNum_kSilentPotionPoolUncommon)]
                                         : (r.character == CHAR_FOOL)
                                             ? kFoolPotionPoolUncommon[r.reward_rng.next_int(kNum_kFoolPotionPoolUncommon)]
-                                            : kPotionPoolUncommon[r.reward_rng.next_int(kNum_kPotionPoolUncommon)])
+                                            : (r.character == CHAR_NECROBINDER)
+                                                ? kNecroPotionPoolUncommon[r.reward_rng.next_int(kNum_kNecroPotionPoolUncommon)]
+                                                : kPotionPoolUncommon[r.reward_rng.next_int(kNum_kPotionPoolUncommon)])
                                     : (opt.sub_param == 3)
                                         ? PotionId::GLOWWATER_POTION
                                         : (r.cur_event_id == 11

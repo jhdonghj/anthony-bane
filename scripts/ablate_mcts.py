@@ -143,7 +143,7 @@ def main() -> None:
     ap.add_argument("--n-gpus", type=int, default=1)
     ap.add_argument("--n-envs", type=int, default=64)
     ap.add_argument("--ascension", type=int, default=10)
-    ap.add_argument("--character", type=str, default="ironclad", choices=["ironclad", "silent", "mixed", "fool", "mixed_all"])
+    ap.add_argument("--character", type=str, default="ironclad", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "mixed_all"])
     ap.add_argument("--out", type=str, required=True)
     args = ap.parse_args()
 

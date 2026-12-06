@@ -5,6 +5,7 @@
 #include "sts2/core/state.hpp"
 #include "sts2/sim/cards_silent.hpp"
 #include "sts2/sim/cards_fool.hpp"
+#include "sts2/sim/cards_necrobinder.hpp"
 
 namespace sts2 {
 
@@ -172,6 +173,9 @@ enum CardMetaFlags : uint32_t {
     CMF_WAH             = 1u << 15, // Fool Wah melody tag
     CMF_CHO             = 1u << 16, // Fool Cho melody tag
     CMF_KI              = 1u << 17, // Fool Ki melody tag
+    CMF_OSTY_ATTACK     = 1u << 18, // Necrobinder OstyAttack tag (FromOsty damage, Squeeze count)
+    CMF_UPG_COST2       = 1u << 19, // Upgrade reduces cost by 2 (BansheesCry 9 -> 7)
+    CMF_ETERNAL         = 1u << 20, // Eternal keyword (cannot be removed/transformed from master deck)
 };
 
 struct CardMeta {
@@ -382,11 +386,11 @@ inline CardMeta get_card_meta(CardId id) noexcept {
         case CardId::APPARITION:         return {1, CT_SKILL,  TT_SELF,      CMF_ETHEREAL | CMF_EXHAUST | CMF_UPG_NO_ETHEREAL, 0, 0, 0, 0, 1, 1};
         case CardId::BIASED_COGNITION:   return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   5, 6};
         case CardId::BRIGHTEST_FLAME:    return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 2, 2,   0, 0,   2, 3}; // dmg=maxHpLoss, magic=energy&draw
-        case CardId::FORBIDDEN_GRIMOIRE: return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::FORBIDDEN_GRIMOIRE: return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1 | CMF_ETERNAL,              0, 0,   0, 0,   1, 1};
         case CardId::MAUL:               return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 5, 6,   2, 2,   2, 3}; // blk=hits, magic=increase
         case CardId::METEOR_SHOWER:      return {0, CT_ATTACK, TT_ALL_ENEMY, CMF_NONE,                                14, 21,  0, 0,   2, 2};
         case CardId::NEOWS_FURY:         return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_EXHAUST,                             10, 14,  0, 0,   2, 3};
-        case CardId::PROTECTOR:          return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_UPG_COST1,                           10, 15,  0, 0,   0, 0};
+        case CardId::PROTECTOR:          return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_UPG_COST1 | CMF_OSTY_ATTACK,         10, 15,  0, 0,   0, 0};
         case CardId::QUADCAST:           return {1, CT_SKILL,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   4, 4};
         case CardId::RELAX:              return {3, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,  16, 18,  2, 3};
         case CardId::SUPPRESS:           return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_INNATE,                              11, 17,  0, 0,   3, 5};
@@ -637,6 +641,102 @@ inline CardMeta get_card_meta(CardId id) noexcept {
         case CardId::THE_WORLD:          return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   5, 7};
         case CardId::WHEEL_OF_FORTUNE:   return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   7, 9};
 
+        // ====================================================================
+        // NECROBINDER CARDS (STS2 v0.114.0 — 86 SP + 2 Tokens; FORBIDDEN_GRIMOIRE/PROTECTOR/UNDEATH above)
+        // ====================================================================
+        // Necrobinder Basic (4) & Tokens (2)
+        case CardId::STRIKE_NECROBINDER: return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                               6, 9,   0, 0,   0, 0};
+        case CardId::DEFEND_NECROBINDER: return {1, CT_SKILL,  TT_SELF,      CMF_DEFEND,                               0, 0,   5, 8,   0, 0};
+        case CardId::BODYGUARD:          return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   5, 7};
+        case CardId::UNLEASH:            return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_OSTY_ATTACK,                          6, 9,   0, 0,   0, 0};
+        case CardId::SOUL:               return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   2, 3};
+        case CardId::SWEEPING_GAZE:      return {0, CT_ATTACK, TT_RANDOM,    CMF_OSTY_ATTACK | CMF_ETHEREAL | CMF_EXHAUST, 10, 15, 0, 0, 0, 0};
+
+        // Necrobinder Attacks (32 draftable: 12 Common, 12 Uncommon, 8 Rare)
+        case CardId::BANSHEES_CRY:       return {9, CT_ATTACK, TT_ALL_ENEMY, CMF_UPG_COST2,                           33,33,   0, 0,   2, 2};
+        case CardId::BLIGHT_STRIKE:      return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                               8,10,   0, 0,   0, 0};
+        case CardId::BONE_SHARDS:        return {1, CT_ATTACK, TT_ALL_ENEMY, CMF_OSTY_ATTACK,                          9,12,   9,12,   0, 0};
+        case CardId::BURY:               return {4, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                52,63,   0, 0,   0, 0};
+        case CardId::DEATH_MARCH:        return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 8, 9,   0, 0,   4, 6};
+        case CardId::DEBILITATE:         return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                10,12,   0, 0,   2, 3};
+        case CardId::DEFILE:             return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_ETHEREAL,                            13,17,   0, 0,   0, 0};
+        case CardId::DRAIN_POWER:        return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                10,12,   0, 0,   2, 3};
+        case CardId::ERADICATE:          return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_XCOST | CMF_RETAIN,                  11,14,   0, 0,   0, 0};
+        case CardId::FEAR:               return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_ETHEREAL,                             7, 8,   0, 0,   1, 2};
+        case CardId::FETCH:              return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_OSTY_ATTACK,                          3, 6,   0, 0,   1, 1};
+        case CardId::FLATTEN:            return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_OSTY_ATTACK,                         12,16,   0, 0,   0, 0};
+        case CardId::GRAVEBLAST:         return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_EXHAUST | CMF_UPG_NO_EXHAUST,         4, 6,   0, 0,   1, 1};
+        case CardId::HANG:               return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                10,13,   0, 0,   0, 0};
+        case CardId::HIGH_FIVE:          return {2, CT_ATTACK, TT_ALL_ENEMY, CMF_OSTY_ATTACK,                         11,13,   0, 0,   2, 3};
+        case CardId::MISERY:             return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_UPG_RETAIN,                           7, 9,   0, 0,   0, 0};
+        case CardId::POKE:               return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_OSTY_ATTACK,                          6, 9,   0, 0,   0, 0};
+        case CardId::PULL_FROM_BELOW:    return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 5, 7,   0, 0,   0, 0};
+        case CardId::RATTLE:             return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_OSTY_ATTACK,                          7, 9,   0, 0,   0, 0};
+        case CardId::REAP:               return {3, CT_ATTACK, TT_ANY_ENEMY, CMF_RETAIN,                              27,33,   0, 0,   0, 0};
+        case CardId::REAVE:              return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                10,13,   0, 0,   1, 1};
+        case CardId::RIGHT_HAND_HAND:    return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_OSTY_ATTACK,                          4, 6,   0, 0,   0, 0};
+        case CardId::SCULPTING_STRIKE:   return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                               9,12,   0, 0,   0, 0};
+        case CardId::SEVERANCE:          return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                13,18,   0, 0,   3, 3};
+        case CardId::SIC_EM:             return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_OSTY_ATTACK,                          5, 6,   0, 0,   3, 4};
+        case CardId::SNAP:               return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_OSTY_ATTACK,                          7,10,   0, 0,   0, 0};
+        case CardId::SOUL_STORM:         return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 9, 9,   0, 0,   4, 6};
+        case CardId::SOW:                return {1, CT_ATTACK, TT_ALL_ENEMY, CMF_RETAIN,                               8,11,   0, 0,   0, 0};
+        case CardId::SQUEEZE:            return {3, CT_ATTACK, TT_ANY_ENEMY, CMF_OSTY_ATTACK,                         25,30,   0, 0,   5, 6};
+        case CardId::THE_SCYTHE:         return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_EXHAUST,                             13,13,   0, 0,   5, 7};
+        case CardId::TIMES_UP:           return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_UPG_RETAIN,                           0, 0,   0, 0,   0, 0};
+        case CardId::VEILPIERCER:        return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                10,13,   0, 0,   1, 1};
+
+        // Necrobinder Skills (30 new + UNDEATH above: 8 Common, 14 Uncommon, 9 Rare)
+        case CardId::AFTERLIFE:          return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   6, 9};
+        case CardId::BORROWED_TIME:      return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   4, 6};
+        case CardId::CAPTURE_SPIRIT:     return {1, CT_SKILL,  TT_ANY_ENEMY, CMF_NONE,                                 3, 4,   0, 0,   3, 4};
+        case CardId::CLEANSE:            return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   3, 5};
+        case CardId::DEATHBRINGER:       return {2, CT_SKILL,  TT_ALL_ENEMY, CMF_NONE,                                 0, 0,   0, 0,  21,26};
+        case CardId::DEATHS_DOOR:        return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   6, 7,   2, 2};
+        case CardId::DEFY:               return {1, CT_SKILL,  TT_ANY_ENEMY, CMF_ETHEREAL,                             0, 0,   6, 9,   1, 1};
+        case CardId::DELAY:              return {2, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,  11,13,   1, 2};
+        case CardId::DIRGE:              return {0, CT_SKILL,  TT_SELF,      CMF_XCOST | CMF_EXHAUST,                  0, 0,   0, 0,   3, 4};
+        case CardId::DREDGE:             return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_RETAIN,             0, 0,   0, 0,   3, 3};
+        case CardId::EIDOLON:            return {2, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_COST1,              0, 0,   0, 0,   0, 0};
+        case CardId::END_OF_DAYS:        return {3, CT_SKILL,  TT_ALL_ENEMY, CMF_NONE,                                 0, 0,   0, 0,  29,37};
+        case CardId::ENFEEBLING_TOUCH:   return {1, CT_SKILL,  TT_ANY_ENEMY, CMF_ETHEREAL,                             0, 0,   0, 0,   8,11};
+        case CardId::GRAVE_WARDEN:       return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   8,11,   1, 1};
+        case CardId::INVOKE:             return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::MELANCHOLY:         return {3, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,  13,17,   1, 1};
+        case CardId::NEGATIVE_PULSE:     return {1, CT_SKILL,  TT_ALL_ENEMY, CMF_NONE,                                 0, 0,   5, 6,   7,11};
+        case CardId::NO_ESCAPE:          return {1, CT_SKILL,  TT_ANY_ENEMY, CMF_NONE,                                 0, 0,   0, 0,  10,15};
+        case CardId::OBLIVION:           return {0, CT_SKILL,  TT_ANY_ENEMY, CMF_NONE,                                 0, 0,   0, 0,   3, 4};
+        case CardId::PARSE:              return {1, CT_SKILL,  TT_SELF,      CMF_ETHEREAL,                             0, 0,   0, 0,   3, 4};
+        case CardId::PULL_AGGRO:         return {2, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   7, 9,   4, 5};
+        case CardId::PUTREFY:            return {1, CT_SKILL,  TT_ANY_ENEMY, CMF_EXHAUST,                              0, 0,   0, 0,   2, 3};
+        case CardId::REANIMATE:          return {3, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,  20,25};
+        case CardId::SACRIFICE:          return {1, CT_SKILL,  TT_SELF,      CMF_RETAIN | CMF_UPG_COST1,               0, 0,   0, 0,   3, 3};
+        case CardId::SCOURGE:            return {1, CT_SKILL,  TT_ANY_ENEMY, CMF_NONE,                                 0, 0,   0, 0,  13,16};
+        case CardId::SEANCE:             return {1, CT_SKILL,  TT_SELF,      CMF_ETHEREAL | CMF_UPG_COST1,             0, 0,   0, 0,   1, 1};
+        case CardId::SHARED_FATE:        return {0, CT_SKILL,  TT_ANY_ENEMY, CMF_EXHAUST,                              0, 0,   0, 0,   2, 3};
+        case CardId::SPUR:               return {1, CT_SKILL,  TT_SELF,      CMF_RETAIN,                               0, 0,   0, 0,   3, 5};
+        case CardId::TRANSFIGURE:        return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_NO_EXHAUST,         0, 0,   0, 0,   1, 1};
+        case CardId::WISP:               return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_RETAIN,             0, 0,   0, 0,   1, 1};
+
+        // Necrobinder Powers (17 draftable: 9 Uncommon, 8 Rare)
+        case CardId::CALCIFY:            return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   4, 6};
+        case CardId::CALL_OF_THE_VOID:   return {1, CT_POWER,  TT_SELF,      CMF_UPG_INNATE,                           0, 0,   0, 0,   1, 1};
+        case CardId::COUNTDOWN:          return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   6, 9};
+        case CardId::DANSE_MACABRE:      return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   4, 6};
+        case CardId::DEMESNE:            return {3, CT_POWER,  TT_SELF,      CMF_ETHEREAL | CMF_UPG_COST1,             0, 0,   0, 0,   1, 1};
+        case CardId::DEVOUR_LIFE:        return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::FRIENDSHIP:         return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 1};
+        case CardId::HAUNT:              return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   7, 9};
+        case CardId::LETHALITY:          return {1, CT_POWER,  TT_SELF,      CMF_ETHEREAL,                             0, 0,   0, 0,  50,75};
+        case CardId::NECRO_MASTERY:      return {2, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   5, 8};
+        case CardId::NEUROSURGE:         return {0, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   3, 4};
+        case CardId::PAGESTORM:          return {1, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::REAPER_FORM:        return {3, CT_POWER,  TT_SELF,      CMF_UPG_RETAIN,                           0, 0,   0, 0,   1, 1};
+        case CardId::SENTRY_MODE:        return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::SHROUD:             return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   3, 4};
+        case CardId::SLEIGHT_OF_FLESH:   return {2, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   9,13};
+        case CardId::SPIRIT_OF_ASH:      return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   4, 5};
+
         default:                       return {1, CT_SKILL,  TT_SELF,      CMF_NONE,   0, 0,   0, 0,   0, 0};
             }
         };
@@ -682,6 +782,48 @@ inline bool is_melody_card(CardId id) noexcept {
     return (get_card_meta(id).meta_flags & (CMF_WAH | CMF_CHO | CMF_KI)) != 0;
 }
 
+inline bool is_osty_attack_card(CardId id) noexcept {
+    return (get_card_meta(id).meta_flags & CMF_OSTY_ATTACK) != 0;
+}
+
+inline bool is_card_ethereal(const CardInstance& c, const CardMeta& m) noexcept {
+    const bool upg = (c.flags & CF_UPGRADED) != 0;
+    const bool base_eth = ((m.meta_flags & CMF_ETHEREAL) != 0) && !(upg && ((m.meta_flags & CMF_UPG_NO_ETHEREAL) != 0));
+    return base_eth || ((c.flags & CF_ETHEREAL) != 0) || ((c.afflictions & AFF_HEXED) != 0);
+}
+
+inline bool is_card_retain(const CardInstance& c, const CardMeta& m) noexcept {
+    const bool upg = (c.flags & CF_UPGRADED) != 0;
+    return ((m.meta_flags & CMF_RETAIN) != 0) ||
+           (upg && ((m.meta_flags & CMF_UPG_RETAIN) != 0)) ||
+           ((c.flags & CF_RETAIN) != 0) ||
+           (c.enchant_id == static_cast<uint8_t>(EnchantId::STEADY)) ||
+           (c.enchant_id == static_cast<uint8_t>(EnchantId::ROYALLY_APPROVED));
+}
+
+inline bool is_necrobinder_supported_card(CardId id) noexcept {
+    static const std::array<uint8_t, NUM_CARDS + 1> kSupported = []() {
+        std::array<uint8_t, NUM_CARDS + 1> tbl{};
+        auto mark = [&](CardId cid) {
+            const uint16_t idx = static_cast<uint16_t>(cid);
+            if (idx > 0 && idx <= NUM_CARDS) tbl[idx] = 1;
+        };
+        for (CardId cid : kAllNecroCards) mark(cid);
+        mark(CardId::SOUL);
+        mark(CardId::SWEEPING_GAZE);
+        for (CardId cid : kAllNeutralCards) mark(cid);
+        mark(CardId::MAD_SCIENCE);
+        mark(CardId::DOWSING);
+        mark(CardId::SPOILS_MAP);
+        mark(CardId::BYRDONIS_EGG);
+        mark(CardId::LANTERN_KEY);
+        tbl[static_cast<uint16_t>(CardId::SPLASH)] = 0;
+        return tbl;
+    }();
+    const uint16_t idx = static_cast<uint16_t>(id);
+    return (idx > 0 && idx <= NUM_CARDS) && (kSupported[idx] != 0);
+}
+
 inline int melodies_this_turn(const PlayerState& p) noexcept {
     return (p.wah_started_turn > 0 ? 1 : 0) +
            (p.cho_started_turn > 0 ? 1 : 0) +
@@ -702,7 +844,8 @@ inline bool card_gains_block_for_stretch(const CardInstance& c, const CardMeta& 
         return true;
     }
     return c.id == CardId::ENTRENCH || c.id == CardId::FISTICUFFS ||
-           c.id == CardId::STACK || c.id == CardId::MIRAGE || c.id == CardId::ESCAPE_PLAN;
+           c.id == CardId::STACK || c.id == CardId::MIRAGE || c.id == CardId::ESCAPE_PLAN ||
+           c.id == CardId::SACRIFICE;
 }
 
 inline bool is_fool_supported_card(CardId id) noexcept {
@@ -802,7 +945,7 @@ inline bool is_rare_card(CardId id) noexcept {
         case CardId::THE_GAMBIT:
             return true;
         default:
-            return is_silent_rare_card(id) || is_fool_rare_card(id);
+            return is_silent_rare_card(id) || is_fool_rare_card(id) || is_necro_rare_card(id);
     }
 }
 
@@ -845,31 +988,24 @@ inline TargetType get_combat_card_target(const CombatState& s, const CardInstanc
 //   2. TryModifyEnergyCostInCombat (Early): TangledPower (+Amount on Attacks), SpikedGauntlets (+1 on Powers), CuriousPower (-Amount on Powers)
 //   3. TryModifyEnergyCostInCombatLate (Late): Corruption (Skills -> 0), and when apply_hand_overrides=true:
 //      BrilliantScarf (6th manual play -> 0), FreeAttackPower (Attacks -> 0), FreeSkillPower (Skills -> 0)
-inline int8_t get_card_cost_fast(
+// Stage 1 LocalEnergyCost (before combat-wide Power/Relic hooks like BorrowedTime/Tangled/Corruption; used by Bookmark)
+inline int get_card_local_energy_cost(
     const CombatState& s,
     const CardInstance& c,
-    const CardMeta& m,
-    CardType eff_type,
-    bool has_corrupt,
-    bool has_free_atk,
-    bool dampened,
-    int16_t tangled,
-    bool has_free_skl = false,
-    bool apply_hand_overrides = true) noexcept
+    const CardMeta& m) noexcept
 {
     if (m.meta_flags & CMF_XCOST) return s.player.energy;
-
-    // Stage 1: Local card cost (clamped >= 0 before Early hooks!)
     int cost = 0;
     if (!(c.flags & (CF_FREE_TURN | CF_FREE_COMBAT))) {
         cost = (c.cost_override >= 0)
             ? c.cost_override
             : ((c.enchant_id == static_cast<uint8_t>(EnchantId::TEZCATARAS_EMBER)) ? 0 : m.cost);
-        if ((c.flags & CF_UPGRADED) && (m.meta_flags & CMF_UPG_COST1) &&
-            c.cost_override < 0 && c.enchant_id != static_cast<uint8_t>(EnchantId::TEZCATARAS_EMBER)) {
-            cost = std::max(0, cost - 1);
+        if ((c.flags & CF_UPGRADED) && c.cost_override < 0 &&
+            c.enchant_id != static_cast<uint8_t>(EnchantId::TEZCATARAS_EMBER)) {
+            if (m.meta_flags & CMF_UPG_COST2) cost = std::max(0, cost - 2);
+            else if (m.meta_flags & CMF_UPG_COST1) cost = std::max(0, cost - 1);
         }
-        (void)dampened;
+        cost += c.cost_delta_combat;
         cost += c.cost_delta_until_played;
         cost += c.cost_delta_turn;
         if (c.id == CardId::FRANTIC_ESCAPE || c.id == CardId::UP_MY_SLEEVE) {
@@ -888,11 +1024,35 @@ inline int8_t get_card_cost_fast(
         }
         if (cost < 0) cost = 0;
     }
+    return cost;
+}
+
+inline int8_t get_card_cost_fast(
+    const CombatState& s,
+    const CardInstance& c,
+    const CardMeta& m,
+    CardType eff_type,
+    bool has_corrupt,
+    bool has_free_atk,
+    bool dampened,
+    int16_t tangled,
+    bool has_free_skl = false,
+    bool apply_hand_overrides = true) noexcept
+{
+    if (m.meta_flags & CMF_XCOST) return s.player.energy;
+    (void)dampened;
+
+    // Stage 1: Local card cost (clamped >= 0 before Early hooks!)
+    int cost = get_card_local_energy_cost(s, c, m);
 
     // Stage 2: TryModifyEnergyCostInCombat (Early hooks apply on top of CF_FREE_TURN / CF_FREE_COMBAT!)
     // PowerList runs BEFORE Hand cards in C# Hook.TryModifyEnergyCostInCombat (Tangled before Coda/ChoLimbs)!
     if (eff_type == CT_ATTACK && tangled > 0) {
         cost += tangled;
+    }
+    if (s.player.powers.count > 0) {
+        int16_t bt = s.player.powers.get(PowerId::BORROWED_TIME_POWER);
+        if (bt > 0) cost += bt;
     }
     if (c.id == CardId::CHO_LIMBS && (s.player.wah_started_turn > 0 || s.player.ki_started_turn > 0)) {
         cost = std::max(0, cost - 2);
@@ -912,6 +1072,7 @@ inline int8_t get_card_cost_fast(
         if ((s.player.relic_mask2 & RF2_BRILLIANT_SCARF) && s.player.manual_cards_played_turn == 5) return 0;
         if (eff_type == CT_SKILL && has_free_skl) return 0;
         if (eff_type == CT_ATTACK && has_free_atk) return 0;
+        if (s.player.powers.count > 0 && s.player.powers.get(PowerId::VEILPIERCER_POWER) > 0 && is_card_ethereal(c, m)) return 0;
     }
     return static_cast<int8_t>(cost);
 }

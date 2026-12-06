@@ -106,7 +106,7 @@ struct E2Ev3VectorEnv {
     uint8_t ascension = 10;
     uint8_t auto_reset = 1;
     uint8_t emit_priv = 1;
-    uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed(IC+Sil), 3=Fool, 4=MixedAll
+    uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed(IC+Sil), 3=Fool, 4=MixedAll, 5=Necrobinder
     uint8_t dense_reward_shaping = 0;
     float   warmup_inject_prob = 0.0f;
     float   combat_practice_prob = 0.50f;
@@ -151,7 +151,8 @@ static inline uint8_t resolve_env_character(uint8_t mode, uint64_t sd) noexcept 
     if (mode == 1) return CHAR_SILENT;
     if (mode == 2) return (sd & 1ULL) ? CHAR_SILENT : CHAR_IRONCLAD;
     if (mode == 3) return CHAR_FOOL;
-    if (mode == 4) return static_cast<uint8_t>(sd % 3ULL); // 0=IC, 1=Silent, 2=Fool
+    if (mode == 4) return static_cast<uint8_t>(sd % 4ULL); // 0=IC, 1=Silent, 2=Fool, 3=Necrobinder
+    if (mode == 5) return CHAR_NECROBINDER;
     return CHAR_IRONCLAD;
 }
 
@@ -212,6 +213,7 @@ static inline void spawn_from_pool_v3(
     const auto& pool = v.pools[pool_id];
     if (pool.count <= 0) {
         run_reset(v.envs[env_idx], sd, v.ascension, v.warmup_inject_prob, resolve_env_character(v.character_mode, sd));
+        maybe_apply_card_bans(v, v.envs[env_idx], sd);
         v.practice_pool_id[env_idx] = -1;
         v.practice_from_event[env_idx] = 0;
         v.pre_combat_valid[env_idx] = 0;

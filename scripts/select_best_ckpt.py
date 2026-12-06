@@ -23,7 +23,7 @@ import torch.distributed as dist
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 
-from sts2.env.vec_env import E2Ev3VectorEnv
+from sts2.env.vec_env import E2Ev3VectorEnv, validate_ckpt_character
 from sts2.eval.deterministic import run_deterministic_eval_v3
 from sts2.model.transformer import E2Ev3EntityTransformer, E2Ev3ModelConfig, strip_state_dict_prefix as _strip_prefix
 from sts2.train.dist_utils import init_distributed
@@ -48,7 +48,7 @@ def main() -> None:
     ap.add_argument("--eps-per-seed", type=int, default=512)
     ap.add_argument("--eval-envs", type=int, default=32)
     ap.add_argument("--ascension", type=int, default=10)
-    ap.add_argument("--character", type=str, default="ironclad", choices=["ironclad", "silent", "mixed", "fool", "mixed_all"])
+    ap.add_argument("--character", type=str, default="ironclad", choices=["ironclad", "silent", "mixed", "fool", "mixed_all", "necrobinder"])
     ap.add_argument("--out-json", type=str, default="")
     ap.add_argument("--copy-best", type=str, default="best_unbiased.pt")
     args = ap.parse_args()
@@ -89,6 +89,7 @@ def main() -> None:
 
     # Build model once from first ckpt config
     raw0 = torch.load(cands[0], map_location="cpu", weights_only=False)
+    validate_ckpt_character(raw0, args.character, str(cands[0]))
     cfg_d = raw0.get("cfg") or raw0.get("model_cfg") or {}
     cfg = E2Ev3ModelConfig(**cfg_d)
     model = E2Ev3EntityTransformer(cfg).to(device).eval()
@@ -97,6 +98,7 @@ def main() -> None:
     for ckpt_path in cands:
         t0 = time.perf_counter()
         raw = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        validate_ckpt_character(raw, args.character, str(ckpt_path))
         wkey = "ema_model" if ("ema_model" in raw and isinstance(raw["ema_model"], dict)) else "model"
         sd = _strip_prefix(raw[wkey])
         model.load_state_dict(sd, strict=True)

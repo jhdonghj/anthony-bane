@@ -16,7 +16,7 @@ constexpr int MAX_RELICS        = 16;
 constexpr int MAX_POTIONS       = 10;
 constexpr int MAX_COMBAT_ACTIONS = 112; // 0=EndTurn, 1..60=Play, 61..78=Pot0..2, 79..99=Choice, 100..111=Pot3..4 (Pot5..9 via ACT_EXT_COMBAT_POT_START)
 constexpr int MAX_CHOICE_CANDS  = 48;
-constexpr int NUM_CHOICE_MODES  = 19;   // ChoiceMode 0..18
+constexpr int NUM_CHOICE_MODES  = 26;   // ChoiceMode 0..25
 constexpr int MAX_NIGHTMARE_SLOTS = 8;
 constexpr int MAX_SHOWOFF_SLOTS   = 4;
 constexpr int MAX_ORBS            = 10;
@@ -32,9 +32,30 @@ enum TurnStartStage : uint8_t {
 };
 
 enum CharacterId : uint8_t {
-    CHAR_IRONCLAD = 0,
-    CHAR_SILENT   = 1,
-    CHAR_FOOL     = 2,
+    CHAR_IRONCLAD    = 0,
+    CHAR_SILENT      = 1,
+    CHAR_FOOL        = 2,
+    CHAR_NECROBINDER = 3,
+};
+
+// Necrobinder-exclusive combat relic flags (9 official STS2 v0.114.0 Necrobinder relics: NecrobinderRelicPool + PhylacteryUnbound)
+enum NecroRelicFlags : uint16_t {
+    NRF_NONE                = 0,
+    NRF_BOUND_PHYLACTERY    = 1u << 0, // BeforeCombatStart: Summon 1; Turn 2+ AfterEnergyResetLate: Summon 1
+    NRF_PHYLACTERY_UNBOUND  = 1u << 1, // BeforeCombatStart: Summon 5; Every turn AfterSideTurnStart: Summon 2 (TouchOfOrobas)
+    NRF_BONE_FLUTE          = 1u << 2, // AfterAttack(Osty): +2 unpowered Block
+    NRF_BOOK_REPAIR_KNIFE   = 1u << 3, // AfterDiedToDoom(fatal non-minion enemy): heal 3 each
+    NRF_FUNERARY_MASK       = 1u << 4, // Turn 1 BeforeHandDraw: shuffle 3 Souls into draw pile
+    NRF_BIG_HAT             = 1u << 5, // Turn 1 AfterSideTurnStart: generate 2 distinct Ethereal class cards into hand
+    NRF_BOOKMARK            = 1u << 6, // AfterFlush: 1 random retained non-X card with cost > 0 gets -1 cost until played
+    NRF_IVORY_TILE          = 1u << 7, // AfterCardPlayed(energy_value >= 3): +1 Energy
+    NRF_UNDYING_SIGIL       = 1u << 8, // Doomed attackers deal 0.5x powered attack dmg to owner
+};
+
+enum NecroTurnFlags : uint8_t {
+    NTF_NONE              = 0,
+    NTF_DOOM_APPLIED_TURN = 1u << 0, // Owner applied Doom this turn (DeathsDoor 3x block)
+    NTF_OSTY_ATTACKED_TURN= 1u << 1, // Osty completed an attack this turn (Flatten 0-cost)
 };
 
 // Fool-exclusive combat relic flags (9 official STS2 v0.114.0 Fool relics: FoolRelicPool + Storyteller)
@@ -141,6 +162,7 @@ enum CardEnchantFlags : uint8_t {
     CEF_REPLAY_MASK  = 0x0Eu,
     CEF_SLY_COMBAT   = 1 << 4, // Permanent Sly keyword for this combat (MasterPlannerPower)
     CEF_SLY_TURN     = 1 << 5, // Single-turn Sly keyword (HandTrick, cleared at EOT)
+    CEF_PLAYED_TURN  = 1 << 6, // Card instance finished playing this turn (Fetch draw-once-per-turn, cleared at EOT/clone)
     CEF_DAMPENED_UPG = 1 << 7, // MagiKnight DampenPower temporarily stripped CF_UPGRADED (restored on death!)
 };
 
@@ -230,6 +252,13 @@ enum ChoiceMode : uint8_t {
     CHOICE_KICHANT = 16,          // KiChant: pick 1 of top 3/4 draw cards -> hand, discard rest
     CHOICE_LOCKED_IN = 17,        // LockedIn: pick 1 Shoot card from draw pile -> hand
     CHOICE_HERMIT_HAND = 18,      // TheHermit (Tarot): pick 1 hand card -> Exhaust if Curse else Discard, then draw 3/4
+    CHOICE_GRAVEBLAST = 19,       // Graveblast: pick 1 card from discard pile -> hand
+    CHOICE_DREDGE = 20,           // Dredge: pick exact min(3, hand_space, discard) cards from discard pile -> hand
+    CHOICE_CLEANSE = 21,          // Cleanse: pick 1 card from draw pile -> exhaust
+    CHOICE_SEANCE = 22,           // Seance: pick 1 card from draw pile -> transform into Soul
+    CHOICE_SCULPTING_STRIKE = 23, // SculptingStrike: pick 1 hand card without local Ethereal -> add Ethereal
+    CHOICE_SNAP_RETAIN = 24,      // Snap: pick 1 hand card without Retain -> add Retain
+    CHOICE_TRANSFIGURE = 25,      // Transfigure: pick 1 hand card -> combat cost +1 (if non-X) & BaseReplayCount++
 };
 
 inline bool is_hand_choice_mode(uint8_t mode) noexcept {
@@ -243,7 +272,10 @@ inline bool is_hand_choice_mode(uint8_t mode) noexcept {
            mode == CHOICE_NIGHTMARE_HAND ||
            mode == CHOICE_ENTROPY_HAND ||
            mode == CHOICE_FLORESCENCE ||
-           mode == CHOICE_HERMIT_HAND;
+           mode == CHOICE_HERMIT_HAND ||
+           mode == CHOICE_SCULPTING_STRIKE ||
+           mode == CHOICE_SNAP_RETAIN ||
+           mode == CHOICE_TRANSFIGURE;
 }
 
 struct CardInstance {
@@ -251,7 +283,8 @@ struct CardInstance {
     uint16_t sort_key = 0;          // Preserves sts2 CardModel.CompareTo order for StableShuffle alignment
     int8_t   cost_override = -1;    // -1 = use canonical cost
     int8_t   cost_delta_turn = 0;   // Resets at end of turn
-    int8_t   cost_delta_until_played = 0; // Resets when card is played (ExpectAFight / SlumberingEssence)
+    int8_t   cost_delta_until_played = 0; // Resets when card is played (ExpectAFight / SlumberingEssence / Bookmark)
+    int8_t   cost_delta_combat = 0; // Persists for combat (BansheesCry -2/ethereal, Melancholy -1/death, Transfigure +1)
     uint8_t  flags = 0;
     uint8_t  enchant_id = 0;        // EnchantId (0..22)
     uint8_t  enchant_amt = 0;       // EnchantmentModel.Amount
@@ -722,9 +755,20 @@ struct PlayerState {
     RelicId  relics[1] = {};              // Starter combat relic slot 0 (BurningBlood)
     uint16_t silent_relic_mask = 0;       // SilentRelicFlags bitmask (9 official Silent combat relics)
     uint16_t fool_relic_mask = 0;         // FoolRelicFlags bitmask (9 official Fool combat relics)
+    uint16_t necro_relic_mask = 0;        // NecroRelicFlags bitmask (9 official Necrobinder combat relics)
     uint16_t cards_drawn_combat = 0;      // Total cards drawn this combat (Murder: 1 + cards_drawn_combat)
     uint8_t  shivs_played_turn = 0;       // Shivs played this turn (PhantomBlades first-Shiv bonus)
-    uint8_t  character = CHAR_IRONCLAD;   // Active CharacterId (0=Ironclad, 1=Silent, 2=Fool)
+    uint8_t  character = CHAR_IRONCLAD;   // Active CharacterId (0=Ironclad, 1=Silent, 2=Fool, 3=Necrobinder)
+    // Necrobinder & Osty combat state (zeroed on non-Necrobinder runs)
+    int16_t  osty_hp = 0;                 // Current Osty HP (0 if missing/dead)
+    int16_t  osty_max_hp = 0;             // Current Osty Max HP (reset to summon amt on revive!)
+    uint8_t  osty_alive = 0;              // 1 if Osty is currently alive
+    uint8_t  osty_ever_summoned = 0;      // 1 if Osty has been summoned at least once this combat
+    uint8_t  osty_attacks_turn = 0;       // Osty attacks completed this turn (Rattle hits = 1 + osty_attacks_turn)
+    uint8_t  necro_turn_flags = 0;        // NecroTurnFlags bitmask (DoomApplied / OstyAttacked this turn)
+    uint8_t  ethereal_played_combat = 0;  // Ethereal cards finished playing this combat (PullFromBelow / BansheesCry)
+    uint8_t  non_initial_draws_turn = 0;  // Cards drawn outside initial hand draw this turn (DeathMarch)
+    uint8_t  attacks_started_turn = 0;    // Attack cards started this turn (LethalityPower first-attack check)
     // Fool combat state (zeroed on non-Fool runs)
     uint8_t  arrow_slots_total = 0;       // Total arrow slots (1 for Fool, +1 per Quiver)
     uint8_t  arrow_slots_avail = 0;       // Available (Retrieved) arrow slots
@@ -806,6 +850,7 @@ struct ChoiceState {
     uint8_t pending_stretch_tracked = 0;
     uint8_t pending_encore_tracked = 0;
     int16_t pending_strangle[MAX_ENEMIES] = {};
+    int16_t pending_oblivion[MAX_ENEMIES] = {};
 };
 
 struct CombatState {
@@ -846,6 +891,34 @@ struct CombatState {
     Rng         monster_ai_rng;
     Rng         target_rng;
     Rng         card_select_rng;
+    uint8_t     eidolon_rem_cnt = 0;   // Remaining snapshotted Ethereal cards across active Eidolon frames (LIFO stack)
+    uint8_t     eidolon_fin_cnt = 0;   // Active nested Eidolon deferred-finish stack depth (0..4)
+    uint8_t     combat_death_seq = 0;  // Increments on any creature death (lets Melancholy in Play pile self-discount)
+    uint16_t    eidolon_rem_keys[MAX_PILE] = {};
+    CardId      eidolon_rem_ids[MAX_PILE] = {};
+    struct DeferredCardFinish {
+        uint8_t      rem_cnt = 0;      // Number of top items in eidolon_rem_* owned by this Eidolon frame
+        uint8_t      should_exhaust = 0;
+        uint8_t      rep_juggling = 0;
+        uint8_t      is_dupe = 0;
+        uint8_t      is_auto_play = 0;
+        uint8_t      rebound_active = 0;
+        uint8_t      nostalgia_active = 0;
+        uint8_t      target_died = 0;
+        uint8_t      replays_left = 0;
+        uint8_t      stretch_tracked = 0;
+        uint8_t      encore_tracked = 0;
+        int8_t       target_idx = -1;
+        int8_t       x_energy = 0;
+        int8_t       eff_paid = 0;
+        int16_t      rupture_str = 0;
+        int16_t      afterimage = 0;
+        int16_t      serpent = 0;
+        uint16_t     play_ordinal = 0;
+        int16_t      strangle[MAX_ENEMIES] = {};
+        int16_t      oblivion[MAX_ENEMIES] = {};
+        CardInstance card{};
+    } eidolon_fin_stack[4];
     ChoiceState choice;
 };
 
@@ -859,6 +932,7 @@ inline bool card_instance_canonical_less(const CardInstance& a, const CardInstan
     if (a.cost_override_base_cnt != b.cost_override_base_cnt) return a.cost_override_base_cnt < b.cost_override_base_cnt;
     if (a.cost_delta_turn != b.cost_delta_turn) return a.cost_delta_turn < b.cost_delta_turn;
     if (a.cost_delta_until_played != b.cost_delta_until_played) return a.cost_delta_until_played < b.cost_delta_until_played;
+    if (a.cost_delta_combat != b.cost_delta_combat) return a.cost_delta_combat < b.cost_delta_combat;
     if (a.enchant_id != b.enchant_id) return a.enchant_id < b.enchant_id;
     if (a.enchant_amt != b.enchant_amt) return a.enchant_amt < b.enchant_amt;
     if (a.enchant_flags != b.enchant_flags) return a.enchant_flags < b.enchant_flags;
@@ -883,7 +957,8 @@ inline void clone_determinized(const CombatState& src, CombatState& dst, uint64_
     auto& draw = dst.player.draw;
     const int n = static_cast<int>(draw.count);
     if (n > 1) {
-        if (dst.choice.mode == CHOICE_DROPLET_PRECOG || dst.choice.mode == CHOICE_LOCKED_IN) {
+        if (dst.choice.mode == CHOICE_DROPLET_PRECOG || dst.choice.mode == CHOICE_LOCKED_IN ||
+            dst.choice.mode == CHOICE_CLEANSE || dst.choice.mode == CHOICE_SEANCE) {
             uint8_t order[MAX_PILE];
             uint8_t inv_perm[MAX_PILE];
             for (int i = 0; i < n; ++i) order[i] = static_cast<uint8_t>(i);

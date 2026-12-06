@@ -690,6 +690,16 @@ public sealed class AdvisorOverlay
             {
                 hc.Add(cs.RoundNumber);
                 hc.Add(me.PlayerCombatState?.Energy ?? -1);
+                try
+                {
+                    if (me.Osty is { } osty)
+                    {
+                        hc.Add(osty.IsAlive);
+                        hc.Add(osty.CurrentHp);
+                        hc.Add(osty.MaxHp);
+                    }
+                }
+                catch { }
                 hc.Add(CombatManager.Instance.History.Entries.Count());
                 foreach (var pw in me.Creature.Powers)
                 {

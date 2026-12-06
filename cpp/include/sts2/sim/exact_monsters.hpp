@@ -754,13 +754,19 @@ inline bool exact_execute_enemy_move(CombatState& s, int enemy_idx) noexcept {
             back_atk = (surrounded_enemy_side(e, enemy_idx) != s.player.facing_enemy);
         }
         int32_t hp_before_atk = s.player.hp;
+        int32_t osty_hp_before_atk = s.player.osty_hp;
         int unblocked_hits = 0;
         for (int h = 0; h < hits && s.player.hp > 0 && e.alive; ++h) {
-            int32_t dmg = calc_attack_damage(base_dmg, e.powers, s.player.powers, false, true, 0, back_atk, false, false, false, (s.player.silent_relic_mask & SRF_PAPER_KRANE) != 0);
+            const int16_t e_doom = e.powers.get(PowerId::DOOM_POWER);
+            const bool undying_half = ((s.player.necro_relic_mask & NRF_UNDYING_SIGIL) != 0) && (e_doom > 0) && (e.hp <= e_doom);
+            int32_t dmg = calc_attack_damage(base_dmg, e.powers, s.player.powers, false, true, 0, back_atk, false, false, false, (s.player.silent_relic_mask & SRF_PAPER_KRANE) != 0, undying_half);
             int32_t hp_pre_hit = s.player.hp;
+            int32_t osty_pre_hit = s.player.osty_hp;
             deal_damage_to_player(s, dmg, false, true, &e, nullptr);
-            if (s.player.hp < hp_pre_hit) {
+            if (s.player.hp < hp_pre_hit || s.player.osty_hp < osty_pre_hit) {
                 unblocked_hits++;
+            }
+            if (s.player.hp < hp_pre_hit) {
                 int16_t pc = e.powers.get(PowerId::PAPER_CUTS_POWER);
                 if (pc > 0 && s.player.max_hp > 1) {
                     s.player.max_hp = static_cast<int16_t>(std::max<int32_t>(1, s.player.max_hp - pc));
@@ -781,8 +787,9 @@ inline bool exact_execute_enemy_move(CombatState& s, int enemy_idx) noexcept {
         if (suck > 0 && unblocked_hits > 0 && e.alive) {
             apply_power(e.powers, PowerId::STRENGTH_POWER, static_cast<int16_t>(suck * unblocked_hits));
         }
-        // ImbalancedPower (BowlbugRock): if attacks are fully blocked (0 HP lost), sets off-balance!
-        if (hits > 0 && e.alive && e.powers.get(PowerId::IMBALANCED_POWER) > 0 && s.player.hp == hp_before_atk) {
+        // ImbalancedPower (BowlbugRock): if attacks are fully blocked (0 HP lost by Player or Osty), sets off-balance!
+        if (hits > 0 && e.alive && e.powers.get(PowerId::IMBALANCED_POWER) > 0 &&
+            s.player.hp == hp_before_atk && s.player.osty_hp == osty_hp_before_atk) {
             e.flags2 |= EF2_OFF_BALANCE;
         }
     };
@@ -802,6 +809,7 @@ inline bool exact_execute_enemy_move(CombatState& s, int enemy_idx) noexcept {
             e.hp = 0;
             e.block = 0;
             e.powers.clear();
+            on_any_creature_died_melancholy(s);
             return false;
         }
 
@@ -967,6 +975,7 @@ inline bool exact_execute_enemy_move(CombatState& s, int enemy_idx) noexcept {
             e.hp = 0;
             e.block = 0;
             e.powers.clear();
+            on_any_creature_died_melancholy(s);
             return false;
         }
 
@@ -1123,10 +1132,13 @@ inline bool exact_execute_enemy_move(CombatState& s, int enemy_idx) noexcept {
             auto is_basic = [](CardId cid) {
                 return cid == CardId::STRIKE_IRONCLAD || cid == CardId::DEFEND_IRONCLAD || cid == CardId::BASH ||
                        cid == CardId::STRIKE_SILENT || cid == CardId::DEFEND_SILENT ||
-                       cid == CardId::NEUTRALIZE || cid == CardId::SURVIVOR;
+                       cid == CardId::NEUTRALIZE || cid == CardId::SURVIVOR ||
+                       cid == CardId::STRIKE_NECROBINDER || cid == CardId::DEFEND_NECROBINDER ||
+                       cid == CardId::BODYGUARD || cid == CardId::UNLEASH;
             };
             auto is_uncommon = [](CardId cid) {
                 if (is_silent_uncommon_card(cid)) return true;
+                if (is_necro_uncommon_card(cid)) return true;
                 switch (cid) {
                     case CardId::ASHEN_STRIKE: case CardId::BATTLE_TRANCE: case CardId::BLOODLETTING:
                     case CardId::BLUDGEON: case CardId::BULLY: case CardId::BURNING_PACT:
@@ -1148,8 +1160,9 @@ inline bool exact_execute_enemy_move(CombatState& s, int enemy_idx) noexcept {
                 switch (cid) {
                     case CardId::ABUNDANCE: case CardId::APOTHEOSIS: case CardId::APPARITION:
                     case CardId::BREAK_ID: case CardId::BRIGHTEST_FLAME: case CardId::CORRUPTION:
-                    case CardId::MAUL: case CardId::NEOWS_FURY: case CardId::RELAX:
-                    case CardId::SUPPRESS: case CardId::WHISTLE: case CardId::WISH: case CardId::WRAITH_FORM:
+                    case CardId::FORBIDDEN_GRIMOIRE: case CardId::MAUL: case CardId::NEOWS_FURY:
+                    case CardId::PROTECTOR: case CardId::RELAX: case CardId::SUPPRESS:
+                    case CardId::WHISTLE: case CardId::WISH: case CardId::WRAITH_FORM:
                         return true;
                     default: return false;
                 }
@@ -1261,6 +1274,9 @@ inline bool exact_execute_enemy_move(CombatState& s, int enemy_idx) noexcept {
             e.block = 0;
             e.powers.clear();
             e.stolen_card = CardInstance{};
+            if (m.flags & MF_SUICIDE) {
+                on_any_creature_died_melancholy(s);
+            }
         }
     }
 

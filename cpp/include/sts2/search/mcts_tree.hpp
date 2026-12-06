@@ -143,7 +143,7 @@ struct SearchEdgeV3 {
     float   hp_sum = 0.0f;       // Secondary predicted post-combat HP sum (aux_hp / realized hp_frac)
 };
 
-static constexpr int LOOP_NUM_CONSUMABLE_BUFFS = 15;
+static constexpr int LOOP_NUM_CONSUMABLE_BUFFS = 17;
 
 struct LoopSigV3 {
     uint64_t piles_hash = 0;
@@ -162,11 +162,18 @@ struct LoopSigV3 {
     uint8_t  fool_turn_flags = 0;
     uint8_t  melody_mask = 0;
     uint8_t  orb_count = 0;
+    uint8_t  osty_alive = 0;
+    uint8_t  osty_attacks_turn = 0;
+    uint8_t  necro_turn_flags = 0;
+    uint8_t  attacks_started_turn = 0;
     uint16_t relic_flags = 0;
     uint16_t cards_played_turn = 0;
     int16_t  hp = 0;
     int16_t  block = 0;
     int16_t  player_str = 0;
+    int16_t  osty_hp = 0;
+    int16_t  osty_max_hp = 0;
+    int16_t  borrowed_time_pwr = 0;
     int16_t  consumable_buffs[LOOP_NUM_CONSUMABLE_BUFFS] = {};
     int32_t  sum_enemy_hp = 0;
     int16_t  enemy_hp[MAX_ENEMIES] = {};
@@ -220,6 +227,8 @@ inline void extract_consumable_loop_buffs(
             case PowerId::QUIETUS_POWER:         out_buffs[12] = ps.amount; break;
             case PowerId::AIM_POWER:             out_buffs[13] = ps.amount; break;
             case PowerId::STRETCH_POWER:         out_buffs[14] = ps.amount; break;
+            case PowerId::LETHALITY_POWER:       out_buffs[15] = ps.amount; break;
+            case PowerId::VEILPIERCER_POWER:     out_buffs[16] = ps.amount; break;
             default: break;
         }
     }
@@ -252,6 +261,13 @@ inline LoopSigV3 make_loop_sig(const RunState& r) noexcept {
         for (int oi = 0; oi < MAX_ORBS; ++oi) {
             sig.orbs[oi] = (oi < p.orb_count) ? p.orbs[oi] : OrbSlot{};
         }
+        sig.osty_alive = p.osty_alive;
+        sig.osty_attacks_turn = p.osty_attacks_turn;
+        sig.necro_turn_flags = p.necro_turn_flags;
+        sig.attacks_started_turn = p.attacks_started_turn;
+        sig.osty_hp = p.osty_hp;
+        sig.osty_max_hp = p.osty_max_hp;
+        sig.borrowed_time_pwr = p.powers.get(PowerId::BORROWED_TIME_POWER);
         sig.relic_flags = p.relic_flags;
         sig.cards_played_turn = p.cards_played_turn;
         sig.hp = p.hp;
@@ -292,6 +308,11 @@ inline bool is_verified_productive_loop(
         if (cur.orbs[oi].type != prev.orbs[oi].type ||
             cur.orbs[oi].charge < prev.orbs[oi].charge) return false;  // Orb type changed or Glass/Dark charge degraded
     }
+    if (cur.osty_alive != prev.osty_alive || cur.osty_hp < prev.osty_hp || cur.osty_max_hp < prev.osty_max_hp) return false;
+    if (cur.osty_attacks_turn < prev.osty_attacks_turn) return false;
+    if (cur.borrowed_time_pwr > prev.borrowed_time_pwr) return false; // Escalating BorrowedTime cost breaks loop!
+    if (cur.necro_turn_flags != prev.necro_turn_flags) return false;   // No 1-time Doom/Osty turn flag transition
+    if (prev.attacks_started_turn == 0 && cur.attacks_started_turn > 0 && cur_cbt.player.powers.get(PowerId::LETHALITY_POWER) > 0) return false;
     if (cur.juggling_attacks != prev.juggling_attacks && cur_cbt.player.powers.get(PowerId::JUGGLING_POWER) > 0) return false;
     if (cur.piles_hash != prev.piles_hash) return false;
     if (cur.energy < prev.energy || cur.hp < prev.hp || cur.block < prev.block) return false;
@@ -592,7 +613,7 @@ struct SearchVecEnvV3 {
     std::vector<FailedCombatSnapV3> failed_combats;
     uint8_t enable_fail_harvest = 0;
     uint8_t ascension = 10;
-    uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed (alternating per seed)
+    uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed(IC+Sil), 3=Fool, 4=MixedAll(4-char), 5=Necrobinder
 
     // Search engine state
     SearchConfigV3 scfg;
@@ -981,7 +1002,8 @@ inline void build_turn_beam_for_env(
         }
         const int32_t fool_stack = std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::AIM_POWER))) * 2 +
                                    std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::STRETCH_POWER))) * 2 +
-                                   std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::EXTRA_TURN_POWER))) * 75;
+                                   std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::EXTRA_TURN_POWER))) * 75 +
+                                   (cs.player.osty_alive ? (static_cast<int32_t>(cs.player.osty_hp) * 2) : 0);
         return edmg * 3 + static_cast<int32_t>(cs.player.block) * 2 + pw_gain * 18 + debuff_val + fool_stack - hpl * 5;
     };
 

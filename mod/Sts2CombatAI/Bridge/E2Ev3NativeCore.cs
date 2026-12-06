@@ -331,6 +331,34 @@ public static unsafe partial class E2Ev3ModAdvisor
         public byte _pad0;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct LiveNecroExtra
+    {
+        public short osty_hp;
+        public short osty_max_hp;
+        public byte osty_alive;
+        public byte osty_ever_summoned;
+        public byte osty_attacks_turn;
+        public byte necro_turn_flags;
+        public byte ethereal_played_combat;
+        public byte non_initial_draws_turn;
+        public byte attacks_started_turn;
+        public byte _pad0;
+        public fixed sbyte hand_cost_delta_combat[10];
+        public fixed sbyte _pad1[2];
+        public uint hand_played_turn_mask;
+        public fixed sbyte draw_cost_delta_combat[80];
+        public fixed sbyte disc_cost_delta_combat[80];
+        public fixed sbyte exh_cost_delta_combat[80];
+        public fixed byte hand_replay_count[10];
+        public fixed byte _pad2[2];
+        public fixed byte draw_replay_count[80];
+        public fixed byte disc_replay_count[80];
+        public fixed byte exh_replay_count[80];
+        public fixed byte draw_played_turn_mask[10];
+        public fixed byte disc_played_turn_mask[10];
+    }
+
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern int e2e_v3_live_v31_extra_size();
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
@@ -343,6 +371,10 @@ public static unsafe partial class E2Ev3ModAdvisor
     static extern int e2e_v3_live_fool_extra_size();
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern void e2e_v3_set_fool_extra(IntPtr runState, ref LiveFoolExtra extra);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v3_live_necro_extra_size();
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v3_set_necro_extra(IntPtr runState, ref LiveNecroExtra extra);
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern int e2e_v2_get_deck_group(IntPtr runState, int groupIdx, out int outCardId, out int outUpgraded, out int outEnchId, out int outEnchAmt, out int outCount, out int outFirstDeckIdx);
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
@@ -502,6 +534,10 @@ public static unsafe partial class E2Ev3ModAdvisor
             if (c is MegaCrit.Sts2.Core.Models.Cards.ShowOff so)
             {
                 return (short)Math.Clamp(so.IncreasedAim, 0, 30000);
+            }
+            if (c is MegaCrit.Sts2.Core.Models.Cards.TheScythe scythe)
+            {
+                return (short)Math.Clamp(scythe.IncreasedDamage, 0, 30000);
             }
             if (playedThisTurn != null && playedThisTurn.Contains(c))
             {
@@ -672,8 +708,75 @@ public static unsafe partial class E2Ev3ModAdvisor
         return fl;
     }
 
+    static readonly PropertyInfo? CardPlayFinishedWasEtherealProp =
+        typeof(MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayFinishedEntry).GetProperty("WasEthereal", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    static readonly PropertyInfo? CardBaseReplayCountProp =
+        typeof(CardModel).GetProperty("BaseReplayCount", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    static readonly PropertyInfo? PlayerOstyProp =
+        typeof(Player).GetProperty("Osty", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+    static bool IsCombatRelativeCostMod(LocalCostModifier m) =>
+        m.Expiration == LocalCostModifierExpiration.EndOfCombat &&
+        m.Type == LocalCostType.Relative;
+
+    static void ResolveEndOfCombatLocalCost(List<LocalCostModifier> mods, int baseC, out int permBase, out int combatDelta)
+    {
+        int v = baseC;
+        permBase = baseC;
+        combatDelta = 0;
+        foreach (var m in mods)
+        {
+            if (m.Expiration != LocalCostModifierExpiration.EndOfCombat) continue;
+            if (m.Type == LocalCostType.Relative)
+            {
+                combatDelta += m.Amount;
+                v += m.Amount;
+            }
+            else if (m.Type == LocalCostType.Absolute)
+            {
+                int nextV = m.Modify(v);
+                if (!m.IsReduceOnly || nextV < v)
+                {
+                    // Effective EndOfCombat Absolute modifier (Snecko/Slither/Madness/Enlightenment+) overwrites earlier AddThisCombat!
+                    permBase = Math.Max(0, nextV);
+                    combatDelta = 0;
+                }
+                v = nextV;
+            }
+        }
+    }
+
+    static sbyte CombatCostDeltaOf(CardModel c)
+    {
+        try
+        {
+            if (c.EnergyCost.CostsX || !c.EnergyCost.HasLocalModifiers || c.Id.Entry == "FRANTIC_ESCAPE") return 0;
+            int baseC = c.EnergyCost.GetWithModifiers(CostModifiers.None);
+            if (baseC < 0) return 0;
+            if (LocalCostModsField?.GetValue(c.EnergyCost) is List<LocalCostModifier> mods && mods.Count > 0)
+            {
+                ResolveEndOfCombatLocalCost(mods, baseC, out _, out int combatDelta);
+                return (sbyte)Math.Clamp(combatDelta, -120, 120);
+            }
+        }
+        catch { }
+        return 0;
+    }
+
+    static byte CardBaseReplayCountOf(CardModel c)
+    {
+        try
+        {
+            if (CardBaseReplayCountProp?.GetValue(c) is int rc && rc > 0)
+                return (byte)Math.Clamp(rc, 0, 15);
+        }
+        catch { }
+        return 0;
+    }
+
     // Split local card energy cost modifiers cleanly into CF_FREE_TURN / CF_FREE_COMBAT / cost_override / cost_delta_until_played,
-    // leaving cost_override = -1 for unmodified cards so global modifiers (Corruption/FreeAttack/BrilliantScarf/Stomp/FranticEscape/Tangled/SpikedGauntlets)
+    // leaving EndOfCombat relative deltas (AddThisCombat: BansheesCry/Melancholy/Transfigure) to LiveNecroExtra.*_cost_delta_combat
+    // and leaving cost_override = -1 for unmodified cards so global modifiers (Corruption/FreeAttack/BrilliantScarf/Stomp/FranticEscape/Tangled/SpikedGauntlets)
     // are computed natively in cards_ironclad.hpp:get_card_cost_fast with ZERO double-counting!
     static void FillCardCostAndFlags(CardModel c, ref byte flags, out sbyte costOverride, out sbyte costDelta, bool isConfused = false, int attacksPlayedTurn = 0)
     {
@@ -693,57 +796,83 @@ public static unsafe partial class E2Ev3ModAdvisor
             }
             if (c.Id.Entry == "STOMP")
             {
-                // STOMP implements -attacks_played_turn as an EndOfTurn local modifier, while cards_ironclad.hpp:548
-                // ALREADY subtracts attacks_played_turn! Strip Stomp's own discount so we NEVER double-discount!
+                // STOMP implements -attacks_played_turn as an EndOfTurn local modifier, while cards_ironclad.hpp
+                // ALREADY subtracts attacks_played_turn! Evaluate full modifier list chronologically and align C++ cost!
                 if (LocalCostModsField?.GetValue(c.EnergyCost) is List<LocalCostModifier> smods && smods.Count > 0)
                 {
-                    int EvalStompDrop(LocalCostModifierExpiration drop)
+                    int EvalStompFull(LocalCostModifierExpiration drop)
                     {
                         int v = baseC;
                         foreach (var m in smods)
                             if ((m.Expiration & drop) == 0) v = m.Modify(v);
                         return Math.Max(0, v);
                     }
-                    int permC = EvalStompDrop(LocalCostModifierExpiration.EndOfTurn | LocalCostModifierExpiration.WhenPlayed);
-                    int nextTurn = EvalStompDrop(LocalCostModifierExpiration.EndOfTurn);
-                    int afterPlay = EvalStompDrop(LocalCostModifierExpiration.WhenPlayed);
-                    int expectedStompC = Math.Max(0, nextTurn - attacksPlayedTurn);
-                    if (localC == 0 && expectedStompC > 0) { flags |= (1 << 5); }
-                    else if (permC == 0 && nextTurn == 0 && afterPlay == 0 && baseC > 0)
+                    ResolveEndOfCombatLocalCost(smods, baseC, out int permBase, out int combatDelta);
+                    int permLocal = Math.Max(0, permBase + combatDelta);
+                    int nextTurn = EvalStompFull(LocalCostModifierExpiration.EndOfTurn);
+                    int afterPlay = EvalStompFull(LocalCostModifierExpiration.WhenPlayed);
+                    if (localC == 0 && nextTurn == 0 && afterPlay == 0 && permLocal == 0 && baseC > 0 && combatDelta == 0)
                     {
                         if (isConfused || c.Enchantment?.Id.Entry is "SLITHER" or "TEZCATARAS_EMBER") costOverride = 0;
                         else flags |= (1 << 6);
                         return;
                     }
-                    if (permC != baseC) costOverride = (sbyte)Math.Clamp(permC, 0, 10);
-                    int remDelta = nextTurn - permC;
-                    if (remDelta != 0) costDelta = (sbyte)Math.Clamp(remDelta, -10, 10);
+                    int expectedNextStompC = Math.Max(0, nextTurn - attacksPlayedTurn);
+                    if (localC == 0 && expectedNextStompC > 0)
+                    {
+                        flags |= (1 << 5); // CF_FREE_TURN
+                        if (permBase != baseC) costOverride = (sbyte)Math.Clamp(permBase, 0, 10);
+                        int remDelta = nextTurn - (permBase + combatDelta);
+                        if (remDelta != 0) costDelta = (sbyte)Math.Clamp(remDelta, -120, 120);
+                        return;
+                    }
+                    if (permBase != baseC) costOverride = (sbyte)Math.Clamp(permBase, 0, 10);
+                    int expectedUnclamped = permBase + combatDelta - attacksPlayedTurn;
+                    if (Math.Max(0, expectedUnclamped) != localC)
+                    {
+                        costDelta = (sbyte)Math.Clamp(localC - expectedUnclamped, -120, 120);
+                    }
+                    else if (nextTurn != permLocal)
+                    {
+                        int remDelta = nextTurn - (permBase + combatDelta);
+                        if (remDelta != 0 && Math.Max(0, expectedUnclamped + remDelta) == localC)
+                            costDelta = (sbyte)Math.Clamp(remDelta, -120, 120);
+                    }
                 }
                 return;
             }
             if (LocalCostModsField?.GetValue(c.EnergyCost) is List<LocalCostModifier> mods && mods.Count > 0)
             {
-                int EvalDrop(LocalCostModifierExpiration drop)
+                bool anyNonCombatRel = false;
+                foreach (var m in mods)
+                    if (!IsCombatRelativeCostMod(m)) { anyNonCombatRel = true; break; }
+                // Pure AddThisCombat modifiers (BansheesCry, Melancholy, Transfigure) belong exclusively in cost_delta_combat!
+                if (!anyNonCombatRel) return;
+
+                // Evaluate FULL modifier list chronologically (exact sts2.dll CardEnergyCost.GetWithModifiers order!)
+                int EvalFull(LocalCostModifierExpiration drop)
                 {
                     int v = baseC;
                     foreach (var m in mods)
                         if ((m.Expiration & drop) == 0) v = m.Modify(v);
                     return Math.Max(0, v);
                 }
-                int nextTurn = EvalDrop(LocalCostModifierExpiration.EndOfTurn);
-                int afterPlay = EvalDrop(LocalCostModifierExpiration.WhenPlayed);
-                int permC = EvalDrop(LocalCostModifierExpiration.EndOfTurn | LocalCostModifierExpiration.WhenPlayed);
+                ResolveEndOfCombatLocalCost(mods, baseC, out int permBase, out int combatDelta);
+                int permLocal = Math.Max(0, permBase + combatDelta);
+                int curLocal = EvalFull(0);
+                int nextTurn = EvalFull(LocalCostModifierExpiration.EndOfTurn);
+                int afterPlay = EvalFull(LocalCostModifierExpiration.WhenPlayed);
 
-                if (localC == 0 && nextTurn != 0)
+                if (curLocal == 0 && nextTurn != 0)
                 {
-                    // Free this turn (e.g. LiquidMemories, Discovery, MummifiedHand, InfernalBlade, Attack/Skill/Power/Colorless Potion)
+                    // Free this turn (e.g. LiquidMemories, Discovery, MummifiedHand, InfernalBlade, Flatten, Potions)
                     flags |= (1 << 5); // CF_FREE_TURN
-                    if (permC != baseC) costOverride = (sbyte)Math.Clamp(permC, 0, 10);
-                    int remDelta = nextTurn - permC;
-                    if (remDelta != 0) costDelta = (sbyte)Math.Clamp(remDelta, -10, 10);
+                    if (permBase != baseC) costOverride = (sbyte)Math.Clamp(permBase, 0, 10);
+                    int remDelta = nextTurn - (permBase + combatDelta);
+                    if (remDelta != 0) costDelta = (sbyte)Math.Clamp(remDelta, -120, 120);
                     return;
                 }
-                if (localC == 0 && nextTurn == 0 && afterPlay == 0 && baseC > 0)
+                if (curLocal == 0 && nextTurn == 0 && afterPlay == 0 && permLocal == 0 && baseC > 0 && combatDelta == 0)
                 {
                     // Permanent 0-cost this combat (Madness, TouchOfInsanity, Enlightenment+): set CF_FREE_COMBAT for obs f[1],
                     // except Snecko/Confused, Slither, & TezcatarasEmber which use costOverride = 0 (respecting Tangled/SpikedGauntlets!).
@@ -751,16 +880,16 @@ public static unsafe partial class E2Ev3ModAdvisor
                     else flags |= (1 << 6); // CF_FREE_COMBAT
                     return;
                 }
-                if (afterPlay != localC)
+                if (permBase != baseC)
                 {
-                    // Until-played modifier (e.g. Forethought, Setup, Enlightenment)
-                    if (permC != baseC) costOverride = (sbyte)Math.Clamp(permC, 0, 10);
-                    costDelta = (sbyte)Math.Clamp(localC - permC, -10, 10);
-                    return;
+                    costOverride = (sbyte)Math.Clamp(permBase, 0, 10);
                 }
-                if (localC != baseC)
+                if (afterPlay != curLocal || nextTurn != curLocal || curLocal != permLocal)
                 {
-                    costOverride = (sbyte)Math.Clamp(localC, 0, 10);
+                    // Transient modifier (e.g. Forethought, Setup, Enlightenment, Bookmark, SneckoOil, Discovery+Transfigure, Forethought+Flatten):
+                    // choose costDelta so C++ computes max(0, permBase + combatDelta + costDelta) == curLocal identically!
+                    int dCur = curLocal - (permBase + combatDelta);
+                    if (dCur != 0) costDelta = (sbyte)Math.Clamp(dCur, -120, 120);
                 }
                 return;
             }
@@ -786,7 +915,8 @@ public static unsafe partial class E2Ev3ModAdvisor
     static readonly FieldInfo? RelicTraderOwnedField = typeof(MegaCrit.Sts2.Core.Models.Events.RelicTrader).GetField("_ownedRelics", BindingFlags.Instance | BindingFlags.NonPublic);
 
     static void SyncLiveRun(IntPtr rsPtr, RunState s, Player me, ref LiveRunSyncState r, IntPtr cb, IntPtr ext,
-        int cardRewardCanReroll = 0, int[]? evGiveRelicIds = null)
+        int cardRewardCanReroll = 0, int[]? evGiveRelicIds = null, IReadOnlyList<CardModel>? handCardsOverride = null,
+        HashSet<CardModel>? skipDeckCards = null)
     {
         e2e_v2_sync_live_run(rsPtr, ref r, cb, ext);
         try
@@ -951,8 +1081,9 @@ public static unsafe partial class E2Ev3ModAdvisor
                 var dampSet = GetDampenedCards(me);
                 if (dampSet != null && dampSet.Count > 0)
                 {
+                    var dHandSrc = handCardsOverride ?? pcs.Hand.Cards;
                     int idx = 0;
-                    foreach (var c in pcs.Hand.Cards) { if (idx >= 10) break; if (dampSet.Contains(c)) dHand |= (1u << idx); idx++; }
+                    foreach (var c in dHandSrc) { if (idx >= 10) break; if (dampSet.Contains(c)) dHand |= (1u << idx); idx++; }
                     idx = 0;
                     foreach (var c in pcs.DrawPile.Cards) { if (idx >= 64) break; if (dampSet.Contains(c)) dDraw |= (1UL << idx); idx++; }
                     idx = 0;
@@ -961,11 +1092,13 @@ public static unsafe partial class E2Ev3ModAdvisor
                 e2e_v2_set_combat_extra(rsPtr, histLastAtk, manualCp, paelsCd, fakeFlower, fakeTea, pollCore, dHand, dDraw, dDisc);
             }
 
-            // Sync character flag (0=Ironclad, 1=Silent, 2=Fool), Silent combat counters, Sly masks, Nightmare queued cards, and FULL untruncated powers!
+            // Sync character flag (0=Ironclad, 1=Silent, 2=Fool, 3=Necrobinder), Silent combat counters, Sly masks, Nightmare queued cards, and FULL untruncated powers!
             LiveSilentExtra sx = default;
             sx.character = string.Equals(me.Character?.Id.Entry, "SILENT", StringComparison.OrdinalIgnoreCase)
                 ? 1
-                : (string.Equals(me.Character?.Id.Entry, "FOOL", StringComparison.OrdinalIgnoreCase) ? 2 : 0);
+                : (string.Equals(me.Character?.Id.Entry, "FOOL", StringComparison.OrdinalIgnoreCase)
+                    ? 2
+                    : (string.Equals(me.Character?.Id.Entry, "NECROBINDER", StringComparison.OrdinalIgnoreCase) ? 3 : 0));
             if (cb != IntPtr.Zero && liveCs != null && me.PlayerCombatState is { } pcsS)
             {
                 var csS = liveCs;
@@ -992,9 +1125,10 @@ public static unsafe partial class E2Ev3ModAdvisor
                 sx.discards_this_turn = (byte)Math.Clamp(discT, 0, 255);
                 sx.sly_triggered_turn = (byte)Math.Clamp(slyT, 0, 255);
 
+                var sHandSrc = handCardsOverride ?? pcsS.Hand.Cards;
                 int idxS = 0;
                 bool hasMasterPlanner = PowAmt(me.Creature, "MASTER_PLANNER_POWER") > 0;
-                foreach (var c in pcsS.Hand.Cards)
+                foreach (var c in sHandSrc)
                 {
                     if (idxS >= 10) break;
                     if (c.Keywords.Contains(CardKeyword.Sly))
@@ -1073,11 +1207,14 @@ public static unsafe partial class E2Ev3ModAdvisor
             }
             e2e_v3_set_silent_extra(rsPtr, ref sx);
 
-            // Sync Fool combat & deck-misc extra state (arrows, melodies, orbs, impaled, lullaby/yah/baton/encore/ennui, ShowOff misc)
+            // Sync Fool combat & deck-misc extra state (arrows, melodies, orbs, impaled, lullaby/yah/baton/encore/ennui, ShowOff/TheScythe misc)
             LiveFoolExtra fx = default;
-            for (int di = 0; di < me.Deck.Cards.Count && di < 80; di++)
+            int fdi = 0;
+            foreach (var dc in me.Deck.Cards)
             {
-                fx.deck_misc[di] = CardMiscOf(me.Deck.Cards[di], 0);
+                if (fdi >= 80) break;
+                if (skipDeckCards != null && skipDeckCards.Contains(dc)) continue;
+                fx.deck_misc[fdi++] = CardMiscOf(dc, 0);
             }
             if (cb != IntPtr.Zero && liveCs != null && me.PlayerCombatState is { } pcsF)
             {
@@ -1221,6 +1358,102 @@ public static unsafe partial class E2Ev3ModAdvisor
                 }
             }
             e2e_v3_set_fool_extra(rsPtr, ref fx);
+
+            // Sync Necrobinder Osty, per-combat counters, AddThisCombat cost deltas & BaseReplayCount (8th ABI)
+            LiveNecroExtra nx = default;
+            if (cb != IntPtr.Zero && liveCs != null && me.PlayerCombatState is { } pcsN)
+            {
+                var csN = liveCs;
+                Creature? ostyRef = null;
+                try
+                {
+                    if (PlayerOstyProp?.GetValue(me) is Creature osty)
+                    {
+                        ostyRef = osty;
+                        nx.osty_ever_summoned = 1;
+                        nx.osty_hp = (short)Math.Clamp(osty.CurrentHp, 0, 30000);
+                        nx.osty_max_hp = (short)Math.Clamp(osty.MaxHp, 0, 30000);
+                        nx.osty_alive = (osty.IsAlive && osty.CurrentHp > 0) ? (byte)1 : (byte)0;
+                    }
+                }
+                catch { }
+                int ethC = 0, atkT = 0, ostyAtkT = 0, nonInitDrawT = 0;
+                byte ntf = 0;
+                var fetchPlayedTurn = new HashSet<CardModel>(ReferenceEqualityComparer.Instance);
+                foreach (var h in CombatManager.Instance.History.Entries)
+                {
+                    if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayFinishedEntry cpfN &&
+                        cpfN.CardPlay.Card.Owner == me)
+                    {
+                        bool wasEth = CardPlayFinishedWasEtherealProp?.GetValue(cpfN) is bool we
+                            ? we
+                            : cpfN.CardPlay.Card.Keywords.Contains(CardKeyword.Ethereal);
+                        if (wasEth) ethC++;
+                        if (cpfN.CardPlay.Card.Id.Entry == "FETCH" && cpfN.HappenedThisTurn(csN))
+                            fetchPlayedTurn.Add(cpfN.CardPlay.Card);
+                    }
+                    else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayStartedEntry cpsN &&
+                             cpsN.CardPlay.Card.Owner == me && cpsN.HappenedThisTurn(csN))
+                    {
+                        if (cpsN.CardPlay.Card.Type == CardType.Attack) atkT++;
+                    }
+                    else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CreatureAttackedEntry caeN &&
+                             ostyRef != null && caeN.Actor == ostyRef && caeN.HappenedThisTurn(csN))
+                    {
+                        ostyAtkT++;
+                        ntf |= 2; // NTF_OSTY_ATTACKED_TURN
+                    }
+                    else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardDrawnEntry cdN &&
+                             cdN.Card.Owner == me && cdN.HappenedThisTurn(csN) && !cdN.FromHandDraw)
+                    {
+                        nonInitDrawT++;
+                    }
+                    else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.PowerReceivedEntry prN &&
+                             prN.HappenedThisTurn(csN) && prN.Power.Id.Entry == "DOOM_POWER" && prN.Amount > 0 &&
+                             (prN.Applier == me.Creature || (ostyRef != null && prN.Applier == ostyRef)))
+                    {
+                        ntf |= 1; // NTF_DOOM_APPLIED_TURN
+                    }
+                }
+                nx.ethereal_played_combat = (byte)Math.Clamp(ethC, 0, 255);
+                nx.attacks_started_turn = (byte)Math.Clamp(atkT, 0, 255);
+                nx.osty_attacks_turn = (byte)Math.Clamp(ostyAtkT, 0, 255);
+                nx.non_initial_draws_turn = (byte)Math.Clamp(nonInitDrawT, 0, 255);
+                nx.necro_turn_flags = ntf;
+
+                var handSrc = handCardsOverride ?? pcsN.Hand.Cards;
+                for (int i = 0; i < handSrc.Count && i < 10; i++)
+                {
+                    var c = handSrc[i];
+                    nx.hand_cost_delta_combat[i] = CombatCostDeltaOf(c);
+                    nx.hand_replay_count[i] = CardBaseReplayCountOf(c);
+                    if (fetchPlayedTurn.Contains(c)) nx.hand_played_turn_mask |= (1u << i);
+                }
+                var drawSrc = pcsN.DrawPile.Cards;
+                for (int i = 0; i < drawSrc.Count && i < 80; i++)
+                {
+                    var c = drawSrc[i];
+                    nx.draw_cost_delta_combat[i] = CombatCostDeltaOf(c);
+                    nx.draw_replay_count[i] = CardBaseReplayCountOf(c);
+                    if (fetchPlayedTurn.Contains(c)) nx.draw_played_turn_mask[i >> 3] |= (byte)(1 << (i & 7));
+                }
+                var discSrc = pcsN.DiscardPile.Cards;
+                for (int i = 0; i < discSrc.Count && i < 80; i++)
+                {
+                    var c = discSrc[i];
+                    nx.disc_cost_delta_combat[i] = CombatCostDeltaOf(c);
+                    nx.disc_replay_count[i] = CardBaseReplayCountOf(c);
+                    if (fetchPlayedTurn.Contains(c)) nx.disc_played_turn_mask[i >> 3] |= (byte)(1 << (i & 7));
+                }
+                var exhSrc = pcsN.ExhaustPile.Cards;
+                for (int i = 0; i < exhSrc.Count && i < 80; i++)
+                {
+                    var c = exhSrc[i];
+                    nx.exh_cost_delta_combat[i] = CombatCostDeltaOf(c);
+                    nx.exh_replay_count[i] = CardBaseReplayCountOf(c);
+                }
+            }
+            e2e_v3_set_necro_extra(rsPtr, ref nx);
         }
         catch { }
     }
@@ -1431,8 +1664,10 @@ public static unsafe partial class E2Ev3ModAdvisor
         d.player_energy = (sbyte)Math.Clamp(pcs.Energy, 0, 99);
         int pyrePow = PowAmt(me.Creature, "PYRE_POWER");
         int wastePow = PowAmt(me.Creature, "WASTE_AWAY_POWER");
+        int demesnePow = PowAmt(me.Creature, "DEMESNE_POWER");
+        int friendPow = PowAmt(me.Creature, "FRIENDSHIP_POWER");
         // Strip dynamic turn-start bonuses that engine.hpp adds on top of s.player.max_energy!
-        int dynMaxE = pyrePow - wastePow;
+        int dynMaxE = pyrePow - wastePow + demesnePow + friendPow;
         foreach (var rel in me.Relics)
         {
             if (rel.IsMelted) continue;
@@ -1453,7 +1688,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             byte crimsonCasts = 0, infernoCasts = 0;
             bool exhTurn = false, lostHpTurn = false, exhSkillCombat = false;
             bool anyCardCombat = false, anyPowerCombat = false, anyBlkCardCombat = false;
-            bool inCardPlayHist = false, anyEnemyDebuffByCardCombat = false;
+            bool inCardPlayHist = false, anyEnemyDebuffByCardCombat = false, anyTransfigureCombat = false;
             foreach (var h in CombatManager.Instance.History.Entries)
             {
                 if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayStartedEntry cps && cps.CardPlay.Card.Owner == me)
@@ -1463,6 +1698,7 @@ public static unsafe partial class E2Ev3ModAdvisor
                     var card = cps.CardPlay.Card;
                     if (card.Id.Entry == "CRIMSON_MANTLE" && crimsonCasts < 200) crimsonCasts++;
                     if (card.Id.Entry == "INFERNO" && infernoCasts < 200) infernoCasts++;
+                    if (card.Id.Entry == "TRANSFIGURE") anyTransfigureCombat = true;
                     if (card.Type == CardType.Power) anyPowerCombat = true;
                     if (card.DynamicVars.TryGetValue("Block", out var bv0) && bv0.BaseValue > 0) anyBlkCardCombat = true;
                     if (cps.HappenedThisTurn(cs))
@@ -1579,7 +1815,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             if (maxWitherDmg >= 6) d.aeonglass_intensity = (byte)Math.Clamp((maxWitherDmg / 3) - 1, 0, 20);
             if (strikeCardCnt >= 2 && minStrikeReplay > 0 && minStrikeReplay < 200)
                 ext.soldiers_stew_stacks = (byte)Math.Clamp(minStrikeReplay, 0, 20);
-            else if (strikeCardCnt == 1 && !hasHiddenGem && minStrikeReplay > 0 && minStrikeReplay < 200)
+            else if (strikeCardCnt == 1 && !hasHiddenGem && !anyTransfigureCombat && minStrikeReplay > 0 && minStrikeReplay < 200)
                 ext.soldiers_stew_stacks = (byte)Math.Clamp(minStrikeReplay, 0, 20);
         }
         catch { }

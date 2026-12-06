@@ -15,6 +15,7 @@ inline bool card_instance_less(const CardInstance& a, const CardInstance& b) noe
     if (a.cost_override_base_cnt != b.cost_override_base_cnt) return a.cost_override_base_cnt < b.cost_override_base_cnt;
     if (a.cost_delta_turn != b.cost_delta_turn) return a.cost_delta_turn < b.cost_delta_turn;
     if (a.cost_delta_until_played != b.cost_delta_until_played) return a.cost_delta_until_played < b.cost_delta_until_played;
+    if (a.cost_delta_combat != b.cost_delta_combat) return a.cost_delta_combat < b.cost_delta_combat;
     if (a.enchant_id != b.enchant_id) return a.enchant_id < b.enchant_id;
     if (a.enchant_amt != b.enchant_amt) return a.enchant_amt < b.enchant_amt;
     if (a.enchant_flags != b.enchant_flags) return a.enchant_flags < b.enchant_flags;
@@ -55,7 +56,8 @@ inline void run_clone_determinized_strict_v3(const RunState& src, RunState& dst,
         auto& draw = dst.combat.player.draw;
         const int n = static_cast<int>(draw.count);
         if (n > 1) {
-            if (dst.combat.choice.mode == CHOICE_DROPLET_PRECOG || dst.combat.choice.mode == CHOICE_LOCKED_IN) {
+            if (dst.combat.choice.mode == CHOICE_DROPLET_PRECOG || dst.combat.choice.mode == CHOICE_LOCKED_IN ||
+                dst.combat.choice.mode == CHOICE_CLEANSE || dst.combat.choice.mode == CHOICE_SEANCE) {
                 uint8_t order[MAX_PILE];
                 uint8_t inv_perm[MAX_PILE];
                 for (int i = 0; i < n; ++i) order[i] = static_cast<uint8_t>(i);
@@ -146,7 +148,8 @@ inline uint64_t hash_card_canonical(const CardInstance& c) noexcept {
         (static_cast<uint64_t>(c.afflictions) << 8) |
         (static_cast<uint64_t>(static_cast<uint16_t>(c.misc)) << 16) |
         (static_cast<uint64_t>(static_cast<uint16_t>(c.enchant_extra)) << 32) |
-        (static_cast<uint64_t>(c.cost_override_base_cnt) << 48);
+        (static_cast<uint64_t>(c.cost_override_base_cnt) << 48) |
+        (static_cast<uint64_t>(static_cast<uint8_t>(c.cost_delta_combat)) << 56);
     return smix64(w0 ^ smix64(w1 ^ 0x517CC1B727220A95ULL));
 }
 
@@ -156,6 +159,7 @@ inline bool card_canonical_eq(const CardInstance& a, const CardInstance& b) noex
            a.cost_override_base_cnt == b.cost_override_base_cnt &&
            a.cost_delta_turn == b.cost_delta_turn &&
            a.cost_delta_until_played == b.cost_delta_until_played &&
+           a.cost_delta_combat == b.cost_delta_combat &&
            a.flags == b.flags &&
            a.enchant_id == b.enchant_id &&
            a.enchant_amt == b.enchant_amt &&
@@ -430,6 +434,38 @@ inline uint64_t hash_combat_state_full(const RunState& r) noexcept {
             hash_combine(h, ow ^ (static_cast<uint64_t>(oi + 1) * 0x517CC1B727220A95ULL));
         }
     }
+    if (p.character == CHAR_NECROBINDER || p.osty_ever_summoned || p.osty_alive || p.necro_relic_mask != 0 ||
+        p.necro_turn_flags != 0 || p.ethereal_played_combat > 0 || p.osty_attacks_turn > 0 ||
+        s.eidolon_rem_cnt > 0 || s.eidolon_fin_cnt > 0 || p.powers.get(PowerId::LETHALITY_POWER) > 0) {
+        const uint64_t pn0 =
+            static_cast<uint64_t>(p.necro_relic_mask) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(p.osty_hp)) << 16) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(p.osty_max_hp)) << 32) |
+            (static_cast<uint64_t>(p.osty_alive) << 48) |
+            (static_cast<uint64_t>(p.osty_ever_summoned) << 56);
+        const uint64_t pn1 =
+            static_cast<uint64_t>(p.osty_attacks_turn) |
+            (static_cast<uint64_t>(p.necro_turn_flags) << 8) |
+            (static_cast<uint64_t>(p.ethereal_played_combat) << 16) |
+            (static_cast<uint64_t>(p.non_initial_draws_turn) << 24) |
+            (static_cast<uint64_t>(p.attacks_started_turn) << 32) |
+            (static_cast<uint64_t>(s.eidolon_rem_cnt) << 40) |
+            (static_cast<uint64_t>(s.eidolon_fin_cnt) << 48);
+        hash_combine(h, pn0 ^ 0x6A09E667F3BCC908ULL);
+        hash_combine(h, pn1 ^ 0xBB67AE8584CAA73BULL);
+        for (int fi = 0; fi < s.eidolon_fin_cnt && fi < 4; ++fi) {
+            const auto& ef = s.eidolon_fin_stack[fi];
+            const uint64_t fw = hash_card_canonical(ef.card) ^
+                                (static_cast<uint64_t>(ef.rem_cnt) << 48) ^
+                                (static_cast<uint64_t>(ef.replays_left) << 56);
+            hash_combine(h, fw ^ (static_cast<uint64_t>(fi + 1) * 0x3C6EF372FE94F82BULL));
+        }
+        for (int ek = 0; ek < s.eidolon_rem_cnt && ek < MAX_PILE; ++ek) {
+            const uint64_t ew = static_cast<uint64_t>(s.eidolon_rem_keys[ek]) |
+                                (static_cast<uint64_t>(static_cast<uint16_t>(s.eidolon_rem_ids[ek])) << 16);
+            hash_combine(h, ew ^ (static_cast<uint64_t>(ek + 1) * 0x9E3779B97F4A7C15ULL));
+        }
+    }
     return h;
 }
 
@@ -538,6 +574,38 @@ inline uint64_t hash_lethal_state(const CombatState& s) noexcept {
             hash_combine(h, ow ^ (static_cast<uint64_t>(oi + 1) * 0x517CC1B727220A95ULL));
         }
     }
+    if (p.character == CHAR_NECROBINDER || p.osty_ever_summoned || p.osty_alive || p.necro_relic_mask != 0 ||
+        p.necro_turn_flags != 0 || p.ethereal_played_combat > 0 || p.osty_attacks_turn > 0 ||
+        s.eidolon_rem_cnt > 0 || s.eidolon_fin_cnt > 0 || p.powers.get(PowerId::LETHALITY_POWER) > 0) {
+        const uint64_t pn0 =
+            static_cast<uint64_t>(p.necro_relic_mask) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(p.osty_hp)) << 16) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(p.osty_max_hp)) << 32) |
+            (static_cast<uint64_t>(p.osty_alive) << 48) |
+            (static_cast<uint64_t>(p.osty_ever_summoned) << 56);
+        const uint64_t pn1 =
+            static_cast<uint64_t>(p.osty_attacks_turn) |
+            (static_cast<uint64_t>(p.necro_turn_flags) << 8) |
+            (static_cast<uint64_t>(p.ethereal_played_combat) << 16) |
+            (static_cast<uint64_t>(p.non_initial_draws_turn) << 24) |
+            (static_cast<uint64_t>(p.attacks_started_turn) << 32) |
+            (static_cast<uint64_t>(s.eidolon_rem_cnt) << 40) |
+            (static_cast<uint64_t>(s.eidolon_fin_cnt) << 48);
+        hash_combine(h, pn0 ^ 0x6A09E667F3BCC908ULL);
+        hash_combine(h, pn1 ^ 0xBB67AE8584CAA73BULL);
+        for (int fi = 0; fi < s.eidolon_fin_cnt && fi < 4; ++fi) {
+            const auto& ef = s.eidolon_fin_stack[fi];
+            const uint64_t fw = hash_card_canonical(ef.card) ^
+                                (static_cast<uint64_t>(ef.rem_cnt) << 48) ^
+                                (static_cast<uint64_t>(ef.replays_left) << 56);
+            hash_combine(h, fw ^ (static_cast<uint64_t>(fi + 1) * 0x3C6EF372FE94F82BULL));
+        }
+        for (int ek = 0; ek < s.eidolon_rem_cnt && ek < MAX_PILE; ++ek) {
+            const uint64_t ew = static_cast<uint64_t>(s.eidolon_rem_keys[ek]) |
+                                (static_cast<uint64_t>(static_cast<uint16_t>(s.eidolon_rem_ids[ek])) << 16);
+            hash_combine(h, ew ^ (static_cast<uint64_t>(ek + 1) * 0x9E3779B97F4A7C15ULL));
+        }
+    }
     return h;
 }
 
@@ -563,6 +631,7 @@ inline bool has_anti_infinite_mechanic(const CombatState& s) noexcept {
             case PowerId::HEX_POWER:
             case PowerId::TANGLED_POWER:
             case PowerId::ENCORE_POWER:
+            case PowerId::BORROWED_TIME_POWER:
                 return true;
             default:
                 break;
