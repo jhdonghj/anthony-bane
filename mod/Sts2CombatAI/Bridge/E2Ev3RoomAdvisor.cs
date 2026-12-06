@@ -194,10 +194,11 @@ public static unsafe partial class E2Ev3ModAdvisor
         }
     }
 
-    public static void EnsureMctsPool(int numWorlds = 4)
+    public static void EnsureMctsPool(int numWorlds = 8)
     {
+        // Exact L4_vwin_noleth hyperparameters: c_puct=1.0 (with MuZero Q-norm), gamma_turn=0.9995 (EndTurn only)
         if (_mctsPool == IntPtr.Zero)
-            _mctsPool = mcts_create(numWorlds, 1.25f, 0.999f, 0);
+            _mctsPool = mcts_create(numWorlds, 1.0f, 0.9995f, 0);
         if (_mctsStagePtr == IntPtr.Zero)
             _mctsStagePtr = e2e_v2_run_state_create();
         if (_mctsWorkPtr == IntPtr.Zero)
@@ -471,7 +472,20 @@ public static unsafe partial class E2Ev3ModAdvisor
         float mctsQ = -1f;
         int mctsSimsDone = 0;
         bool isLethalShortcut = false;
-        if (mctsSims > 0 && nc > 1)
+        // Exact L4_vwin_noleth `sel_tiered` confidence gate:
+        //   Normal < 0.80, Elite < 0.90, Boss < 0.995 -> avoids search noise & latency on confident 0-ply moves!
+        float top1Prob = 0f;
+        for (int k = 0; k < Math.Min(nc, 64); k++)
+            if (_candProbs[k] > top1Prob) top1Prob = _candProbs[k];
+        float mctsProbLimit = (s.CurrentRoom is CombatRoom crGate)
+            ? (crGate.RoomType == RoomType.Boss ? 0.995f : (crGate.RoomType == RoomType.Elite ? 0.90f : 0.80f))
+            : 0.80f;
+        bool mctsTieredTriggered = mctsSims > 0 && nc > 1 && top1Prob < mctsProbLimit;
+        if (mctsSims > 0 && nc > 1 && !mctsTieredTriggered)
+        {
+            modeTag = E2Ev3Loc.T("战斗 · 策略直出", "Combat · Policy");
+        }
+        if (mctsTieredTriggered)
         {
             long combatFp = ComputeCombatMctsFingerprint(s, me, cs);
             bool hitReady = false;
@@ -519,58 +533,66 @@ public static unsafe partial class E2Ev3ModAdvisor
                 vWin = rootVw;
                 mctsSimsDone = simsRun;
                 isLethalShortcut = simsRun == 1 && bestAct >= 0 && bestAct < 112 && snapVisits[bestAct] > 1.5f;
-                if (!isLethalShortcut && simsRun > 1)
+                bool isConfidentFastPath = !isLethalShortcut && simsRun <= 1;
+                if (isConfidentFastPath)
                 {
-                    if (bestAct >= 0 && bestAct < 112 && snapVisits[bestAct] > 0f)
-                        mctsQ = snapQ[bestAct];
-                    else
-                    {
-                        float bv = 0f;
-                        for (int a = 0; a < 112; a++)
-                            if (snapVisits[a] > bv) { bv = snapVisits[a]; mctsQ = snapQ[a]; }
-                    }
+                    modeTag = E2Ev3Loc.T("战斗 · 策略直出", "Combat · Policy");
                 }
-                modeTag = isLethalShortcut
-                    ? E2Ev3Loc.T("战斗 · 必杀解", "Combat · Lethal")
-                    : E2Ev3Loc.T($"战斗 MCTS({simsRun})", $"Combat MCTS({simsRun})");
-                static bool IsLiveCardActionPlayable(int actId, CardModel? cRef, Creature? tRef)
+                else
                 {
-                    if (actId < 1 || actId > 60) return true;
-                    if (cRef == null) return false;
-                    try
+                    if (!isLethalShortcut && simsRun > 1)
                     {
-                        if (!cRef.CanPlay()) return false;
-                        if (cRef.TargetType == TargetType.AnyEnemy && (tRef == null || !tRef.IsAlive || !cRef.CanPlayTargeting(tRef)))
-                            return false;
+                        if (bestAct >= 0 && bestAct < 112 && snapVisits[bestAct] > 0f)
+                            mctsQ = snapQ[bestAct];
+                        else
+                        {
+                            float bv = 0f;
+                            for (int a = 0; a < 112; a++)
+                                if (snapVisits[a] > bv) { bv = snapVisits[a]; mctsQ = snapQ[a]; }
+                        }
                     }
-                    catch { return false; }
-                    return true;
-                }
+                    modeTag = isLethalShortcut
+                        ? E2Ev3Loc.T("战斗 · 必杀解", "Combat · Lethal")
+                        : E2Ev3Loc.T($"战斗 MCTS({simsRun})", $"Combat MCTS({simsRun})");
+                    static bool IsLiveCardActionPlayable(int actId, CardModel? cRef, Creature? tRef)
+                    {
+                        if (actId < 1 || actId > 60) return true;
+                        if (cRef == null) return false;
+                        try
+                        {
+                            if (!cRef.CanPlay()) return false;
+                            if (cRef.TargetType == TargetType.AnyEnemy && (tRef == null || !tRef.IsAlive || !cRef.CanPlayTargeting(tRef)))
+                                return false;
+                        }
+                        catch { return false; }
+                        return true;
+                    }
 
-                float totV = 0f;
-                for (int a = 0; a < 112; a++) totV += snapVisits[a];
-                var seenActs = new HashSet<int>();
-                for (int a = 0; a < 112; a++)
-                {
-                    if (snapVisits[a] <= 0f) continue;
-                    string lbl = DescribeCombatAct(a, me, out CardModel? cRef, out Creature? tRef, out int pSlot);
-                    if (!IsLiveCardActionPlayable(a, cRef, tRef)) continue;
-                    seenActs.Add(a);
-                    ranked.Add(new RankedOption(
-                        $"{lbl} [Q={snapQ[a]:P1}, N={(int)snapVisits[a]}]",
-                        snapVisits[a] + (a == bestAct ? 1e6f : 0f),
-                        totV > 0 ? snapVisits[a] / totV : 0f,
-                        Card: cRef, Target: tRef, EnvActId: a, IsSkipOrDone: a == 0, PotionSlot: pSlot));
-                }
-                // Append any unvisited live-legal policy candidates (including End Turn) as safety fallback so AutoPlay never stalls
-                for (int k = 0; k < Math.Min(nc, 64); k++)
-                {
-                    int act = _candActs[k];
-                    if (seenActs.Contains(act)) continue;
-                    string lbl = DescribeCombatAct(act, me, out CardModel? cRef, out Creature? tRef, out int pSlot);
-                    if (!IsLiveCardActionPlayable(act, cRef, tRef)) continue;
-                    seenActs.Add(act);
-                    ranked.Add(new RankedOption(lbl, -1000f + _candLogits[k], 0.001f, Card: cRef, Target: tRef, EnvActId: act, IsSkipOrDone: act == 0, PotionSlot: pSlot));
+                    float totV = 0f;
+                    for (int a = 0; a < 112; a++) totV += snapVisits[a];
+                    var seenActs = new HashSet<int>();
+                    for (int a = 0; a < 112; a++)
+                    {
+                        if (snapVisits[a] <= 0f) continue;
+                        string lbl = DescribeCombatAct(a, me, out CardModel? cRef, out Creature? tRef, out int pSlot);
+                        if (!IsLiveCardActionPlayable(a, cRef, tRef)) continue;
+                        seenActs.Add(a);
+                        ranked.Add(new RankedOption(
+                            $"{lbl} [Q={snapQ[a]:P1}, N={(int)snapVisits[a]}]",
+                            snapVisits[a] + (a == bestAct ? 1e6f : 0f),
+                            totV > 0 ? snapVisits[a] / totV : 0f,
+                            Card: cRef, Target: tRef, EnvActId: a, IsSkipOrDone: a == 0, PotionSlot: pSlot));
+                    }
+                    // Append any unvisited live-legal policy candidates (including End Turn) as safety fallback so AutoPlay never stalls
+                    for (int k = 0; k < Math.Min(nc, 64); k++)
+                    {
+                        int act = _candActs[k];
+                        if (seenActs.Contains(act)) continue;
+                        string lbl = DescribeCombatAct(act, me, out CardModel? cRef, out Creature? tRef, out int pSlot);
+                        if (!IsLiveCardActionPlayable(act, cRef, tRef)) continue;
+                        seenActs.Add(act);
+                        ranked.Add(new RankedOption(lbl, -1000f + _candLogits[k], 0.001f, Card: cRef, Target: tRef, EnvActId: act, IsSkipOrDone: act == 0, PotionSlot: pSlot));
+                    }
                 }
             }
             else

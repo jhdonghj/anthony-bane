@@ -1696,40 +1696,41 @@ STS2_API int32_t e2e_v2_compare_obs_pair(
     return 1;
 }
 
-// Dual-character (Ironclad + Silent) Strict No-S/L PIMC-MCTS + 1-Turn LethalSolver
+// Quad-character Strict No-S/L PIMC-DAG-MCTS (`L4_vwin_noleth` parity with mcts_tree.hpp & search_c_api.cpp)
+// Uses exact WorldTreeV3, SearchConfigV3, MuZero Q-norm, KataGo world-calibrated FPU, canonical duplicate-card
+// edge merging, Zobrist DAG TT, productive loop fast-forward, per-turn-only gamma_turn=0.9995, sel_tiered gating,
+// and within-world baseline-centered select_mode=2 (visits + Q override).
 struct LiveMctsPool {
-    int32_t num_worlds = 8;
-    float   c_puct     = 1.25f;
-    float   gamma      = 0.999f;
+    sts2::search::SearchConfigV3 scfg;
+    std::vector<sts2::search::WorldTreeV3> trees;
     std::vector<E2Ev3NetScratch> world_scratch;
     sts2::FastThreadPool pool;
 
     LiveMctsPool(int32_t nw, float cp, float gm)
-        : num_worlds(std::clamp<int32_t>(nw, 1, 16))
-        , c_puct(cp > 0.0f ? cp : 1.25f)
-        , gamma(gm > 0.0f && gm <= 1.0f ? gm : 0.999f)
+        : trees(static_cast<size_t>(std::clamp<int32_t>(nw, 1, 16)))
         , world_scratch(static_cast<size_t>(std::clamp<int32_t>(nw, 1, 16)))
-        , pool(std::clamp<int32_t>(nw, 1, 16)) {}
-};
-
-struct LiveMctsNode {
-    RunState state{};
-    bool expanded = false;
-    bool terminal = false;
-    float terminal_val = 0.0f;
-    int32_t visits = 0;
-    float value_sum = 0.0f;
-    int32_t edge_offset = 0;
-    uint8_t num_edges = 0;
-};
-
-struct LiveMctsEdge {
-    int32_t env_act = 0;
-    float prior = 0.0f;
-    float step_rew = 0.0f;
-    int32_t child = -1;
-    int32_t visits = 0;
-    float value_sum = 0.0f;
+        , pool(std::clamp<int32_t>(nw, 1, 16))
+    {
+        scfg.n_worlds           = std::clamp<int32_t>(nw, 1, 16);
+        scfg.max_sims_per_world = 16;
+        scfg.c_puct             = (cp > 0.0f) ? cp : 1.0f;
+        scfg.fpu_reduction      = 0.15f;
+        scfg.fpu_root_reduction = 0.20f;
+        scfg.q_scale_floor      = 0.05f;
+        scfg.use_q_norm         = 1;
+        scfg.prior_temp         = 1.25f;
+        scfg.w_mile             = 0.0f;
+        scfg.w_hp               = 0.0f;
+        scfg.gamma_turn         = (gm > 0.0f && gm <= 1.0f) ? gm : 0.9995f;
+        scfg.select_mode        = 2;
+        scfg.select_param       = 0.005f;
+        scfg.use_tt             = 1;
+        scfg.use_lethal         = 0;
+        scfg.use_loop_ff        = 1;
+        scfg.micro_tiebreak     = 0.0f;
+        scfg.use_turn_beam      = 0;
+        scfg.hp_tiebreak_band   = 0.0f;
+    }
 };
 
 STS2_API void* mcts_create(int32_t num_worlds, float c_puct, float gamma, int32_t) {
@@ -1761,10 +1762,14 @@ STS2_API int32_t e2e_v2_combat_search_mcts(
     if (!pool_ptr || !r || !net_h || !net_h->net.loaded || r->phase != PHASE_COMBAT || r->combat.done) return 0;
 
     auto* mp = static_cast<LiveMctsPool*>(pool_ptr);
-    const int n_worlds = mp->num_worlds;
-    const int n_sims   = std::clamp<int32_t>(sims_per_world, 4, 256);
+    const int n_worlds = mp->scfg.n_worlds;
+    const int n_sims   = std::clamp<int32_t>(sims_per_world, 2, 256);
+    mp->scfg.max_sims_per_world = n_sims;
+    const sts2::search::SearchConfigV3 scfg = mp->scfg;
+    const bool use_tt = (scfg.use_tt != 0);
+    const bool use_loop_ff = (scfg.use_loop_ff != 0);
 
-    // 1. Evaluate root once for public priors, legal actions, and root V_win / V_combat
+    // 1. Evaluate root once (strictly public, zero privileged leak)
     uint8_t root_cm[OBS_MAX_CANDS];
     int32_t root_cea[OBS_MAX_CANDS];
     int16_t root_csem[OBS_MAX_CANDS];
@@ -1776,13 +1781,18 @@ STS2_API int32_t e2e_v2_combat_search_mcts(
 
     int root_legal_cnt = 0;
     int root_first_act = 0;
-    float root_max_l = -1e30f;
+    int root_greedy_cand = 0;
     int root_greedy_act = 0;
+    float root_max_l = -1e30f;
     for (int c = 0; c < OBS_MAX_CANDS; ++c) {
         if (!root_cm[c]) continue;
         if (root_legal_cnt == 0) root_first_act = root_cea[c];
         root_legal_cnt++;
-        if (root_lg[c] > root_max_l) { root_max_l = root_lg[c]; root_greedy_act = root_cea[c]; }
+        if (root_lg[c] > root_max_l) {
+            root_max_l = root_lg[c];
+            root_greedy_cand = c;
+            root_greedy_act = root_cea[c];
+        }
     }
     if (root_legal_cnt <= 1) {
         if (out_visits_112 && root_first_act >= 0 && root_first_act < 112) out_visits_112[root_first_act] = 1.0f;
@@ -1791,216 +1801,319 @@ STS2_API int32_t e2e_v2_combat_search_mcts(
         return root_first_act;
     }
 
-    // 2. Exact 1-Turn Deterministic Lethal Solver (zero RNG, strictly safe for Ironclad & Silent!)
-    if (r->combat.choice.mode == CHOICE_NONE) {
-        const int32_t lethal_act = sts2::search::solve_deterministic_lethal_1turn(*r, 384, 12);
-        if (lethal_act >= 0 && lethal_act < 112) {
-            bool legal = false;
-            for (int c = 0; c < OBS_MAX_CANDS; ++c) if (root_cm[c] && root_cea[c] == lethal_act) { legal = true; break; }
-            if (legal) {
-                if (out_visits_112) out_visits_112[lethal_act] = static_cast<float>(n_worlds * n_sims);
-                if (out_q_112)      out_q_112[lethal_act] = std::max(root_vw, 0.99f);
-                if (out_sims_run)   *out_sims_run = 1;
-                return lethal_act;
-            }
+    // 2. Exact L4_vwin_noleth `sel_tiered` confidence gate when enable_early_stop != 0:
+    //    - Normal (rk==0): search iff top1_prob < 0.80
+    //    - Elite  (rk==1): search iff top1_prob < 0.90
+    //    - Boss   (rk==2): search iff top1_prob < 0.995
+    //    (Pass enable_early_stop == 0 to force unconditional search for diagnostics/benchmarks.)
+    if (enable_early_stop != 0) {
+        float sum_e = 0.0f;
+        for (int c = 0; c < OBS_MAX_CANDS; ++c) {
+            if (root_cm[c]) sum_e += std::exp(root_lg[c] - root_max_l);
+        }
+        const float top1_prob = (sum_e > 1e-12f) ? (1.0f / sum_e) : 0.0f;
+        const uint8_t rk = sts2::search::room_kind_of(*r);
+        const float p_lim = (rk == 2) ? 0.995f : ((rk == 1) ? 0.90f : 0.80f);
+        if (top1_prob >= p_lim) {
+            if (out_visits_112 && root_greedy_act >= 0 && root_greedy_act < 112) out_visits_112[root_greedy_act] = 1.0f;
+            if (out_q_112 && root_greedy_act >= 0 && root_greedy_act < 112) out_q_112[root_greedy_act] = root_vw;
+            if (out_sims_run) *out_sims_run = 1;
+            return root_greedy_act;
         }
     }
 
-    // Root softmax priors + micro tie-break scores
-    float root_priors[OBS_MAX_CANDS] = {};
-    float sum_e = 0.0f;
-    for (int c = 0; c < OBS_MAX_CANDS; ++c) {
-        if (root_cm[c]) { root_priors[c] = std::exp(root_lg[c] - root_max_l); sum_e += root_priors[c]; }
-    }
-    if (sum_e > 0.0f) { for (int c = 0; c < OBS_MAX_CANDS; ++c) root_priors[c] /= sum_e; }
-
-    float root_micro[OBS_MAX_CANDS] = {};
-    sts2::search::compute_root_micro_scores(*r, root_cm, root_cea, root_micro);
-
-    // 3. Multi-World Strict No-S/L PIMC-MCTS (parallel across determinized worlds)
-    // Aggregate by root candidate slot [0..OBS_MAX_CANDS) rather than env_act < 112 so extended
-    // combat actions (potion slots 5..9: 420..449; extended choices: 300..347) are never dropped!
-    int root_edge_to_cand[OBS_MAX_CANDS];
-    int n_root_edges = 0;
-    for (int c = 0; c < OBS_MAX_CANDS; ++c) {
-        if (root_cm[c]) root_edge_to_cand[n_root_edges++] = c;
+    // 3. Multi-World Strict No-S/L PIMC-DAG-MCTS (exact WorldTreeV3 parity with search_c_api.cpp!)
+    const int max_nodes = std::max<int>(4, n_sims + 8);
+    for (int w = 0; w < n_worlds; ++w) {
+        mp->trees[w].ensure_capacity(max_nodes);
     }
 
-    std::vector<std::array<float, OBS_MAX_CANDS>> w_visits(n_worlds);
-    std::vector<std::array<float, OBS_MAX_CANDS>> w_vsum(n_worlds);
-    std::vector<int32_t> w_sims(n_worlds, 0);
-    for (int w = 0; w < n_worlds; ++w) { w_visits[w].fill(0.0f); w_vsum[w].fill(0.0f); }
+    std::vector<int32_t> w_sims(static_cast<size_t>(n_worlds), 0);
 
     mp->pool.parallel_for(n_worlds, 1, [&](int w0, int w1) {
         for (int w = w0; w < w1; ++w) {
-            uint64_t det_tmp = seed ^ (static_cast<uint64_t>(w + 1) * 0x9E3779B97F4A7C15ULL);
-            uint64_t det_seed = Rng::splitmix64(det_tmp);
-            std::vector<LiveMctsNode> nodes;
-            std::vector<LiveMctsEdge> edges;
-            nodes.reserve(static_cast<size_t>(n_sims + 4));
-            edges.reserve(static_cast<size_t>((n_sims + 4) * 16));
+            sts2::search::WorldTreeV3& tr = mp->trees[w];
+            tr.nodes.clear();
+            tr.edges.clear();
+            tr.pending_leaf = -1;
+            tr.q_min = 1e30f;
+            tr.q_max = -1e30f;
+            tr.path_len = 0;
+            tr.path_nodes[0] = 0;
+            tr.tt_lookups = 0;
+            tr.tt_hits = 0;
+            tr.loop_ff_hits = 0;
+            if (use_tt) tr.tt_clear();
 
-            LiveMctsNode root{};
+            uint64_t det_tmp = seed
+                ^ (1ULL * 0x9E3779B97F4A7C15ULL)
+                ^ (static_cast<uint64_t>(w + 1) * 0xBF58476D1CE4E5B9ULL);
+            uint64_t det_seed = Rng::splitmix64(det_tmp);
+
+            sts2::search::SearchNodeV3 root{};
+            root.parent = -1;
+            root.parent_edge = -1;
             sts2::search::run_clone_determinized_strict_v3(*r, root.state, det_seed);
-            root.expanded = true;
-            root.edge_offset = 0;
-            for (int k = 0; k < n_root_edges; ++k) {
-                const int c = root_edge_to_cand[k];
-                LiveMctsEdge e{};
-                e.env_act = root_cea[c];
-                e.prior   = std::max(1e-4f, root_priors[c]);
-                edges.push_back(e);
-                root.num_edges++;
+            if (root.state.done) {
+                root.terminal = 1;
+                root.terminal_val = root.state.won ? 1.0f : 0.0f;
+            } else {
+                if (use_loop_ff) root.loop_sig = sts2::search::make_loop_sig(root.state);
+                if (use_tt && root.state.phase == PHASE_COMBAT && root.state.combat.choice.mode == CHOICE_NONE) {
+                    root.state_hash = sts2::search::hash_combat_state_full(root.state);
+                }
             }
-            nodes.push_back(root);
+            tr.nodes.push_back(root);
+            if (use_tt && tr.nodes[0].state_hash != 0) {
+                tr.tt_insert(tr.nodes[0].state_hash, 0);
+            }
+            if (!tr.nodes[0].terminal) {
+                sts2::search::expand_node_edges_v3(tr, 0, root_lg, root_vw, root_cm, root_cea, scfg);
+            }
 
             int sims_done = 0;
-            std::vector<std::pair<int32_t, int32_t>> path;
-            path.reserve(32);
-
             for (int sim = 0; sim < n_sims; ++sim) {
-                path.clear();
+                if (tr.nodes.empty()) break;
+
                 int32_t cur = 0;
-                float leaf_val = root_vw;
+                tr.path_nodes[0] = 0;
+                tr.path_len = 0;
+                int depth_guard = 0;
 
-                while (true) {
-                    const LiveMctsNode& nd = nodes[cur];
-                    if (nd.terminal) { leaf_val = nd.terminal_val; break; }
-                    if (!nd.expanded || nd.num_edges == 0) { leaf_val = root_vw; break; }
+                while (tr.nodes[cur].expanded && !tr.nodes[cur].terminal &&
+                       depth_guard++ < 80 && tr.path_len < sts2::search::WorldTreeV3::MAX_SEARCH_PATH - 1)
+                {
+                    const sts2::search::SearchNodeV3& nd = tr.nodes[cur];
+                    if (nd.num_edges == 0) break;
 
-                    const float sqrt_n = std::sqrt(static_cast<float>(std::max(1, nd.visits)));
-                    const float parent_q = nd.visits > 0 ? (nd.value_sum / static_cast<float>(nd.visits)) : root_vw;
-                    int32_t best_ei = nd.edge_offset;
-                    float best_score = -1e30f;
-                    for (int k = 0; k < nd.num_edges; ++k) {
-                        const LiveMctsEdge& ed = edges[nd.edge_offset + k];
-                        const float q = (ed.visits > 0) ? (ed.value_sum / static_cast<float>(ed.visits)) : parent_q;
-                        const float u = mp->c_puct * ed.prior * sqrt_n / (1.0f + static_cast<float>(ed.visits));
-                        if (q + u > best_score) { best_score = q + u; best_ei = nd.edge_offset + k; }
-                    }
-                    path.push_back({cur, best_ei});
-                    if (edges[best_ei].child >= 0) {
-                        cur = edges[best_ei].child;
-                        continue;
-                    }
+                    const int32_t best_e = sts2::search::pick_puct_edge_v3(tr, cur, scfg, nullptr);
+                    if (tr.edges[best_e].child < 0) {
+                        sts2::search::SearchNodeV3 child{};
+                        child.parent = cur;
+                        child.parent_edge = best_e;
+                        std::memcpy(&child.state, &tr.nodes[cur].state, sizeof(RunState));
 
-                    // Expand new child
-                    LiveMctsNode ch{};
-                    ch.state = nodes[cur].state;
-                    const StepResult sres = run_step_ext(ch.state, edges[best_ei].env_act);
-                    edges[best_ei].step_rew = sres.rew_win;
-                    if (ch.state.done) {
-                        ch.terminal = true;
-                        ch.expanded = true;
-                        ch.terminal_val = ch.state.won ? 1.0f : 0.0f;
-                        leaf_val = ch.terminal_val;
-                    } else if (sres.combat_ended || ch.state.phase != PHASE_COMBAT || path.size() >= 24) {
-                        uint8_t cm[OBS_MAX_CANDS]; int32_t cea[OBS_MAX_CANDS]; int16_t csem[OBS_MAX_CANDS];
-                        float lg[OBS_MAX_CANDS], vw = 0.5f, vm = 0.0f, vc = 0.5f;
-                        eval_single_run_state(net_h, ch.state, cm, cea, csem, lg, &vw, &vm, &vc, nullptr, nullptr, &mp->world_scratch[w]);
-                        ch.terminal = true;
-                        ch.expanded = true;
-                        ch.terminal_val = vw;
-                        leaf_val = vw;
+                        const int32_t env_act = tr.edges[best_e].env_act;
+                        const StepResult sres = run_step_ext(child.state, env_act);
+
+                        // Exact step reward (zero double-counting: when child.state.done, terminal_val = 0.0f!)
+                        tr.edges[best_e].step_reward = sres.rew_win;
+
+                        if (child.state.done) {
+                            child.terminal = 1;
+                            child.terminal_val = 0.0f;
+                            child.terminal_hp = child.state.won ? sts2::search::state_hp_frac(child.state) : 0.0f;
+                        } else if (sres.combat_ended || child.state.phase != PHASE_COMBAT) {
+                            // Won combat (moved to rewards/map or Boss 1 -> Boss 2): evaluate V_win(s_post_combat) ONCE, then cache terminal!
+                            child.combat_end_leaf = 1;
+                        } else {
+                            // 1) Within-World Productive Infinite-Loop Fast-Forward Detector
+                            if (use_loop_ff && child.state.combat.choice.mode == CHOICE_NONE) {
+                                child.loop_sig = sts2::search::make_loop_sig(child.state);
+                                if (child.loop_sig.valid && !sts2::search::has_anti_infinite_mechanic(child.state.combat)) {
+                                    for (int d = 0; d <= tr.path_len; ++d) {
+                                        const sts2::search::LoopSigV3& prev = tr.nodes[tr.path_nodes[d]].loop_sig;
+                                        if (sts2::search::is_verified_productive_loop(prev, child.loop_sig, child.state.combat)) {
+                                            tr.loop_ff_hits++;
+                                            child.loop_ff_win = 1;
+                                            const float ff_sr = sts2::search::fast_forward_loop_combat_win(child.state, scfg.w_mile, scfg.w_hp);
+                                            tr.edges[best_e].step_reward = ff_sr;
+                                            if (child.state.done) {
+                                                child.terminal = 1;
+                                                child.terminal_val = 0.0f;
+                                                child.terminal_hp = child.state.won ? sts2::search::state_hp_frac(child.state) : 0.0f;
+                                            } else {
+                                                child.combat_end_leaf = 1;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2) Within-World Zobrist DAG Transposition Table Lookup & Merge
+                            if (use_tt && !child.terminal && !child.combat_end_leaf && !child.loop_ff_win &&
+                                child.state.phase == PHASE_COMBAT && child.state.combat.choice.mode == CHOICE_NONE)
+                            {
+                                child.state_hash = sts2::search::hash_combat_state_full(child.state);
+                                tr.tt_lookups++;
+                                const int32_t existing = tr.tt_find(child.state_hash, child.state);
+                                if (existing >= 0 && !tr.is_node_on_path(existing)) {
+                                    tr.tt_hits++;
+                                    tr.edges[best_e].child = existing;
+                                    tr.path_edges[tr.path_len] = best_e;
+                                    tr.path_len++;
+                                    tr.path_nodes[tr.path_len] = existing;
+                                    cur = existing;
+                                    continue;
+                                }
+                            }
+                        }
+
+                        const int32_t child_idx = static_cast<int32_t>(tr.nodes.size());
+                        tr.nodes.push_back(child);
+                        if (use_tt && child.state_hash != 0 && !child.terminal && !child.combat_end_leaf && !child.loop_ff_win) {
+                            tr.tt_insert(child.state_hash, child_idx);
+                        }
+                        tr.edges[best_e].child = child_idx;
+                        tr.path_edges[tr.path_len] = best_e;
+                        tr.path_len++;
+                        tr.path_nodes[tr.path_len] = child_idx;
+                        cur = child_idx;
+                        break;
                     } else {
-                        uint8_t cm[OBS_MAX_CANDS]; int32_t cea[OBS_MAX_CANDS]; int16_t csem[OBS_MAX_CANDS];
-                        float lg[OBS_MAX_CANDS], vw = 0.5f, vm = 0.0f, vc = 0.5f;
-                        eval_single_run_state(net_h, ch.state, cm, cea, csem, lg, &vw, &vm, &vc, nullptr, nullptr, &mp->world_scratch[w]);
-                        float ml = -1e30f;
-                        for (int c = 0; c < OBS_MAX_CANDS; ++c) if (cm[c] && lg[c] > ml) ml = lg[c];
-                        float se = 0.0f;
-                        ch.edge_offset = static_cast<int32_t>(edges.size());
-                        for (int c = 0; c < OBS_MAX_CANDS; ++c) {
-                            if (!cm[c]) continue;
-                            LiveMctsEdge ne{};
-                            ne.env_act = cea[c];
-                            ne.prior   = std::exp(lg[c] - ml);
-                            se += ne.prior;
-                            edges.push_back(ne);
-                            ch.num_edges++;
-                        }
-                        if (se > 0.0f) {
-                            for (int k = 0; k < ch.num_edges; ++k) edges[ch.edge_offset + k].prior = std::max(1e-4f, edges[ch.edge_offset + k].prior / se);
-                        }
-                        ch.expanded = true;
-                        if (ch.num_edges == 0) { ch.terminal = true; ch.terminal_val = vw; }
-                        leaf_val = vw;
+                        const int32_t nxt = tr.edges[best_e].child;
+                        if (tr.is_node_on_path(nxt)) break;
+                        tr.path_edges[tr.path_len] = best_e;
+                        tr.path_len++;
+                        tr.path_nodes[tr.path_len] = nxt;
+                        cur = nxt;
                     }
-                    const int32_t ch_idx = static_cast<int32_t>(nodes.size());
-                    nodes.push_back(std::move(ch));
-                    edges[best_ei].child = ch_idx;
-                    nodes[ch_idx].visits = 1;
-                    nodes[ch_idx].value_sum = leaf_val;
-                    break;
                 }
 
-                // Backpropagate
-                float v = leaf_val;
-                for (int pi = static_cast<int>(path.size()) - 1; pi >= 0; --pi) {
-                    const int32_t ni = path[pi].first;
-                    const int32_t ei = path[pi].second;
-                    v = edges[ei].step_rew + mp->gamma * v;
-                    edges[ei].visits++;
-                    edges[ei].value_sum += v;
-                    nodes[ni].visits++;
-                    nodes[ni].value_sum += v;
+                if (tr.nodes[cur].terminal) {
+                    tr.backprop_path(tr.nodes[cur].terminal_val, scfg.gamma_turn, use_tt, tr.nodes[cur].terminal_hp);
+                } else if (!tr.nodes[cur].expanded) {
+                    uint8_t cm[OBS_MAX_CANDS];
+                    int32_t cea[OBS_MAX_CANDS];
+                    int16_t csem[OBS_MAX_CANDS];
+                    float lg[OBS_MAX_CANDS], vw = 0.5f, vm = 0.0f, vc = 0.5f;
+                    eval_single_run_state(
+                        net_h, tr.nodes[cur].state, cm, cea, csem, lg, &vw, &vm, &vc,
+                        nullptr, nullptr, &mp->world_scratch[w]);
+                    sts2::search::expand_node_edges_v3(tr, cur, lg, vw, cm, cea, scfg);
+                } else {
+                    const float v_fallback = (use_tt && tr.nodes[cur].visits > 0)
+                        ? (tr.nodes[cur].value_sum / static_cast<float>(tr.nodes[cur].visits))
+                        : tr.nodes[cur].init_v;
+                    const float hp_fallback = (use_tt && tr.nodes[cur].visits > 0)
+                        ? (tr.nodes[cur].hp_sum / static_cast<float>(tr.nodes[cur].visits))
+                        : tr.nodes[cur].init_hp;
+                    tr.backprop_path(v_fallback, scfg.gamma_turn, use_tt, hp_fallback);
                 }
                 sims_done++;
-
-                // Optional early stop when top root action is mathematically uncatchable
-                if (enable_early_stop && sim >= 20 && (sim & 7) == 7) {
-                    int top1 = 0, top2 = 0;
-                    for (int k = 0; k < nodes[0].num_edges; ++k) {
-                        int ev = edges[nodes[0].edge_offset + k].visits;
-                        if (ev > top1) { top2 = top1; top1 = ev; }
-                        else if (ev > top2) top2 = ev;
-                    }
-                    if (top1 - top2 > (n_sims - sim - 1)) break;
-                }
             }
 
             w_sims[w] = sims_done;
-            for (int k = 0; k < nodes[0].num_edges && k < n_root_edges; ++k) {
-                const LiveMctsEdge& ed = edges[nodes[0].edge_offset + k];
-                const int c = root_edge_to_cand[k];
-                if (ed.visits > 0) {
-                    w_visits[w][c] += static_cast<float>(ed.visits);
-                    w_vsum[w][c]   += ed.value_sum;
-                }
-            }
         }
     }, /*min_grain=*/1, /*max_grain=*/1);
 
-    float agg_vis[OBS_MAX_CANDS] = {};
-    float agg_vsum[OBS_MAX_CANDS] = {};
+    // 4. Within-World Baseline-Centered Aggregation + exact `select_mode == 2` (matches search_c_api.cpp!)
+    float visits[OBS_MAX_CANDS] = {};
+    float adv_sum[OBS_MAX_CANDS] = {};
+    int32_t world_hits[OBS_MAX_CANDS] = {};
+    float v_root_sum = 0.0f;
+    int root_cnt = 0;
+    float v_all_sum = 0.0f;
+    int active_worlds = 0;
     int32_t total_sims = 0;
+
     for (int w = 0; w < n_worlds; ++w) {
         total_sims += w_sims[w];
-        for (int c = 0; c < OBS_MAX_CANDS; ++c) { agg_vis[c] += w_visits[w][c]; agg_vsum[c] += w_vsum[w][c]; }
+        const sts2::search::WorldTreeV3& tr = mp->trees[w];
+        if (tr.nodes.empty() || !tr.nodes[0].expanded) continue;
+        const sts2::search::SearchNodeV3& root = tr.nodes[0];
+        v_root_sum += root.init_v;
+        root_cnt++;
+
+        float w_vis = 0.0f;
+        float w_q_sum = 0.0f;
+        float edge_q[OBS_MAX_CANDS] = {};
+        for (int k = 0; k < root.num_edges; ++k) {
+            const sts2::search::SearchEdgeV3& ed = tr.edges[root.edge_offset + k];
+            if (ed.visits > 0) {
+                float qk = 0.0f;
+                if (use_tt && ed.child >= 0 && tr.nodes[ed.child].visits > 0) {
+                    const float g = ed.is_end_turn ? scfg.gamma_turn : 1.0f;
+                    qk = ed.step_reward +
+                        g * (tr.nodes[ed.child].value_sum / static_cast<float>(tr.nodes[ed.child].visits));
+                } else {
+                    qk = ed.value_sum / static_cast<float>(ed.visits);
+                }
+                edge_q[k] = qk;
+                w_vis += static_cast<float>(ed.visits);
+                w_q_sum += static_cast<float>(ed.visits) * qk;
+            }
+        }
+        if (w_vis > 0.0f) {
+            const float v_w = w_q_sum / w_vis;
+            v_all_sum += v_w;
+            active_worlds++;
+            for (int k = 0; k < root.num_edges; ++k) {
+                const sts2::search::SearchEdgeV3& ed = tr.edges[root.edge_offset + k];
+                const int c = static_cast<int>(ed.cand_idx);
+                if (c < OBS_MAX_CANDS && ed.visits > 0) {
+                    const float ev = static_cast<float>(ed.visits);
+                    visits[c] += ev;
+                    adv_sum[c] += ev * (edge_q[k] - v_w);
+                    world_hits[c] += 1;
+                }
+            }
+        }
     }
 
-    int best_act = root_greedy_act;
-    float best_vis = -1.0f;
-    float best_q = -1e9f;
-    float best_micro = -1.0f;
+    const float v_all = (active_worlds > 0)
+        ? (v_all_sum / static_cast<float>(active_worlds))
+        : ((root_cnt > 0) ? (v_root_sum / static_cast<float>(root_cnt)) : root_vw);
+
+    float q_centered[OBS_MAX_CANDS] = {};
+    float total_vis = 0.0f;
     for (int c = 0; c < OBS_MAX_CANDS; ++c) {
-        if (!root_cm[c]) continue;
-        const int a = root_cea[c];
-        const float v = agg_vis[c];
-        const float q = (v > 0.0f) ? (agg_vsum[c] / v) : root_vw;
-        if (a >= 0 && a < 112) {
-            if (out_visits_112) out_visits_112[a] = v;
-            if (out_q_112)      out_q_112[a] = q;
-        }
-        const float ms = root_micro[c];
-        if (v > best_vis ||
-            (v == best_vis && q > best_q + 1e-3f) ||
-            (v == best_vis && std::fabs(q - best_q) <= 1e-3f && ms > best_micro)) {
-            best_vis = v; best_q = q; best_micro = ms; best_act = a;
+        total_vis += visits[c];
+        if (visits[c] > 0.0f) {
+            q_centered[c] = v_all + (adv_sum[c] / visits[c]);
         }
     }
+
+    int best_c = root_greedy_cand;
+    if (total_vis > 0.0f) {
+        const int32_t min_wh = std::max<int32_t>(1, (active_worlds + 1) / 2);
+        float bv = -1.0f;
+        float bq = -1e30f;
+        for (int c = 0; c < OBS_MAX_CANDS; ++c) {
+            if (visits[c] > 0.0f) {
+                const float qc = q_centered[c];
+                if (visits[c] > bv || (visits[c] == bv && qc > bq)) {
+                    bv = visits[c];
+                    bq = qc;
+                    best_c = c;
+                }
+            }
+        }
+        // select_mode == 2: hybrid visit-argmax + Q consensus override (select_param = 0.005)
+        const float min_vis = std::max<float>(
+            static_cast<float>(std::max<int32_t>(2, active_worlds / 2)),
+            0.15f * total_vis);
+        const float margin = (scfg.select_param > 0.0f) ? scfg.select_param : 0.005f;
+        int alt_c = -1;
+        float alt_q = -1e30f;
+        float alt_v = -1.0f;
+        for (int c = 0; c < OBS_MAX_CANDS; ++c) {
+            if (visits[c] >= min_vis && world_hits[c] >= min_wh) {
+                const float qc = q_centered[c];
+                if (qc > alt_q + 1e-6f || (std::fabs(qc - alt_q) <= 1e-6f && visits[c] > alt_v)) {
+                    alt_q = qc;
+                    alt_v = visits[c];
+                    alt_c = c;
+                }
+            }
+        }
+        if (alt_c >= 0 && alt_q > bq + margin) {
+            best_c = alt_c;
+        }
+    }
+
+    for (int c = 0; c < OBS_MAX_CANDS; ++c) {
+        if (!root_cm[c] || visits[c] <= 0.0f) continue;
+        const int a = root_cea[c];
+        if (a >= 0 && a < 112) {
+            if (out_visits_112) out_visits_112[a] = visits[c];
+            if (out_q_112)      out_q_112[a] = std::clamp(q_centered[c], 0.0f, 1.0f);
+        }
+    }
+
     if (out_sims_run) *out_sims_run = total_sims;
-    return best_act;
+    return (best_c >= 0 && best_c < OBS_MAX_CANDS && root_cm[best_c]) ? root_cea[best_c] : root_greedy_act;
 }
 
 STS2_API int32_t e2e_v2_lockstep_combat_step(RunState*, int32_t, int32_t*, int32_t*, int32_t*, int32_t*, int32_t*, int32_t*, int32_t*, int32_t*, int32_t*, int32_t*, int32_t*) { return 0; }
