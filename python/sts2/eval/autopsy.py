@@ -574,7 +574,7 @@ def main() -> None:
     p.add_argument("--eps-per-seed", type=int, default=512)
     p.add_argument("--n-envs", type=int, default=256)
     p.add_argument("--fast", action="store_true", help="Skip detailed per-step audit")
-    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "mixed_all"], default="ironclad")
+    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "regent", "mixed_all"], default="ironclad")
     p.add_argument("--out", type=str, default="")
     args = p.parse_args()
 

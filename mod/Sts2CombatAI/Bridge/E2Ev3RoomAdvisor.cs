@@ -238,6 +238,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         }
         catch { }
         hc.Add(me.PlayerCombatState?.Energy ?? -1);
+        hc.Add(me.PlayerCombatState?.Stars ?? 0);
         hc.Add(CombatManager.Instance?.History?.Entries?.Count() ?? 0);
         for (int i = 0; i < me.PotionSlots.Count; i++)
             hc.Add(me.PotionSlots[i]?.Id.Entry ?? "");

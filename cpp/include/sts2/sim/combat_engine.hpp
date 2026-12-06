@@ -20,11 +20,11 @@ inline int8_t surrounded_enemy_side(const EnemyState& e, int idx) noexcept {
     return static_cast<int8_t>(idx);
 }
 
-inline void execute_card_play(CombatState& s, CardInstance c, int target_idx, bool is_auto_play, bool force_exhaust, int x_energy, int depth = 0, int paid_cost = -1, bool is_dupe = false) noexcept;
+inline void execute_card_play(CombatState& s, CardInstance c, int target_idx, bool is_auto_play, bool force_exhaust, int x_energy, int depth = 0, int paid_cost = -1, bool is_dupe = false, int stars_spent = 0) noexcept;
 inline void execute_card_play_replays(
     CombatState& s, CardInstance c, int target_idx, bool is_auto_play,
     int x_energy, int depth, int eff_paid, bool is_dupe,
-    int remaining_reps, bool should_exhaust, bool rebound_active, bool nostalgia_active) noexcept;
+    int remaining_reps, bool should_exhaust, bool rebound_active, bool nostalgia_active, int stars_spent = 0) noexcept;
 inline void advance_player_turn_start(CombatState& s) noexcept;
 inline bool is_auto_play_vetoed(const CombatState& s, const CardInstance& c, const CardMeta& meta) noexcept;
 inline void store_nightmare_card(CombatState& s, const CardInstance& sel) noexcept;
@@ -35,9 +35,16 @@ inline int calc_auto_play_x(const CombatState& s, const CardInstance& c) noexcep
     if (m.meta_flags & CMF_XCOST) {
         return static_cast<int>(s.player.energy) + ((s.player.relic_mask & RF_CHEMICAL_X) ? 2 : 0);
     }
+    if (m.meta_flags & CMF_STAR_XCOST) {
+        return static_cast<int>(s.player.stars);
+    }
     return 0;
 }
 inline void finish_enemy_turn_after(CombatState& s, int start_enemy_idx) noexcept;
+inline void gain_stars(CombatState& s, int32_t amt, int depth = 0) noexcept;
+inline void spend_stars(CombatState& s, int32_t amt, int depth = 0) noexcept;
+inline void notify_card_generated_in_combat(CombatState& s, int depth = 0) noexcept;
+inline void forge_sovereign_blade(CombatState& s, int32_t amount, int depth = 0) noexcept;
 inline bool can_play_card(const CombatState& s, int hand_idx, int target_idx) noexcept;
 inline void update_red_skull(CombatState& s) noexcept;
 inline void heal_player(CombatState& s, int32_t amt) noexcept;
@@ -47,7 +54,7 @@ inline PotionId roll_combat_potion(CombatState& s) noexcept;
 inline void sync_potions_held_and_belt_buckle(CombatState& s, bool allow_buckle_trigger = true) noexcept;
 inline void check_unceasing_top(CombatState& s, int depth = 0) noexcept;
 inline void pick_3_distinct_discover_cards(CombatState& s, const CardId* pool, int pool_n, CardId out_ids[3]) noexcept;
-inline CardInstance make_generated_card(CombatState& s, CardId cid, bool free_this_turn) noexcept;
+inline CardInstance make_generated_card(CombatState& s, CardId cid, bool free_this_turn = true, bool notify_gen = true) noexcept;
 inline void on_enemy_hit_by_powered_attack_impaled(CombatState& s, int ei, bool is_epic_retrieval, int epic_energy, int depth) noexcept;
 inline void dislodge_all_arrows_on_death(CombatState& s, int ei, bool is_epic_retrieval, int epic_energy, int depth) noexcept;
 inline void trigger_showoff_on_fatal(CombatState& s) noexcept;
@@ -118,6 +125,9 @@ inline bool is_debuff_power(PowerId pid) noexcept {
         case PowerId::INSATIABLE_DOMINION_POWER:
         case PowerId::LAGAVULIN_MATRIARCH_DOMINION_POWER:
         case PowerId::PIERCING_WAIL_POWER:
+        case PowerId::CRUSH_UNDER_POWER:
+        case PowerId::DYING_STAR_POWER:
+        case PowerId::MONARCHS_GAZE_STRENGTH_DOWN_POWER:
         case PowerId::ENFEEBLING_TOUCH_POWER:
             return true;
         default:
@@ -149,6 +159,7 @@ inline bool is_single_stack_power(PowerId pid) noexcept {
            pid == PowerId::FAN_OF_KNIVES_POWER ||
            pid == PowerId::MASTER_PLANNER_POWER ||
            pid == PowerId::WELL_LAID_PLANS_POWER ||
+           pid == PowerId::SEEKING_EDGE_POWER ||
            pid == PowerId::CONDUCTORS_BATON_POWER;
 }
 
@@ -209,7 +220,8 @@ inline bool apply_power_ex(
         pm.add(pid, amount);
     } else if (pid == PowerId::MANGLE_POWER || pid == PowerId::SHACKLING_POTION_POWER ||
                pid == PowerId::DARK_SHACKLES_POWER || pid == PowerId::PIERCING_WAIL_POWER ||
-               pid == PowerId::ENFEEBLING_TOUCH_POWER) {
+               pid == PowerId::CRUSH_UNDER_POWER || pid == PowerId::DYING_STAR_POWER ||
+               pid == PowerId::MONARCHS_GAZE_STRENGTH_DOWN_POWER || pid == PowerId::ENFEEBLING_TOUCH_POWER) {
         pm.add(PowerId::STRENGTH_POWER, static_cast<int16_t>(-amount));
         pm.add(pid, amount);
     } else if (pid == PowerId::STRENGTH_POWER) {
@@ -344,7 +356,8 @@ inline int32_t calc_attack_damage_f(
     bool is_osty_atk = false,
     bool is_lethality_first = false,
     bool is_hang_card = false,
-    bool undying_sigil_half = false) noexcept
+    bool undying_sigil_half = false,
+    bool regent_double = false) noexcept
 {
     int32_t extra = 0;
     if (is_osty_atk) {
@@ -417,6 +430,9 @@ inline int32_t calc_attack_damage_f(
     if (attacker_is_player && gigant_triple) {
         dmg *= 3.0;
     }
+    if (attacker_is_player && regent_double) {
+        dmg *= 2.0;
+    }
     if (defender_is_player) {
         if (undying_sigil_half) {
             dmg *= 0.5;
@@ -461,7 +477,8 @@ inline int32_t calc_card_block(
     int32_t base_blk,
     bool is_defend = false,
     bool is_live_preview = true,
-    bool is_tracked_stretch_play = false) noexcept
+    bool is_tracked_stretch_play = false,
+    bool is_minion = false) noexcept
 {
     const auto& owner = s.player.powers;
     if (owner.get(PowerId::NO_BLOCK_POWER) > 0) return 0;
@@ -484,6 +501,9 @@ inline int32_t calc_card_block(
         blk *= 2.0;
     }
     if ((s.player.relic_mask & RF_VAMBRACE) && !(s.player.relic_flags & RRF_VAMBRACE_USD)) {
+        blk *= 2.0;
+    }
+    if (is_minion && (s.player.regent_relic_mask & RGRF_VITRUVIAN_MINION)) {
         blk *= 2.0;
     }
     int32_t out = static_cast<int32_t>(std::floor(blk + 1e-9));
@@ -543,7 +563,18 @@ inline bool deal_damage_to_enemy_ex(
     EnemyState& e = s.enemies[ei];
     if (!e.alive || (e.flags & EF_REVIVING)) return false;
     // CurlUp triggers on ANY powered Attack hit (even if 0 dmg or fully blocked), NOT non-attack damage!
-    if (is_attack) e.hit_this_turn |= 4;
+    if (is_attack) {
+        e.hit_this_turn |= 4;
+        if (e.player_atk_hits_turn < 255) e.player_atk_hits_turn++;
+        // MonarchsGazePower (AfterDamageGiven on powered attack): apply temp Strength down!
+        int16_t mg = s.player.powers.get(PowerId::MONARCHS_GAZE_POWER);
+        if (mg > 0) {
+            uint8_t saved_in_play = s.player.relic_flags2 & RRF2_IN_CARD_PLAY;
+            s.player.relic_flags2 &= static_cast<uint8_t>(~RRF2_IN_CARD_PLAY);
+            apply_power_ex(s, e.powers, PowerId::MONARCHS_GAZE_STRENGTH_DOWN_POWER, mg, true);
+            s.player.relic_flags2 |= saved_in_play;
+        }
+    }
     if (dmg <= 0) {
         if (is_attack && is_osty_atk && !s.done) {
             int16_t sic = e.powers.get(PowerId::SIC_EM_POWER);
@@ -761,6 +792,9 @@ inline bool deal_damage_to_enemy_ex(
             e.powers.set(PowerId::SHACKLING_POTION_POWER, 0);
             e.powers.set(PowerId::DARK_SHACKLES_POWER, 0);
             e.powers.set(PowerId::PIERCING_WAIL_POWER, 0);
+            e.powers.set(PowerId::CRUSH_UNDER_POWER, 0);
+            e.powers.set(PowerId::DYING_STAR_POWER, 0);
+            e.powers.set(PowerId::MONARCHS_GAZE_STRENGTH_DOWN_POWER, 0);
             e.powers.set(PowerId::ENFEEBLING_TOUCH_POWER, 0);
             e.powers.set(PowerId::PLOW_POWER, 0);
             if (const ExactMonsterDef* md = get_exact_monster_def(e.id, s.ascension)) {
@@ -1162,10 +1196,19 @@ inline void deal_damage_to_player(
             dmg = 1;
         }
         int32_t hp_loss = dmg;
+        int32_t blocked_amt = 0;
         if (!unblockable) {
-            int32_t blocked = std::min<int32_t>(p.block, dmg);
-            p.block = static_cast<int16_t>(p.block - blocked);
-            hp_loss = dmg - blocked;
+            blocked_amt = std::min<int32_t>(p.block, dmg);
+            p.block = static_cast<int16_t>(p.block - blocked_amt);
+            hp_loss = dmg - blocked_amt;
+        }
+        // ReflectPower (AfterDamageReceived): reflect blocked powered attack damage back to attacker!
+        if (is_powered_attack && blocked_amt > 0 && attacker != nullptr && attacker->alive &&
+            p.powers.get(PowerId::REFLECT_POWER) > 0) {
+            int a_idx = static_cast<int>(attacker - s.enemies);
+            if (a_idx >= 0 && a_idx < s.num_enemies) {
+                deal_damage_to_enemy_ex(s, a_idx, blocked_amt, /*is_attack=*/false);
+            }
         }
         // Exact DieForYouPower (ModifyUnblockedDamageTarget): powered attacks hitting Player redirect unblocked
         // damage to alive Osty BEFORE Player's TungstenRod/BeatingRemnant/Buffer!
@@ -1468,6 +1511,10 @@ inline bool check_combat_end(CombatState& s) noexcept {
         s.eidolon_rem_cnt = 0;
         s.eidolon_fin_cnt = 0;
         if (s.player.hp > 0) {
+            int16_t roy = s.player.powers.get(PowerId::ROYALTIES_POWER);
+            if (roy > 0) {
+                s.royalties_gold = static_cast<uint16_t>(std::min<int32_t>(30000, static_cast<int32_t>(s.royalties_gold) + roy));
+            }
             int32_t heal_amt = 0;
             if ((s.player.relic_mask & RF_MEAT_ON_THE_BONE) && s.player.hp <= (s.player.max_hp / 2)) heal_amt += 12;
             if (s.player.has_relic(RelicId::BURNING_BLOOD)) heal_amt += 6;
@@ -2224,35 +2271,175 @@ inline void discard_cards_batch(CombatState& s, const CardInstance* cards, int n
     finish_discard_batch_from_pile(s, batch_start, draw_after, depth, from_hand);
 }
 
+// ============================================================================
+// Regent Combat Helpers: Stars, Forge (Sovereign Blade), Card Generation Hooks
+// ============================================================================
+
+inline void notify_card_generated_in_combat(CombatState& s, int depth) noexcept {
+    if (s.done || depth > 10) return;
+    auto& p = s.player;
+    if (p.cards_generated_combat < 65000) p.cards_generated_combat++;
+    int16_t ars = p.powers.get(PowerId::ARSENAL_POWER);
+    if (ars > 0) {
+        apply_power_ex(s, p.powers, PowerId::STRENGTH_POWER, ars, true, false, depth + 1);
+    }
+    int16_t pil = p.powers.get(PowerId::PILLAR_OF_CREATION_POWER);
+    if (pil > 0 && !s.done) {
+        gain_player_block(s, pil, false);
+    }
+    if ((p.regent_relic_mask & RGRF_REGALITE) && !(p.regent_turn_flags & RTF_REGALITE_USD) && !s.done) {
+        p.regent_turn_flags |= RTF_REGALITE_USD;
+        gain_player_block(s, 4, false);
+    }
+}
+
+inline void gain_stars(CombatState& s, int32_t amt, int depth) noexcept {
+    if (amt <= 0 || s.done || depth > 10) return;
+    auto& p = s.player;
+    p.stars = static_cast<uint8_t>(std::min<int32_t>(99, static_cast<int32_t>(p.stars) + amt));
+    p.stars_gained_turn = static_cast<uint8_t>(std::min<int32_t>(255, static_cast<int32_t>(p.stars_gained_turn) + amt));
+    int16_t bh = p.powers.get(PowerId::BLACK_HOLE_POWER);
+    if (bh > 0 && !s.done) {
+        deal_aoe_non_attack_damage(s, bh);
+        check_combat_end(s);
+    }
+}
+
+inline void spend_stars(CombatState& s, int32_t amt, int depth) noexcept {
+    if (amt <= 0 || s.done || depth > 10) return;
+    auto& p = s.player;
+    int32_t actual = std::min<int32_t>(amt, static_cast<int32_t>(p.stars));
+    if (actual <= 0) return;
+    p.stars = static_cast<uint8_t>(static_cast<int32_t>(p.stars) - actual);
+    // ChildOfTheStarsPower: gain amount * stars_spent unpowered Block
+    int16_t cots = p.powers.get(PowerId::CHILD_OF_THE_STARS_POWER);
+    if (cots > 0 && !s.done) {
+        gain_player_block(s, static_cast<int32_t>(cots) * actual, false);
+    }
+    // MiniRegent: first time spending Stars each turn -> +1 Strength
+    if ((p.regent_relic_mask & RGRF_MINI_REGENT) && !(p.regent_turn_flags & RTF_MINI_REGENT_USD) && !s.done) {
+        p.regent_turn_flags |= RTF_MINI_REGENT_USD;
+        apply_power_ex(s, p.powers, PowerId::STRENGTH_POWER, 1, true, false, depth + 1);
+    }
+    // GalacticDust: every 10 Stars spent (persists across combats) -> +10 unpowered Block
+    if ((p.regent_relic_mask & RGRF_GALACTIC_DUST) && !s.done) {
+        int32_t tot = static_cast<int32_t>(p.galactic_dust_ctr) + actual;
+        int32_t procs = tot / 10;
+        p.galactic_dust_ctr = static_cast<uint8_t>(tot % 10);
+        if (procs > 0) {
+            gain_player_block(s, procs * 10, false);
+        }
+    }
+}
+
+inline void forge_sovereign_blade(CombatState& s, int32_t amount, int depth) noexcept {
+    if (amount <= 0 || s.done || depth > 10) return;
+    auto& p = s.player;
+    auto has_blade_in = [](const auto& pile) noexcept -> bool {
+        for (int i = 0; i < pile.count; ++i) {
+            if (pile.cards[i].id == CardId::SOVEREIGN_BLADE) return true;
+        }
+        return false;
+    };
+    // Exact ForgeCmd.cs: if no non-exhausted SovereignBlade exists (Hand/Draw/Discard), generate one into Hand (or Discard if Hand full)
+    if (!has_blade_in(p.hand) && !has_blade_in(p.draw) && !has_blade_in(p.discard)) {
+        CardInstance blade = make_generated_card(s, CardId::SOVEREIGN_BLADE, /*free_this_turn=*/false);
+        if (p.hand.count < MAX_HAND) p.hand.push_back(blade);
+        else if (p.discard.count < MAX_PILE) p.discard.push_back(blade);
+    }
+    // Add `amount` to misc (forged bonus damage) on ALL SovereignBlade copies across all piles
+    auto bump_blades = [amount](auto& pile) noexcept {
+        for (int i = 0; i < pile.count; ++i) {
+            if (pile.cards[i].id == CardId::SOVEREIGN_BLADE) {
+                pile.cards[i].misc = static_cast<int16_t>(std::min<int32_t>(9999, static_cast<int32_t>(pile.cards[i].misc) + amount));
+            }
+        }
+    };
+    bump_blades(p.hand);
+    bump_blades(p.draw);
+    bump_blades(p.discard);
+    bump_blades(p.exhaust);
+}
+
+inline void add_distinct_colorless_to_hand(CombatState& s, int count, bool upgraded = false) noexcept {
+    if (count <= 0 || s.done) return;
+    CardId picked[8] = {};
+    int np = 0;
+    for (int k = 0; k < count && !s.done; ++k) {
+        CardId cid = kColorlessGeneratableCards[s.combat_rng.next_int(kNumColorlessGeneratable)];
+        for (int t = 0; t < 16; ++t) {
+            if (cid == CardId::HAND_OF_GREED) {
+                cid = kColorlessGeneratableCards[s.combat_rng.next_int(kNumColorlessGeneratable)];
+                continue;
+            }
+            bool dup = false;
+            for (int j = 0; j < np; ++j) if (picked[j] == cid) { dup = true; break; }
+            if (!dup) break;
+            cid = kColorlessGeneratableCards[s.combat_rng.next_int(kNumColorlessGeneratable)];
+        }
+        if (np < 8) picked[np++] = cid;
+        CardInstance gen = make_generated_card(s, cid, /*free_this_turn=*/false);
+        if (upgraded) upgrade_card_in_place(gen);
+        if (s.player.hand.count < MAX_HAND) s.player.hand.push_back(gen);
+        else if (s.player.discard.count < MAX_PILE) s.player.discard.push_back(gen);
+    }
+}
+
+inline bool is_colorless_card_id(CardId id) noexcept {
+    if (id == CardId::ALCHEMIZE || id == CardId::HAND_OF_GREED || id == CardId::HIDDEN_GEM) return true;
+    for (int i = 0; i < kNumColorlessGeneratable; ++i) {
+        if (kColorlessGeneratableCards[i] == id) return true;
+    }
+    return false;
+}
+
+inline int count_star_cost_cards_in_combat(const CombatState& s, bool playing_is_star) noexcept {
+    int cnt = playing_is_star ? 1 : 0;
+    for (int i = 0; i < s.player.hand.count; ++i)
+        if (is_star_cost_card(s.player.hand.cards[i].id)) cnt++;
+    for (int i = 0; i < s.player.draw.count; ++i)
+        if (is_star_cost_card(s.player.draw.cards[i].id)) cnt++;
+    for (int i = 0; i < s.player.discard.count; ++i)
+        if (is_star_cost_card(s.player.discard.cards[i].id)) cnt++;
+    for (int i = 0; i < s.player.exhaust.count; ++i)
+        if (is_star_cost_card(s.player.exhaust.cards[i].id)) cnt++;
+    return cnt;
+}
+
 // Character-aware combat card pools (zero RNG diff for Ironclad, Silent, & Fool!)
 inline void char_attack_pool(const CombatState& s, const CardId*& pool, int& n) noexcept {
     if (s.player.character == CHAR_SILENT) { pool = kSilentAttackCards; n = kNumSilentAttacks; }
     else if (s.player.character == CHAR_FOOL) { pool = kFoolAttackCards; n = kNumFoolAttacks; }
     else if (s.player.character == CHAR_NECROBINDER) { pool = kNecroAttackCards; n = kNumNecroAttacks; }
+    else if (s.player.character == CHAR_REGENT) { pool = kRegentAttackCards; n = kNumRegentAttacks; }
     else { pool = kIroncladAttackCards; n = kNumIroncladAttacks; }
 }
 inline void char_skill_pool(const CombatState& s, const CardId*& pool, int& n) noexcept {
     if (s.player.character == CHAR_SILENT) { pool = kSilentSkillCards; n = kNumSilentSkills; }
     else if (s.player.character == CHAR_FOOL) { pool = kFoolSkillCards; n = kNumFoolSkills; }
     else if (s.player.character == CHAR_NECROBINDER) { pool = kNecroSkillCards; n = kNumNecroSkills; }
+    else if (s.player.character == CHAR_REGENT) { pool = kRegentSkillCards; n = kNumRegentSkills; }
     else { pool = kIroncladSkillCards; n = kNumIroncladSkills; }
 }
 inline void char_power_pool(const CombatState& s, const CardId*& pool, int& n) noexcept {
     if (s.player.character == CHAR_SILENT) { pool = kSilentPowerCards; n = kNumSilentPowers; }
     else if (s.player.character == CHAR_FOOL) { pool = kFoolPowerCards; n = kNumFoolPowers; }
     else if (s.player.character == CHAR_NECROBINDER) { pool = kNecroPowerCards; n = kNumNecroPowers; }
+    else if (s.player.character == CHAR_REGENT) { pool = kRegentPowerCards; n = kNumRegentPowers; }
     else { pool = kIroncladPowerCards; n = kNumIroncladPowers; }
 }
 inline void char_common_pool(const CombatState& s, const CardId*& pool, int& n) noexcept {
     if (s.player.character == CHAR_SILENT) { pool = kDraftSilCommon; n = kNum_kDraftSilCommon; }
     else if (s.player.character == CHAR_FOOL) { pool = kDraftFoolCommon; n = kNum_kDraftFoolCommon; }
     else if (s.player.character == CHAR_NECROBINDER) { pool = kDraftNecroCommon; n = kNum_kDraftNecroCommon; }
+    else if (s.player.character == CHAR_REGENT) { pool = kDraftRegCommon; n = kNum_kDraftRegCommon; }
     else { pool = kIroncladCommonCards; n = kNumIroncladCommon; }
 }
 inline void char_zero_cost_pool(const CombatState& s, const CardId*& pool, int& n) noexcept {
     if (s.player.character == CHAR_SILENT) { pool = kSilentZeroCostCards; n = kNumSilentZeroCost; }
     else if (s.player.character == CHAR_FOOL) { pool = kFoolZeroCostCards; n = kNumFoolZeroCost; }
     else if (s.player.character == CHAR_NECROBINDER) { pool = kNecroZeroCostCards; n = kNumNecroZeroCost; }
+    else if (s.player.character == CHAR_REGENT) { pool = kRegentZeroCostCards; n = kNumRegentZeroCost; }
     else { pool = kIroncladZeroCostCards; n = kNumIroncladZeroCost; }
 }
 inline CardId roll_char_generatable_card(CombatState& s) noexcept {
@@ -2264,6 +2451,9 @@ inline CardId roll_char_generatable_card(CombatState& s) noexcept {
     }
     if (s.player.character == CHAR_NECROBINDER) {
         return get_necro_generatable_card(s.combat_rng.next_int(kNumNecroGeneratable));
+    }
+    if (s.player.character == CHAR_REGENT) {
+        return get_regent_generatable_card(s.combat_rng.next_int(kNumRegentGeneratable));
     }
     return get_ironclad_generatable_card(s.combat_rng.next_int(kNumIroncladGeneratable));
 }
@@ -2359,6 +2549,24 @@ inline CardId roll_transform_card_in_combat(CombatState& s, CardId orig) noexcep
         }
         return get_fool_generatable_card(0);
     }
+    bool is_reg = false;
+    for (int i = 0; i < kNumRegentCards; ++i) {
+        if (kAllRegentCards[i] == orig) { is_reg = true; break; }
+    }
+    if (is_reg) {
+        if (orig == CardId::METEOR_SHOWER || orig == CardId::THE_SEALED_THRONE) {
+            return pick_excl(kColorlessGeneratableCards, kNumColorlessGeneratable);
+        }
+        int avail = 0;
+        for (int i = 0; i < kNumRegentGeneratable; ++i) if (get_regent_generatable_card(i) != orig) avail++;
+        int pick = s.combat_rng.next_int(std::max(1, avail));
+        for (int i = 0; i < kNumRegentGeneratable; ++i) {
+            CardId cid = get_regent_generatable_card(i);
+            if (cid == orig) continue;
+            if (pick-- == 0) return cid;
+        }
+        return get_regent_generatable_card(0);
+    }
     bool is_necro = false;
     for (int i = 0; i < kNumNecroCards; ++i) {
         if (kAllNecroCards[i] == orig) { is_necro = true; break; }
@@ -2432,6 +2640,12 @@ inline CardType draw_single_card_core(CombatState& s, int depth, bool from_hand_
         c.afflictions |= AFF_RINGING;
     }
     p.hand.push_back(c);
+    if (c.id == CardId::KINGLY_KICK) {
+        p.hand.cards[p.hand.count - 1].misc = static_cast<int16_t>(std::max<int>(-10, static_cast<int>(p.hand.cards[p.hand.count - 1].misc) - 1));
+    } else if (c.id == CardId::KINGLY_PUNCH) {
+        int16_t inc = (c.flags & CF_UPGRADED) ? 6 : 4;
+        p.hand.cards[p.hand.count - 1].misc = static_cast<int16_t>(std::min<int32_t>(999, static_cast<int32_t>(p.hand.cards[p.hand.count - 1].misc) + inc));
+    }
     if (c.id == CardId::VOID_ID && p.energy > 0) {
         p.energy = static_cast<int8_t>(p.energy - 1);
     }
@@ -2883,7 +3097,7 @@ inline void begin_player_turn(CombatState& s, bool is_extra_turn = false) noexce
     }
 
     // Turn 1 Combat-Start Relics (zero overhead when relic masks are all 0!)
-    if (s.player.turn_num == 1 && (((s.player.relic_mask | s.player.relic_mask2) != 0) || s.player.event_relic_mask != 0 || s.player.silent_relic_mask != 0 || s.player.fool_relic_mask != 0 || s.player.necro_relic_mask != 0)) {
+    if (s.player.turn_num == 1 && (((s.player.relic_mask | s.player.relic_mask2) != 0) || s.player.event_relic_mask != 0 || s.player.silent_relic_mask != 0 || s.player.fool_relic_mask != 0 || s.player.necro_relic_mask != 0 || s.player.regent_relic_mask != 0)) {
         auto& p = s.player;
         // Necrobinder Starter Relics (BeforeCombatStart): BoundPhylactery (Summon 1), PhylacteryUnbound (Summon 5)
         if (p.necro_relic_mask & NRF_BOUND_PHYLACTERY) summon_osty(s, 1);
@@ -2990,6 +3204,10 @@ inline void begin_player_turn(CombatState& s, bool is_extra_turn = false) noexce
                     apply_power_ex(s, s.enemies[i].powers, PowerId::POISON_POWER, 4, true);
                 }
             }
+        }
+        // DivineRight (Regent starter relic, AfterRoomEntered): start combat with +3 Stars!
+        if (p.regent_relic_mask & RGRF_DIVINE_RIGHT) {
+            gain_stars(s, 3, 0);
         }
         // Event combat relics (Turn 1 start): TormentousCollar, EmberTea, TeaOfDiscourtesy
         if ((p.event_relic_mask & ERF_TORMENTOUS_COLLAR) && (p.relic_flags & RRF_IS_ELITE_ROOM)) {
@@ -3104,6 +3322,19 @@ inline void begin_player_turn(CombatState& s, bool is_extra_turn = false) noexce
     s.player.kusarigama_ctr = 0;
     s.player.rainbow_mask_turn = 0;
     s.player.hp_lost_dmg_turn = 0;
+    s.player.regent_turn_flags = 0;
+    s.player.stars_gained_turn = 0;
+    s.player.void_form_used_turn = 0;
+    // GenesisPower & StarNextTurnPower (AfterEnergyReset): grant Stars at turn start!
+    {
+        int16_t gen_s = s.player.powers.get(PowerId::GENESIS_POWER);
+        if (gen_s > 0 && !s.done) gain_stars(s, gen_s, 0);
+        int16_t snt = s.player.powers.get(PowerId::STAR_NEXT_TURN_POWER);
+        if (snt > 0) {
+            s.player.powers.set(PowerId::STAR_NEXT_TURN_POWER, 0);
+            if (!s.done) gain_stars(s, snt, 0);
+        }
+    }
     if (s.player.paels_legion_cd > 0) s.player.paels_legion_cd--;
     s.player.relic_flags &= static_cast<uint16_t>(~RRF_DEMON_TONGUE_USD);
     s.player.relic_flags2 &= static_cast<uint8_t>(~RRF2_MUSIC_BOX_USD);
@@ -3114,6 +3345,7 @@ inline void begin_player_turn(CombatState& s, bool is_extra_turn = false) noexce
         int ord_cnt = 0;
         for (int i = 0; i < s.num_enemies; ++i) {
             s.enemies[i].hit_this_turn = 0;
+            s.enemies[i].player_atk_hits_turn = 0;
             s.enemies[i].hp_lost_this_turn = 0;
             s.enemies[i].flags2 &= static_cast<uint8_t>(~EF2_SPAWNED_THIS_TURN);
             if (s.enemies[i].alive || (s.enemies[i].flags & EF_REVIVING) || (s.enemies[i].flags2 & EF2_DEAD_SEGMENT)) {
@@ -3136,6 +3368,7 @@ inline void begin_player_turn(CombatState& s, bool is_extra_turn = false) noexce
     } else {
         for (int i = 0; i < s.num_enemies; ++i) {
             s.enemies[i].hit_this_turn = 0;
+            s.enemies[i].player_atk_hits_turn = 0;
             s.enemies[i].hp_lost_this_turn = 0;
             s.enemies[i].flags2 &= static_cast<uint8_t>(~EF2_SPAWNED_THIS_TURN);
         }
@@ -3249,6 +3482,12 @@ inline void begin_player_turn(CombatState& s, bool is_extra_turn = false) noexce
             }
         }
     }
+    {
+        int16_t ss_pwr = s.player.powers.get(PowerId::SPECTRUM_SHIFT_POWER);
+        if (ss_pwr > 0 && !s.done) {
+            add_distinct_colorless_to_hand(s, ss_pwr, /*upgraded=*/false);
+        }
+    }
     int16_t hello = s.player.powers.get(PowerId::HELLO_WORLD_POWER);
     if (hello > 0) {
         const CardId* cpool = nullptr;
@@ -3280,9 +3519,10 @@ inline void begin_player_turn(CombatState& s, bool is_extra_turn = false) noexce
         dcnt = static_cast<int16_t>(dcnt + 1);
     }
     int16_t tot_draw = s.player.powers.get(PowerId::TOOLS_OF_THE_TRADE_POWER);
+    int16_t tyr_draw = s.player.powers.get(PowerId::TYRANNY_POWER);
     int16_t ennui_draw = s.player.powers.get(PowerId::ENNUI_POWER);
     int16_t demesne_draw = s.player.powers.get(PowerId::DEMESNE_POWER);
-    int draw_n = std::max<int>(0, 5 + static_cast<int>(dcnt) + static_cast<int>(tot_draw) + static_cast<int>(ennui_draw) + static_cast<int>(demesne_draw) - static_cast<int>(s.player.powers.get(PowerId::MIND_ROT_POWER)));
+    int draw_n = std::max<int>(0, 5 + static_cast<int>(dcnt) + static_cast<int>(tot_draw) + static_cast<int>(tyr_draw) + static_cast<int>(ennui_draw) + static_cast<int>(demesne_draw) - static_cast<int>(s.player.powers.get(PowerId::MIND_ROT_POWER)));
     if ((s.player.silent_relic_mask & SRF_RING_OF_THE_SNAKE) && s.player.turn_num == 1) draw_n += 2;
     if ((s.player.silent_relic_mask & SRF_RING_OF_THE_DRAKE) && s.player.turn_num <= 3) draw_n += 2;
     if ((s.player.relic_mask | s.player.relic_mask2) != 0) {
@@ -3316,7 +3556,8 @@ inline void begin_player_turn(CombatState& s, bool is_extra_turn = false) noexce
                 if (cid == CardId::STRIKE_IRONCLAD || cid == CardId::DEFEND_IRONCLAD ||
                     cid == CardId::STRIKE_SILENT || cid == CardId::DEFEND_SILENT ||
                     cid == CardId::STRIKE_FOOL || cid == CardId::DEFEND_FOOL ||
-                    cid == CardId::STRIKE_NECROBINDER || cid == CardId::DEFEND_NECROBINDER) {
+                    cid == CardId::STRIKE_NECROBINDER || cid == CardId::DEFEND_NECROBINDER ||
+                    cid == CardId::STRIKE_REGENT || cid == CardId::DEFEND_REGENT) {
                     pile.cards[i].flags |= CF_ETHEREAL;
                 }
             }
@@ -3421,7 +3662,7 @@ inline void begin_player_turn(CombatState& s, bool is_extra_turn = false) noexce
     s.turn_start_extra_turn = is_extra_turn ? 1 : 0;
     s.turn_start_hc_prev_atk = hc_prev_atk;
     s.turn_start_tot_draw = static_cast<uint8_t>(std::min<int16_t>(255, std::max<int16_t>(0, tot_draw)));
-    s.turn_start_stage = TS_TOOLBOX;
+    s.turn_start_stage = TS_FOREGONE_CONCLUSION;
     advance_player_turn_start(s);
 }
 
@@ -3430,6 +3671,45 @@ inline void advance_player_turn_start(CombatState& s) noexcept {
         auto& p = s.player;
         const uint8_t stage = s.turn_start_stage;
         switch (stage) {
+            case TS_FOREGONE_CONCLUSION: {
+                s.turn_start_stage = TS_TOOLBOX;
+                int16_t fc = p.powers.get(PowerId::FOREGONE_CONCLUSION_POWER);
+                if (fc > 0) {
+                    p.powers.set(PowerId::FOREGONE_CONCLUSION_POWER, 0);
+                    if (p.draw.count < fc && p.discard.count > 0) {
+                        shuffle_discard_into_draw(s);
+                        if (check_combat_end(s)) { s.turn_start_stage = TS_NONE; return; }
+                    }
+                    int need = std::min<int>({static_cast<int>(fc), static_cast<int>(p.draw.count), static_cast<int>(MAX_HAND - p.hand.count)});
+                    if (need > 0) {
+                        uint8_t idx[MAX_PILE];
+                        const int dcnt = std::min<int>(p.draw.count, MAX_PILE);
+                        for (int i = 0; i < dcnt; ++i) idx[i] = static_cast<uint8_t>(i);
+                        std::sort(idx, idx + dcnt, [&](uint8_t a, uint8_t b) {
+                            const CardInstance& ca = p.draw.cards[a];
+                            const CardInstance& cb = p.draw.cards[b];
+                            if (ca.id != cb.id) return static_cast<uint16_t>(ca.id) < static_cast<uint16_t>(cb.id);
+                            uint8_t ua = (ca.flags & CF_UPGRADED) ? 1 : 0;
+                            uint8_t ub = (cb.flags & CF_UPGRADED) ? 1 : 0;
+                            if (ua != ub) return ua < ub;
+                            int8_t coa = get_card_cost_in_combat(s, ca);
+                            int8_t cob = get_card_cost_in_combat(s, cb);
+                            if (coa != cob) return coa < cob;
+                            if (ca.misc != cb.misc) return ca.misc < cb.misc;
+                            return pack_card_enchant(ca) < pack_card_enchant(cb);
+                        });
+                        s.choice = ChoiceState{};
+                        s.choice.mode = CHOICE_DROPLET_PRECOG;
+                        s.choice.pending_draw = static_cast<uint8_t>(need);
+                        s.choice.pending_card = CardInstance{};
+                        uint8_t lim = static_cast<uint8_t>(std::min<int>(MAX_CHOICE_CANDS, dcnt));
+                        for (uint8_t k = 0; k < lim; ++k) s.choice.candidates[k] = idx[k];
+                        s.choice.num_candidates = lim;
+                        return;
+                    }
+                }
+                break;
+            }
             case TS_TOOLBOX: {
                 s.turn_start_stage = TS_GAMBLING_CHIP;
                 if ((p.relic_mask2 & RF2_TOOLBOX) && p.turn_num == 1) {
@@ -3477,7 +3757,7 @@ inline void advance_player_turn_start(CombatState& s) noexcept {
                 break;
             }
             case TS_TOOLS_OF_TRADE: {
-                s.turn_start_stage = TS_AFTER_SIDE_START;
+                s.turn_start_stage = (p.powers.get(PowerId::TYRANNY_POWER) > 0) ? TS_TYRANNY : TS_AFTER_SIDE_START;
                 // Remaining AfterPlayerTurnStart relics (Crossbow, MercuryHourglass, Brimstone, SparklingRouge)
                 if (p.relic_mask2 & RF2_CROSSBOW) {
                     const CardId* apool = nullptr;
@@ -3551,9 +3831,65 @@ inline void advance_player_turn_start(CombatState& s) noexcept {
                 }
                 break;
             }
+            case TS_TYRANNY: {
+                s.turn_start_stage = TS_AFTER_SIDE_START;
+                // TyrannyPower (AfterPlayerTurnStart): exhaust `tyr` card(s) from Hand!
+                int16_t tyr = p.powers.get(PowerId::TYRANNY_POWER);
+                if (tyr > 0 && !s.done && p.hand.count > 0) {
+                    int need = std::min<int>(static_cast<int>(tyr), static_cast<int>(p.hand.count));
+                    if (need >= p.hand.count) {
+                        CardInstance snap[MAX_HAND];
+                        int n_snap = p.hand.count;
+                        for (int i = 0; i < n_snap; ++i) snap[i] = p.hand.cards[i];
+                        p.hand.clear();
+                        for (int i = 0; i < n_snap && !s.done; ++i) {
+                            exhaust_card(s, snap[i], false, 0);
+                        }
+                        if (check_combat_end(s)) { s.turn_start_stage = TS_NONE; return; }
+                    } else {
+                        s.choice = ChoiceState{};
+                        s.choice.mode = CHOICE_EXHAUST_HAND;
+                        s.choice.pending_draw = 0;
+                        s.choice.pending_str = 0;
+                        s.choice.pending_curse_rank = static_cast<uint8_t>(need);
+                        s.choice.pending_card = CardInstance{};
+                        const uint8_t lim = std::min<uint8_t>(p.hand.count, MAX_HAND);
+                        for (uint8_t k = 0; k < lim; ++k) s.choice.candidates[k] = k;
+                        s.choice.num_candidates = lim;
+                        return;
+                    }
+                }
+                break;
+            }
             case TS_AFTER_SIDE_START: {
                 s.turn_start_stage = TS_AUTO_PREPLAY;
                 // Exact CombatEngine.cs AfterSideTurnStart: runs strictly AFTER Hand Draw & ToolsOfTheTrade!
+                // Regent Turn-1 & per-turn AfterSideTurnStart relics & powers
+                if (p.turn_num == 1) {
+                    if (p.regent_relic_mask & RGRF_DIVINE_DESTINY) {
+                        gain_stars(s, 7, 0);
+                        if (check_combat_end(s)) { s.turn_start_stage = TS_NONE; return; }
+                    }
+                    if (p.regent_relic_mask & RGRF_FENCING_MANUAL) {
+                        forge_sovereign_blade(s, 10, 0);
+                        if (check_combat_end(s)) { s.turn_start_stage = TS_NONE; return; }
+                    }
+                    if (p.regent_relic_mask & RGRF_ORANGE_DOUGH) {
+                        add_distinct_colorless_to_hand(s, 2, /*upgraded=*/false);
+                        if (check_combat_end(s)) { s.turn_start_stage = TS_NONE; return; }
+                    }
+                }
+                {
+                    int16_t refl = p.powers.get(PowerId::REFLECT_POWER);
+                    if (refl > 0) p.powers.set(PowerId::REFLECT_POWER, static_cast<int16_t>(refl - 1));
+                }
+                {
+                    int16_t furn = p.powers.get(PowerId::FURNACE_POWER);
+                    if (furn > 0 && !s.done) {
+                        forge_sovereign_blade(s, furn, 0);
+                        if (check_combat_end(s)) { s.turn_start_stage = TS_NONE; return; }
+                    }
+                }
                 // 1. BlurPower tick-down & ConductorsBatonPower removal (AfterSideTurnStart!)
                 {
                     int16_t bp = p.powers.get(PowerId::BLUR_POWER);
@@ -3712,6 +4048,31 @@ inline void advance_player_turn_start(CombatState& s) noexcept {
             }
             case TS_AUTO_PREPLAY: {
                 s.turn_start_stage = TS_NONE;
+                // Bombardment (AfterAutoPrePlayPhaseEnteredEarly): auto-play each Bombardment currently in Exhaust!
+                {
+                    uint16_t bomb_keys[16];
+                    int bomb_cnt = 0;
+                    for (int i = 0; i < p.exhaust.count && bomb_cnt < 16; ++i) {
+                        if (p.exhaust.cards[i].id == CardId::BOMBARDMENT) {
+                            bomb_keys[bomb_cnt++] = p.exhaust.cards[i].sort_key;
+                        }
+                    }
+                    for (int k = 0; k < bomb_cnt && !s.done; ++k) {
+                        int bidx = -1;
+                        for (int i = 0; i < p.exhaust.count; ++i) {
+                            if (p.exhaust.cards[i].sort_key == bomb_keys[k]) { bidx = i; break; }
+                        }
+                        if (bidx < 0) continue;
+                        CardInstance bc = p.exhaust.remove_at(bidx);
+                        int rt = pick_random_alive_enemy(s);
+                        if (rt >= 0) {
+                            execute_card_play(s, bc, rt, /*is_auto_play=*/true, /*force_exhaust=*/true, 0, 1);
+                            if (check_combat_end(s)) return;
+                        } else {
+                            p.exhaust.push_back(bc);
+                        }
+                    }
+                }
                 // MayhemPower: auto-play top `mayhem` card(s) of Draw pile
                 int16_t mayhem = p.powers.get(PowerId::MAYHEM_POWER);
                 for (int k = 0; k < mayhem && !s.done; ++k) {
@@ -3733,7 +4094,7 @@ inline void advance_player_turn_start(CombatState& s) noexcept {
                 if ((p.relic_mask2 & RF2_HISTORY_COURSE) && p.turn_num >= 2 && s.turn_start_hc_prev_atk != 0 && !s.done) {
                     CardId hc_id = static_cast<CardId>(s.turn_start_hc_prev_atk & 0x7FFFu);
                     bool hc_upg = (s.turn_start_hc_prev_atk & 0x8000u) != 0;
-                    CardInstance dup = make_generated_card(s, hc_id, /*free_this_turn=*/false);
+                    CardInstance dup = make_generated_card(s, hc_id, /*free_this_turn=*/false, /*notify_gen=*/false);
                     if (hc_upg) upgrade_card_in_place(dup);
                     const CardMeta hm = get_card_meta(dup.id);
                     const TargetType ht = get_combat_card_target(s, dup, hm);
@@ -3802,10 +4163,24 @@ inline void advance_player_turn_start(CombatState& s) noexcept {
                         CardMeta pm = get_card_meta(pc.id);
                         pm.type = get_effective_card_type(pc, pm);
                         bool is_xc = (pm.meta_flags & CMF_XCOST) != 0;
+                        bool is_sxc = (pm.meta_flags & CMF_STAR_XCOST) != 0;
                         int8_t cost = get_card_cost_in_combat(s, pc);
-                        int x_val = is_xc ? (p.energy + ((p.relic_mask & RF_CHEMICAL_X) ? 2 : 0)) : 0;
+                        int8_t scost = get_card_star_cost_in_combat(s, pc);
+                        int x_val = is_xc ? (p.energy + ((p.relic_mask & RF_CHEMICAL_X) ? 2 : 0))
+                                          : (is_sxc ? static_cast<int>(p.stars) : 0);
                         p.energy = static_cast<int8_t>(p.energy - cost);
-                        execute_card_play(s, pc, pick_ti, /*is_auto_play=*/true, /*force_exhaust=*/false, x_val, 1, cost);
+                        if (cost > 0) {
+                            int16_t orb = p.powers.get(PowerId::ORBIT_POWER);
+                            if (orb > 0) {
+                                int tot = static_cast<int>(p.orbit_energy_spent) + static_cast<int>(cost);
+                                int procs = tot / 4;
+                                p.orbit_energy_spent = static_cast<uint8_t>(tot % 4);
+                                if (procs > 0) p.energy = static_cast<int8_t>(std::min<int32_t>(99, static_cast<int32_t>(p.energy) + procs * orb));
+                            }
+                        }
+                        if (scost > 0) spend_stars(s, scost, 0);
+                        if (check_combat_end(s)) return;
+                        execute_card_play(s, pc, pick_ti, /*is_auto_play=*/true, /*force_exhaust=*/false, x_val, 1, cost, false, scost);
                         if (check_combat_end(s)) return;
                     }
                 }
@@ -3821,7 +4196,7 @@ inline void advance_player_turn_start(CombatState& s) noexcept {
 inline void end_player_turn(CombatState& s) noexcept {
     if (s.done) return;
 
-    // 1. AutoPostPlay phase: HowlFromBeyond in Exhaust + StampedePower
+    // 1. AutoPostPlay phase: HowlFromBeyond in Exhaust + IAmInvincible on top of Draw + StampedePower
     // Exact sts2.dll HowlFromBeyond.AfterAutoPostPlayPhaseEntered: removes card from Exhaust and AutoPlays it (lands in Discard!)
     int howl_count_init = 0;
     for (int i = 0; i < s.player.exhaust.count; ++i) {
@@ -3835,6 +4210,12 @@ inline void end_player_turn(CombatState& s) noexcept {
         if (hidx < 0) break;
         CardInstance hc = s.player.exhaust.remove_at(hidx);
         execute_card_play(s, hc, 0, /*is_auto_play=*/true, /*force_exhaust=*/false, 0, 1);
+        if (check_combat_end(s)) return;
+    }
+    // Exact sts2.dll IAmInvincible.AfterAutoPostPlayPhaseEntered: if top of Draw pile is IAmInvincible, auto-play it!
+    if (!s.done && s.player.draw.count > 0 && s.player.draw.cards[0].id == CardId::I_AM_INVINCIBLE) {
+        CardInstance inv = s.player.draw.pop_front();
+        execute_card_play(s, inv, 0, /*is_auto_play=*/true, /*force_exhaust=*/false, 0, 1);
         if (check_combat_end(s)) return;
     }
 
@@ -4314,6 +4695,20 @@ inline void end_player_turn(CombatState& s) noexcept {
     for (int i = 0; i < s.num_enemies; ++i) {
         if (s.enemies[i].alive) s.enemies[i].powers.set(PowerId::DISLIKE_YOU_POWER, 0);
     }
+    // MonologuePower (AfterSideTurnEnd): remove power & subtract temporary Strength gained this turn
+    if (s.player.powers.get(PowerId::MONOLOGUE_POWER) > 0 || s.player.monologue_str_applied > 0) {
+        s.player.powers.set(PowerId::MONOLOGUE_POWER, 0);
+        if (s.player.monologue_str_applied > 0) {
+            int16_t sub = s.player.monologue_str_applied;
+            s.player.monologue_str_applied = 0;
+            apply_power_ex(s, s.player.powers, PowerId::STRENGTH_POWER, static_cast<int16_t>(-sub), false);
+        }
+    }
+    // LunarPastry (Regent Rare relic, AfterSideTurnEnd): gain 1 Star!
+    if ((s.player.regent_relic_mask & RGRF_LUNAR_PASTRY) && !s.done) {
+        gain_stars(s, 1, 0);
+        if (check_combat_end(s)) return;
+    }
     if (s.player.relic_mask & (RF_ART_OF_WAR | RF_POCKETWATCH)) {
         if (s.player.relic_mask & RF_ART_OF_WAR) {
             s.player.art_of_war_ready = (s.player.attacks_played_turn == 0) ? 1 : 0;
@@ -4512,6 +4907,25 @@ inline void finish_enemy_turn_after(CombatState& s, int start_ord_pos) noexcept 
             e.powers.set(PowerId::PIERCING_WAIL_POWER, 0);
             e.powers.add(PowerId::STRENGTH_POWER, pwail);
         }
+        int16_t cund = e.powers.get(PowerId::CRUSH_UNDER_POWER);
+        if (cund != 0) {
+            e.powers.set(PowerId::CRUSH_UNDER_POWER, 0);
+            e.powers.add(PowerId::STRENGTH_POWER, cund);
+        }
+        int16_t dstar = e.powers.get(PowerId::DYING_STAR_POWER);
+        if (dstar != 0) {
+            e.powers.set(PowerId::DYING_STAR_POWER, 0);
+            e.powers.add(PowerId::STRENGTH_POWER, dstar);
+        }
+        int16_t mgaze = e.powers.get(PowerId::MONARCHS_GAZE_STRENGTH_DOWN_POWER);
+        if (mgaze != 0) {
+            e.powers.set(PowerId::MONARCHS_GAZE_STRENGTH_DOWN_POWER, 0);
+            e.powers.add(PowerId::STRENGTH_POWER, mgaze);
+        }
+        int16_t conq = e.powers.get(PowerId::CONQUEROR_POWER);
+        if (conq > 0) {
+            e.powers.set(PowerId::CONQUEROR_POWER, static_cast<int16_t>(conq - 1));
+        }
         if (e.powers.get(PowerId::SHRINK_POWER) > 0) {
             e.powers.tick_down_duration(PowerId::SHRINK_POWER);
         }
@@ -4612,7 +5026,9 @@ inline void finish_card_destination(CombatState& s, CardInstance c, bool should_
             ? make_generated_card(s, CardId::SADNESS, /*free_this_turn=*/false)
             : c;
         exhaust_card(s, out_c, false, depth);
-    } else if (put_on_draw_top && s.player.draw.count < MAX_PILE) {
+    } else if (c.id == CardId::PARTICLE_WALL && s.player.hand.count < MAX_HAND) {
+        s.player.hand.push_back(c);
+    } else if ((put_on_draw_top || c.id == CardId::SHINING_STRIKE) && s.player.draw.count < MAX_PILE) {
         // MourningBlow.cs:29-35 transforms into Sadness and only redirects Discard -> Hand (Rebound/Nostalgia puts transformed Sadness on top of draw!)
         CardInstance out_c = (c.id == CardId::MOURNING_BLOW)
             ? make_generated_card(s, CardId::SADNESS, /*free_this_turn=*/false)
@@ -4643,6 +5059,9 @@ inline void finish_single_card_play_after_onplay(
     bool target_ti_died,
     int16_t afterimage_before,
     int16_t serpent_before,
+    int16_t monologue_before,
+    int stars_spent,
+    bool is_last_rep,
     const int16_t strangle_before[MAX_ENEMIES],
     bool rep_juggling_trigger,
     bool is_dupe,
@@ -4773,6 +5192,25 @@ inline void finish_single_card_play_after_onplay(
         }
         if (meta.type == CT_SKILL && s.player.powers.get(PowerId::MASTER_PLANNER_POWER) > 0) {
             c.enchant_flags |= CEF_SLY_COMBAT;
+        }
+        // Regent AfterCardPlayed powers: BlackHole (on Stars spent, last rep), Monologue (+temp STR), PaleBlueDot (5th card -> draw next turn)
+        if (stars_spent > 0 && is_last_rep) {
+            int16_t bh = s.player.powers.get(PowerId::BLACK_HOLE_POWER);
+            if (bh > 0 && !s.done) {
+                deal_aoe_non_attack_damage(s, bh);
+                check_combat_end(s);
+            }
+        }
+        if (monologue_before > 0 && !s.done) {
+            apply_power_ex(s, s.player.powers, PowerId::STRENGTH_POWER, monologue_before, true, false, depth);
+            s.player.monologue_str_applied = static_cast<int16_t>(std::min<int32_t>(999, static_cast<int32_t>(s.player.monologue_str_applied) + monologue_before));
+        }
+        if (!(s.player.regent_turn_flags & RTF_PALE_BLUE_DOT_USD) && s.player.cards_played_turn >= 5 && !s.done) {
+            int16_t pbd = s.player.powers.get(PowerId::PALE_BLUE_DOT_POWER);
+            if (pbd > 0) {
+                s.player.regent_turn_flags |= RTF_PALE_BLUE_DOT_USD;
+                apply_power_ex(s, s.player.powers, PowerId::DRAW_CARDS_NEXT_TURN_POWER, pbd, true, false, depth);
+            }
         }
     }
 
@@ -5035,6 +5473,19 @@ inline void finish_single_card_play_after_onplay(
     // fixing both SmoggyPower + Sly Skills and Snecko/Slither Pinpoint draw cost reduction!
     if (meta.type == CT_SKILL) {
         s.player.skills_played_turn++;
+        // MakeItSo (AfterCardPlayedLate): every 3rd Skill played this turn returns all MakeItSo from Draw/Discard/Exhaust to Hand!
+        if (!s.done && (s.player.skills_played_turn % 3) == 0 && s.player.hand.count < MAX_HAND) {
+            auto pull_make_it_so = [&](auto& pile) {
+                for (int i = pile.count - 1; i >= 0 && s.player.hand.count < MAX_HAND; --i) {
+                    if (pile.cards[i].id == CardId::MAKE_IT_SO) {
+                        s.player.hand.push_back(pile.remove_at(i));
+                    }
+                }
+            };
+            pull_make_it_so(s.player.draw);
+            pull_make_it_so(s.player.discard);
+            pull_make_it_so(s.player.exhaust);
+        }
     }
 
     // 10. AfterCardPlayed combat relics
@@ -5161,7 +5612,8 @@ inline void execute_card_play(
     int x_energy,
     int depth,
     int paid_cost,
-    bool is_dupe) noexcept
+    bool is_dupe,
+    int stars_spent) noexcept
 {
     CardMeta meta = get_card_meta(c.id);
     meta.type = get_effective_card_type(c, meta);
@@ -5210,6 +5662,10 @@ inline void execute_card_play(
     if (s.player.soldiers_stew_stacks > 0 && is_strike_card(c.id)) {
         play_count += static_cast<int>(s.player.soldiers_stew_stacks);
     }
+    if (c.id == CardId::SOVEREIGN_BLADE) {
+        int16_t sage = s.player.powers.get(PowerId::SWORD_SAGE_POWER);
+        if (sage > 0) play_count += static_cast<int>(sage);
+    }
     if (meta.type == CT_ATTACK) {
         int16_t otp = s.player.powers.get(PowerId::ONE_TWO_PUNCH_POWER);
         if (otp > 0) {
@@ -5255,7 +5711,7 @@ inline void execute_card_play(
                              static_cast<int32_t>(s.player.powers.get(PowerId::NOSTALGIA_POWER)));
 
     execute_card_play_replays(s, c, target_idx, is_auto_play, x_energy, depth, eff_paid, is_dupe,
-                              play_count, should_exhaust, rebound_active, nostalgia_active);
+                              play_count, should_exhaust, rebound_active, nostalgia_active, stars_spent);
 }
 
 inline void execute_card_play_replays(
@@ -5270,7 +5726,8 @@ inline void execute_card_play_replays(
     int play_count,
     bool should_exhaust,
     bool rebound_active,
-    bool nostalgia_active) noexcept
+    bool nostalgia_active,
+    int stars_spent) noexcept
 {
     CardMeta meta = get_card_meta(c.id);
     meta.type = get_effective_card_type(c, meta);
@@ -5289,6 +5746,7 @@ inline void execute_card_play_replays(
     int16_t rupture_deferred = 0;
     bool entered_choice = false;
     bool target_ti_died = false;
+    bool force_end_turn = false;
 
     // UnsettlingLamp RAII scope: tracks card-sourced debuffs per single play (rep == 0 finalizes RRF2_UNSETTLING_LAMP_USD
     // so subsequent replays do NOT double again!)
@@ -5363,6 +5821,15 @@ inline void execute_card_play_replays(
         }
         const int16_t afterimage_before = s.player.powers.get(PowerId::AFTERIMAGE_POWER);
         const int16_t serpent_before = s.player.powers.get(PowerId::SERPENT_FORM_POWER);
+        const int16_t monologue_before = s.player.powers.get(PowerId::MONOLOGUE_POWER);
+        // TheSealedThronePower (BeforeCardPlayed): gain `amount` Stars!
+        {
+            int16_t throne = s.player.powers.get(PowerId::THE_SEALED_THRONE_POWER);
+            if (throne > 0 && !s.done) {
+                gain_stars(s, throne, depth + 1);
+                if (check_combat_end(s)) return;
+            }
+        }
         if (is_card_ethereal(c, meta)) {
             int16_t vp = s.player.powers.get(PowerId::VEILPIERCER_POWER);
             if (vp > 0) {
@@ -5447,7 +5914,7 @@ inline void execute_card_play_replays(
         bool gained_card_block = false;
         auto do_card_block = [&](int32_t raw_blk) -> int32_t {
             if (track_stretch && s.player.stretch_snap_amt > 0) s.player.stretch_gave_bonus = 1;
-            int32_t b = calc_card_block(s, raw_blk + calc_enchant_block_add(c), is_defend_card(c.id), /*is_live_preview=*/false, track_stretch);
+            int32_t b = calc_card_block(s, raw_blk + calc_enchant_block_add(c), is_defend_card(c.id), /*is_live_preview=*/false, track_stretch, is_minion_card(c.id));
             if (b > 0) {
                 gain_player_block(s, b, true);
                 gained_card_block = true;
@@ -5471,8 +5938,11 @@ inline void execute_card_play_replays(
                 deal_damage_to_player(s, thorns, false, false, nullptr, nullptr);
                 if (s.player.hp <= 0 || !s.enemies[idx].alive) return false;
             }
+            const bool regent_double =
+                (is_minion_card(c.id) && ((s.player.regent_relic_mask & RGRF_VITRUVIAN_MINION) != 0)) ||
+                (c.id == CardId::SOVEREIGN_BLADE && s.enemies[idx].powers.get(PowerId::CONQUEROR_POWER) > 0);
             const bool tgt_imp = (s.enemies[idx].impaled_arrows > 0);
-            int32_t d = calc_attack_damage_f(calc_enchant_attack_base(raw_dmg, c) + static_cast<double>(atk_relic_bonus), s.player.powers, s.enemies[idx].powers, true, false, cards_before_play, false, has_paper_phrog, pen_nib_double, gigant_triple, false, false, 0, tgt_imp, is_wah_ham, /*ignore_quietus=*/false, /*is_osty_atk=*/false, is_lethality_first, is_hang_card);
+            int32_t d = calc_attack_damage_f(calc_enchant_attack_base(raw_dmg, c) + static_cast<double>(atk_relic_bonus), s.player.powers, s.enemies[idx].powers, true, false, cards_before_play, false, has_paper_phrog, pen_nib_double, gigant_triple, false, false, 0, tgt_imp, is_wah_ham, /*ignore_quietus=*/false, /*is_osty_atk=*/false, is_lethality_first, is_hang_card, /*undying_sigil_half=*/false, regent_double);
             bool hit_died = false;
             bool killed = deal_damage_to_enemy_ex(s, idx, d, /*is_attack=*/true, &hit_died, /*unblockable=*/false, out_total_dmg, false, is_epic_ret, epic_ret_e);
             if (out_died) *out_died = hit_died;
@@ -5651,8 +6121,11 @@ inline void execute_card_play_replays(
                         if (s.player.hp <= 0) break;
                         if (!s.enemies[i].alive) { snap_alive[i] = 0; continue; }
                     }
+                    const bool regent_double =
+                        (is_minion_card(c.id) && ((s.player.regent_relic_mask & RGRF_VITRUVIAN_MINION) != 0)) ||
+                        (c.id == CardId::SOVEREIGN_BLADE && s.enemies[i].powers.get(PowerId::CONQUEROR_POWER) > 0);
                     const bool tgt_imp = (s.enemies[i].impaled_arrows > 0);
-                    int32_t d = calc_attack_damage_f(calc_enchant_attack_base(raw_dmg, c) + static_cast<double>(atk_relic_bonus), s.player.powers, s.enemies[i].powers, true, false, cards_before_play, false, has_paper_phrog, pen_nib_double, gigant_triple, false, false, 0, tgt_imp, false, /*ignore_quietus=*/false, /*is_osty_atk=*/false, is_lethality_first, false);
+                    int32_t d = calc_attack_damage_f(calc_enchant_attack_base(raw_dmg, c) + static_cast<double>(atk_relic_bonus), s.player.powers, s.enemies[i].powers, true, false, cards_before_play, false, has_paper_phrog, pen_nib_double, gigant_triple, false, false, 0, tgt_imp, false, /*ignore_quietus=*/false, /*is_osty_atk=*/false, is_lethality_first, false, /*undying_sigil_half=*/false, regent_double);
                     bool hit_died = false;
                     deal_damage_to_enemy_ex(s, i, d, /*is_attack=*/true, &hit_died, /*unblockable=*/false, nullptr);
                     if (hit_died) snap_alive[i] = 0;
@@ -7991,6 +8464,411 @@ inline void execute_card_play_replays(
             }
 
             // ================================================================
+            // ALL 90 REGENT CARDS (86 Singleplayer + 4 Tokens, STS2 v0.114.0)
+            // ================================================================
+            case CardId::STRIKE_REGENT:
+            case CardId::BOMBARDMENT:
+            case CardId::DEVASTATE:
+            case CardId::KINGLY_KICK:
+            case CardId::MAKE_IT_SO:
+            case CardId::MINION_DIVE_BOMB: {
+                do_single_atk(ti, base_dmg);
+                break;
+            }
+            case CardId::DEFEND_REGENT:
+            case CardId::CLOAK_OF_STARS:
+            case CardId::I_AM_INVINCIBLE:
+            case CardId::PARTICLE_WALL:
+            case CardId::MINION_SACRIFICE: {
+                do_card_block(base_blk);
+                break;
+            }
+            case CardId::MINION_STRIKE: {
+                do_single_atk(ti, base_dmg);
+                if (!s.done && s.player.hp > 0) draw_cards(s, magic, false, depth + 1);
+                break;
+            }
+            case CardId::SOVEREIGN_BLADE: {
+                const int32_t sb_dmg = static_cast<int32_t>(base_dmg) + static_cast<int32_t>(c.misc);
+                if (s.player.powers.get(PowerId::SEEKING_EDGE_POWER) > 0) {
+                    do_aoe_atk(sb_dmg, 1);
+                } else {
+                    do_single_atk(ti, sb_dmg);
+                }
+                int16_t parry = s.player.powers.get(PowerId::PARRY_POWER);
+                if (parry > 0 && !s.done && s.player.hp > 0) {
+                    do_card_block(parry);
+                }
+                break;
+            }
+            case CardId::FALLING_STAR:
+            case CardId::GAMMA_BLAST:
+            case CardId::COMET: {
+                do_single_atk(ti, base_dmg);
+                if (!s.done && !fizzle_target && ti >= 0 && ti < s.num_enemies && !target_ti_died && s.enemies[ti].alive) {
+                    apply_power_ex(s, s.enemies[ti].powers, PowerId::VULNERABLE_POWER, magic, true, false, depth);
+                    apply_power_ex(s, s.enemies[ti].powers, PowerId::WEAK_POWER, magic, true, false, depth);
+                }
+                break;
+            }
+            case CardId::VENERATE:
+            case CardId::ROYAL_GAMBLE: {
+                gain_stars(s, magic, depth + 1);
+                break;
+            }
+            case CardId::ASTRAL_PULSE: {
+                do_aoe_atk(base_dmg, ts_hits(magic));
+                break;
+            }
+            case CardId::BEAT_INTO_SHAPE: {
+                int hits_before = (!fizzle_target && ti >= 0 && ti < s.num_enemies)
+                    ? static_cast<int>(s.enemies[ti].player_atk_hits_turn) : 0;
+                do_single_atk(ti, base_dmg);
+                if (!s.done && s.player.hp > 0) {
+                    forge_sovereign_blade(s, static_cast<int32_t>(magic) * (1 + hits_before), depth + 1);
+                }
+                break;
+            }
+            case CardId::CELESTIAL_MIGHT: {
+                int hits = ts_hits(magic);
+                for (int h = 0; h < hits && !s.done && s.player.hp > 0; ++h) {
+                    do_single_atk(ti, base_dmg);
+                }
+                break;
+            }
+            case CardId::COLLISION_COURSE: {
+                do_single_atk(ti, base_dmg);
+                if (!s.done && s.player.hp > 0) {
+                    CardInstance deb = make_generated_card(s, CardId::DEBRIS, /*free_this_turn=*/false);
+                    if (s.player.hand.count < MAX_HAND) s.player.hand.push_back(deb);
+                    else if (s.player.discard.count < MAX_PILE) s.player.discard.push_back(deb);
+                }
+                break;
+            }
+            case CardId::CRASH_LANDING: {
+                do_aoe_atk(base_dmg, 1);
+                while (!s.done && s.player.hp > 0 && s.player.hand.count < MAX_HAND) {
+                    CardInstance deb = make_generated_card(s, CardId::DEBRIS, /*free_this_turn=*/false);
+                    if (s.player.hand.count < MAX_HAND) s.player.hand.push_back(deb);
+                    else break;
+                }
+                break;
+            }
+            case CardId::CRESCENT_SPEAR: {
+                int sc_cnt = count_star_cost_cards_in_combat(s, true);
+                do_single_atk(ti, static_cast<int32_t>(base_dmg) + static_cast<int32_t>(magic) * sc_cnt);
+                break;
+            }
+            case CardId::CRUSH_UNDER: {
+                do_aoe_atk(base_dmg, 1);
+                for (int i = 0; i < s.num_enemies && !s.done; ++i) {
+                    if (s.enemies[i].alive && !(s.enemies[i].flags & EF_REVIVING)) {
+                        apply_power_ex(s, s.enemies[i].powers, PowerId::CRUSH_UNDER_POWER, magic, true, false, depth);
+                    }
+                }
+                break;
+            }
+            case CardId::DYING_STAR: {
+                do_aoe_atk(base_dmg, 1);
+                for (int i = 0; i < s.num_enemies && !s.done; ++i) {
+                    if (s.enemies[i].alive && !(s.enemies[i].flags & EF_REVIVING)) {
+                        apply_power_ex(s, s.enemies[i].powers, PowerId::DYING_STAR_POWER, magic, true, false, depth);
+                    }
+                }
+                break;
+            }
+            case CardId::GUIDING_STAR: {
+                do_single_atk(ti, base_dmg);
+                if (!s.done && s.player.hp > 0) {
+                    apply_power_ex(s, s.player.powers, PowerId::DRAW_CARDS_NEXT_TURN_POWER, magic, true, false, depth);
+                }
+                break;
+            }
+            case CardId::HEAVENLY_DRILL: {
+                int hits = (x_energy >= magic) ? (x_energy * 2) : x_energy;
+                if (hits > 1) hits = ts_hits(hits);
+                for (int h = 0; h < hits && !s.done && s.player.hp > 0; ++h) {
+                    do_single_atk(ti, base_dmg);
+                }
+                break;
+            }
+            case CardId::HEGEMONY: {
+                do_single_atk(ti, base_dmg);
+                if (!s.done && s.player.hp > 0) {
+                    apply_power_ex(s, s.player.powers, PowerId::ENERGY_NEXT_TURN_POWER, magic, true, false, depth);
+                }
+                break;
+            }
+            case CardId::HEIRLOOM_HAMMER: {
+                do_single_atk(ti, base_dmg);
+                if (!s.done && s.player.hp > 0 && s.player.hand.count > 0) {
+                    uint8_t cands[MAX_HAND];
+                    uint8_t cnt = 0;
+                    for (uint8_t i = 0; i < s.player.hand.count && i < MAX_HAND; ++i) {
+                        if (is_colorless_card_id(s.player.hand.cards[i].id)) cands[cnt++] = i;
+                    }
+                    if (cnt == 1) {
+                        CardInstance copy = s.player.hand.cards[cands[0]];
+                        copy.sort_key = s.next_sort_key++;
+                        copy.deck_slot = 0xFF;
+                        notify_card_generated_in_combat(s, depth + 1);
+                        if (s.player.hand.count < MAX_HAND) s.player.hand.push_back(copy);
+                        else if (s.player.discard.count < MAX_PILE) s.player.discard.push_back(copy);
+                    } else if (cnt > 1) {
+                        if (!is_auto_play && s.choice.mode == CHOICE_NONE) {
+                            s.choice = ChoiceState{};
+                            s.choice.mode = CHOICE_HEIRLOOM_HAND;
+                            s.choice.pending_exhaust = should_exhaust ? 1 : 0;
+                            s.choice.pending_rupture_str = rupture_deferred;
+                            s.choice.pending_card = c;
+                            for (uint8_t k = 0; k < cnt; ++k) s.choice.candidates[k] = cands[k];
+                            s.choice.num_candidates = cnt;
+                            entered_choice = true;
+                        } else {
+                            uint8_t pick = cands[s.card_select_rng.next_int(cnt)];
+                            CardInstance copy = s.player.hand.cards[pick];
+                            copy.sort_key = s.next_sort_key++;
+                            copy.deck_slot = 0xFF;
+                            notify_card_generated_in_combat(s, depth + 1);
+                            if (s.player.hand.count < MAX_HAND) s.player.hand.push_back(copy);
+                            else if (s.player.discard.count < MAX_PILE) s.player.discard.push_back(copy);
+                        }
+                    }
+                }
+                break;
+            }
+            case CardId::KINGLY_PUNCH: {
+                do_single_atk(ti, static_cast<int32_t>(base_dmg) + static_cast<int32_t>(c.misc));
+                break;
+            }
+            case CardId::KNOCKOUT_BLOW: {
+                bool fatal = do_single_atk(ti, base_dmg);
+                if (fatal && !s.done && s.player.hp > 0) {
+                    gain_stars(s, magic, depth + 1);
+                }
+                break;
+            }
+            case CardId::LUNAR_BLAST: {
+                int hits = static_cast<int>(s.player.skills_played_turn);
+                if (hits > 1) hits = ts_hits(hits);
+                for (int h = 0; h < hits && !s.done && s.player.hp > 0; ++h) {
+                    do_single_atk(ti, base_dmg);
+                }
+                break;
+            }
+            case CardId::PHOTON_CUT: {
+                do_single_atk(ti, base_dmg);
+                if (!s.done && s.player.hp > 0) {
+                    draw_cards(s, magic, false, depth + 1);
+                    if (!s.done && s.player.hand.count == 1) {
+                        CardInstance mv = s.player.hand.remove_at(0);
+                        if (s.player.draw.count < MAX_PILE) {
+                            for (int k = s.player.draw.count; k > 0; --k) s.player.draw.cards[k] = s.player.draw.cards[k - 1];
+                            s.player.draw.cards[0] = mv;
+                            s.player.draw.count++;
+                        }
+                    } else if (!s.done && s.player.hand.count > 1) {
+                        if (!is_auto_play && s.choice.mode == CHOICE_NONE) {
+                            s.choice = ChoiceState{};
+                            s.choice.mode = CHOICE_PUT_HAND_TOP_DRAW;
+                            s.choice.pending_exhaust = should_exhaust ? 1 : 0;
+                            s.choice.pending_rupture_str = rupture_deferred;
+                            s.choice.pending_card = c;
+                            const uint8_t lim = std::min<uint8_t>(s.player.hand.count, MAX_HAND);
+                            for (uint8_t k = 0; k < lim; ++k) s.choice.candidates[k] = k;
+                            s.choice.num_candidates = lim;
+                            entered_choice = true;
+                        } else {
+                            int pick = s.card_select_rng.next_int(s.player.hand.count);
+                            CardInstance mv = s.player.hand.remove_at(pick);
+                            if (s.player.draw.count < MAX_PILE) {
+                                for (int k = s.player.draw.count; k > 0; --k) s.player.draw.cards[k] = s.player.draw.cards[k - 1];
+                                s.player.draw.cards[0] = mv;
+                                s.player.draw.count++;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            case CardId::RADIATE: {
+                int hits = static_cast<int>(s.player.stars_gained_turn);
+                if (hits > 1) hits = ts_hits(hits);
+                if (hits > 0) do_aoe_atk(base_dmg, hits);
+                break;
+            }
+            case CardId::SEVEN_STARS: {
+                do_aoe_atk(base_dmg, ts_hits(magic));
+                break;
+            }
+            case CardId::SHINING_STRIKE: {
+                do_single_atk(ti, base_dmg);
+                if (!s.done && s.player.hp > 0) gain_stars(s, magic, depth + 1);
+                break;
+            }
+            case CardId::SOLAR_STRIKE: {
+                do_single_atk(ti, base_dmg);
+                if (!s.done && s.player.hp > 0) gain_stars(s, magic, depth + 1);
+                break;
+            }
+            case CardId::STARDUST: {
+                int hits = x_energy;
+                if (hits > 1) hits = ts_hits(hits);
+                for (int h = 0; h < hits && !s.done && s.player.hp > 0; ++h) {
+                    int rt = pick_random_alive_enemy(s);
+                    if (rt < 0) break;
+                    do_single_atk(rt, base_dmg);
+                }
+                break;
+            }
+            case CardId::SUPERMASSIVE: {
+                do_single_atk(ti, static_cast<int32_t>(base_dmg) + static_cast<int32_t>(magic) * static_cast<int32_t>(s.player.cards_generated_combat));
+                break;
+            }
+            case CardId::WROUGHT_IN_WAR: {
+                do_single_atk(ti, base_dmg);
+                if (!s.done && s.player.hp > 0) forge_sovereign_blade(s, magic, depth + 1);
+                break;
+            }
+            // Regent Skills
+            case CardId::ALIGNMENT: {
+                s.player.energy = static_cast<int8_t>(std::min<int32_t>(99, static_cast<int32_t>(s.player.energy) + magic));
+                break;
+            }
+            case CardId::BEGONE: {
+                if (s.player.hand.count == 1) {
+                    CardInstance gen = make_generated_card(s, CardId::MINION_STRIKE, /*free_this_turn=*/false);
+                    if (upg) upgrade_card_in_place(gen);
+                    s.player.hand.cards[0] = gen;
+                } else if (s.player.hand.count > 1) {
+                    if (!is_auto_play && s.choice.mode == CHOICE_NONE) {
+                        s.choice = ChoiceState{};
+                        s.choice.mode = CHOICE_BEGONE_HAND;
+                        s.choice.pending_draw = upg ? 1 : 0;
+                        s.choice.pending_exhaust = should_exhaust ? 1 : 0;
+                        s.choice.pending_rupture_str = rupture_deferred;
+                        s.choice.pending_card = c;
+                        const uint8_t lim = std::min<uint8_t>(s.player.hand.count, MAX_HAND);
+                        for (uint8_t k = 0; k < lim; ++k) s.choice.candidates[k] = k;
+                        s.choice.num_candidates = lim;
+                        entered_choice = true;
+                    } else {
+                        int pick = s.card_select_rng.next_int(s.player.hand.count);
+                        CardInstance gen = make_generated_card(s, CardId::MINION_STRIKE, /*free_this_turn=*/false);
+                        if (upg) upgrade_card_in_place(gen);
+                        s.player.hand.cards[pick] = gen;
+                    }
+                }
+                break;
+            }
+            case CardId::BIG_BANG: {
+                draw_cards(s, 1, false, depth + 1);
+                if (!s.done && s.player.hp > 0) gain_stars(s, 1, depth + 1);
+                if (!s.done && s.player.hp > 0) {
+                    s.player.energy = static_cast<int8_t>(std::min<int32_t>(99, static_cast<int32_t>(s.player.energy) + 1));
+                    forge_sovereign_blade(s, magic, depth + 1);
+                }
+                break;
+            }
+            case CardId::BULWARK: {
+                do_card_block(base_blk);
+                if (!s.done && s.player.hp > 0) forge_sovereign_blade(s, magic, depth + 1);
+                break;
+            }
+            case CardId::BUNDLE_OF_JOY: {
+                add_distinct_colorless_to_hand(s, magic, /*upgraded=*/false);
+                break;
+            }
+            case CardId::CHARGE: {
+                int need = std::min<int>(static_cast<int>(magic), static_cast<int>(s.player.draw.count));
+                if (need > 0) {
+                    if (need >= s.player.draw.count) {
+                        for (int i = 0; i < s.player.draw.count; ++i) {
+                            CardInstance gen = make_generated_card(s, CardId::MINION_DIVE_BOMB, /*free_this_turn=*/false);
+                            if (upg) upgrade_card_in_place(gen);
+                            s.player.draw.cards[i] = gen;
+                        }
+                    } else if (!is_auto_play && s.choice.mode == CHOICE_NONE) {
+                        uint8_t idx[MAX_PILE];
+                        const int dcnt = std::min<int>(s.player.draw.count, MAX_PILE);
+                        for (int i = 0; i < dcnt; ++i) idx[i] = static_cast<uint8_t>(i);
+                        std::sort(idx, idx + dcnt, [&](uint8_t a, uint8_t b) {
+                            const CardInstance& ca = s.player.draw.cards[a];
+                            const CardInstance& cb = s.player.draw.cards[b];
+                            if (ca.id != cb.id) return static_cast<uint16_t>(ca.id) < static_cast<uint16_t>(cb.id);
+                            uint8_t ua = (ca.flags & CF_UPGRADED) ? 1 : 0;
+                            uint8_t ub = (cb.flags & CF_UPGRADED) ? 1 : 0;
+                            if (ua != ub) return ua < ub;
+                            return ca.misc < cb.misc;
+                        });
+                        s.choice = ChoiceState{};
+                        s.choice.mode = CHOICE_CHARGE_DRAW;
+                        s.choice.pending_draw = static_cast<uint8_t>(need);
+                        s.choice.pending_str = upg ? 1 : 0;
+                        s.choice.pending_exhaust = should_exhaust ? 1 : 0;
+                        s.choice.pending_rupture_str = rupture_deferred;
+                        s.choice.pending_card = c;
+                        uint8_t lim = static_cast<uint8_t>(std::min<int>(MAX_CHOICE_CANDS, dcnt));
+                        for (uint8_t k = 0; k < lim; ++k) s.choice.candidates[k] = idx[k];
+                        s.choice.num_candidates = lim;
+                        entered_choice = true;
+                    } else {
+                        for (int k = 0; k < need; ++k) {
+                            int pick = s.card_select_rng.next_int(s.player.draw.count);
+                            CardInstance gen = make_generated_card(s, CardId::MINION_DIVE_BOMB, /*free_this_turn=*/false);
+                            if (upg) upgrade_card_in_place(gen);
+                            s.player.draw.cards[pick] = gen;
+                        }
+                    }
+                }
+                break;
+            }
+            case CardId::CONQUEROR: {
+                if (!fizzle_target && ti >= 0 && ti < s.num_enemies && s.enemies[ti].alive) {
+                    apply_power_ex(s, s.enemies[ti].powers, PowerId::CONQUEROR_POWER, 1, true, false, depth);
+                }
+                if (!s.done && s.player.hp > 0) forge_sovereign_blade(s, magic, depth + 1);
+                break;
+            }
+            case CardId::CONVERGENCE: {
+                apply_power_ex(s, s.player.powers, PowerId::RETAIN_HAND_POWER, 1, true, false, depth);
+                apply_power_ex(s, s.player.powers, PowerId::ENERGY_NEXT_TURN_POWER, 1, true, false, depth);
+                apply_power_ex(s, s.player.powers, PowerId::STAR_NEXT_TURN_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::COSMIC_INDIFFERENCE: {
+                do_card_block(base_blk);
+                if (!s.done && s.player.discard.count == 1) {
+                    CardInstance mv = s.player.discard.remove_at(0);
+                    if (s.player.draw.count < MAX_PILE) {
+                        for (int k = s.player.draw.count; k > 0; --k) s.player.draw.cards[k] = s.player.draw.cards[k - 1];
+                        s.player.draw.cards[0] = mv;
+                        s.player.draw.count++;
+                    }
+                } else if (!s.done && s.player.discard.count > 1) {
+                    if (!is_auto_play && s.choice.mode == CHOICE_NONE) {
+                        s.choice = ChoiceState{};
+                        s.choice.mode = CHOICE_HEADBUTT_DISCARD;
+                        s.choice.pending_exhaust = should_exhaust ? 1 : 0;
+                        s.choice.pending_rupture_str = rupture_deferred;
+                        s.choice.pending_card = c;
+                        uint8_t lim = std::min<uint8_t>(static_cast<uint8_t>(MAX_CHOICE_CANDS), s.player.discard.count);
+                        for (uint8_t k = 0; k < lim; ++k) s.choice.candidates[k] = k;
+                        s.choice.num_candidates = lim;
+                        entered_choice = true;
+                    } else {
+                        int pick = s.card_select_rng.next_int(s.player.discard.count);
+                        CardInstance mv = s.player.discard.remove_at(pick);
+                        if (s.player.draw.count < MAX_PILE) {
+                            for (int k = s.player.draw.count; k > 0; --k) s.player.draw.cards[k] = s.player.draw.cards[k - 1];
+                            s.player.draw.cards[0] = mv;
+                            s.player.draw.count++;
+                        }
+                    }
+                }
+                break;
+            }
+            // ================================================================
             // FOOL CARDS (STS2 v0.114.0 a7b9a9c0 — 85 SP + 3 Tokens + 22 Tarot)
             // ================================================================
             case CardId::STRIKE_FOOL:
@@ -8200,6 +9078,153 @@ inline void execute_card_play_replays(
                         s.choice.num_candidates = lim;
                         entered_choice = true;
                     }
+                }
+                break;
+            }
+            case CardId::DECISIONS_DECISIONS: {
+                draw_cards(s, magic, false, depth + 1);
+                if (!s.done && s.player.hp > 0 && s.player.hand.count > 0) {
+                    uint8_t cands[MAX_HAND];
+                    uint8_t cnt = 0;
+                    for (uint8_t i = 0; i < s.player.hand.count && i < MAX_HAND; ++i) {
+                        const CardInstance& hc = s.player.hand.cards[i];
+                        const CardMeta hm = get_card_meta(hc.id);
+                        if (get_effective_card_type(hc, hm) == CT_SKILL && is_card_playable_type(hc.id, CT_SKILL)) {
+                            cands[cnt++] = i;
+                        }
+                    }
+                    if (cnt == 1) {
+                        CardInstance sk = s.player.hand.remove_at(cands[0]);
+                        const CardMeta sm = get_card_meta(sk.id);
+                        const TargetType stgt = get_combat_card_target(s, sk, sm);
+                        int rt = (stgt == TT_ANY_ENEMY) ? pick_random_alive_enemy(s) : 0;
+                        if (rt >= 0 && depth < 8) {
+                            int xv = calc_auto_play_x(s, sk);
+                            for (int r = 0; r < 3 && !s.done && s.player.hp > 0; ++r) {
+                                execute_card_play(s, sk, rt, /*is_auto_play=*/true, /*force_exhaust=*/false, xv, depth + 1, -1, /*is_dupe=*/(r < 2));
+                            }
+                        } else {
+                            s.player.discard.push_back(sk);
+                        }
+                    } else if (cnt > 1) {
+                        if (!is_auto_play && s.choice.mode == CHOICE_NONE) {
+                            s.choice = ChoiceState{};
+                            s.choice.mode = CHOICE_DECISIONS_HAND;
+                            s.choice.pending_exhaust = should_exhaust ? 1 : 0;
+                            s.choice.pending_rupture_str = rupture_deferred;
+                            s.choice.pending_card = c;
+                            for (uint8_t k = 0; k < cnt; ++k) s.choice.candidates[k] = cands[k];
+                            s.choice.num_candidates = cnt;
+                            entered_choice = true;
+                        } else {
+                            uint8_t pick = cands[s.card_select_rng.next_int(cnt)];
+                            CardInstance sk = s.player.hand.remove_at(pick);
+                            const CardMeta sm = get_card_meta(sk.id);
+                            const TargetType stgt = get_combat_card_target(s, sk, sm);
+                            int rt = (stgt == TT_ANY_ENEMY) ? pick_random_alive_enemy(s) : 0;
+                            if (rt >= 0 && depth < 8) {
+                                int xv = calc_auto_play_x(s, sk);
+                                for (int r = 0; r < 3 && !s.done && s.player.hp > 0; ++r) {
+                                    execute_card_play(s, sk, rt, /*is_auto_play=*/true, /*force_exhaust=*/false, xv, depth + 1, -1, /*is_dupe=*/(r < 2));
+                                }
+                            } else {
+                                s.player.discard.push_back(sk);
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            case CardId::FOREGONE_CONCLUSION: {
+                apply_power_ex(s, s.player.powers, PowerId::FOREGONE_CONCLUSION_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::GATHER_LIGHT: {
+                do_card_block(base_blk);
+                if (!s.done && s.player.hp > 0) gain_stars(s, magic, depth + 1);
+                break;
+            }
+            case CardId::GLIMMER: {
+                draw_cards(s, magic, false, depth + 1);
+                if (!s.done && s.player.hand.count == 1) {
+                    CardInstance mv = s.player.hand.remove_at(0);
+                    if (s.player.draw.count < MAX_PILE) {
+                        for (int k = s.player.draw.count; k > 0; --k) s.player.draw.cards[k] = s.player.draw.cards[k - 1];
+                        s.player.draw.cards[0] = mv;
+                        s.player.draw.count++;
+                    }
+                } else if (!s.done && s.player.hand.count > 1) {
+                    if (!is_auto_play && s.choice.mode == CHOICE_NONE) {
+                        s.choice = ChoiceState{};
+                        s.choice.mode = CHOICE_PUT_HAND_TOP_DRAW;
+                        s.choice.pending_exhaust = should_exhaust ? 1 : 0;
+                        s.choice.pending_rupture_str = rupture_deferred;
+                        s.choice.pending_card = c;
+                        const uint8_t lim = std::min<uint8_t>(s.player.hand.count, MAX_HAND);
+                        for (uint8_t k = 0; k < lim; ++k) s.choice.candidates[k] = k;
+                        s.choice.num_candidates = lim;
+                        entered_choice = true;
+                    } else {
+                        int pick = s.card_select_rng.next_int(s.player.hand.count);
+                        CardInstance mv = s.player.hand.remove_at(pick);
+                        if (s.player.draw.count < MAX_PILE) {
+                            for (int k = s.player.draw.count; k > 0; --k) s.player.draw.cards[k] = s.player.draw.cards[k - 1];
+                            s.player.draw.cards[0] = mv;
+                            s.player.draw.count++;
+                        }
+                    }
+                }
+                break;
+            }
+            case CardId::GLITTERSTREAM: {
+                do_card_block(base_blk);
+                int32_t next_b = calc_card_block(s, magic, false);
+                if (next_b > 0) {
+                    apply_power_ex(s, s.player.powers, PowerId::BLOCK_NEXT_TURN_POWER, static_cast<int16_t>(std::min<int32_t>(999, next_b)), true, false, depth);
+                }
+                break;
+            }
+            case CardId::GLOW: {
+                gain_stars(s, magic, depth + 1);
+                if (!s.done && s.player.hp > 0) draw_cards(s, 1, false, depth + 1);
+                if (!s.done && s.player.hp > 0) apply_power_ex(s, s.player.powers, PowerId::DRAW_CARDS_NEXT_TURN_POWER, 1, true, false, depth);
+                break;
+            }
+            case CardId::GUARDS: {
+                if (s.player.hand.count > 0) {
+                    if (!is_auto_play && s.choice.mode == CHOICE_NONE) {
+                        s.choice = ChoiceState{};
+                        s.choice.mode = CHOICE_GUARDS_HAND;
+                        s.choice.pending_draw = upg ? 1 : 0;
+                        s.choice.pending_exhaust = should_exhaust ? 1 : 0;
+                        s.choice.pending_rupture_str = rupture_deferred;
+                        s.choice.pending_card = c;
+                        const uint8_t lim = std::min<uint8_t>(s.player.hand.count, MAX_HAND);
+                        for (uint8_t k = 0; k < lim; ++k) s.choice.candidates[k] = k;
+                        s.choice.candidates[lim] = 0xFF; // Done sentinel
+                        s.choice.num_candidates = static_cast<uint8_t>(lim + 1);
+                        entered_choice = true;
+                    } else {
+                        for (int i = 0; i < s.player.hand.count; ++i) {
+                            CardInstance gen = make_generated_card(s, CardId::MINION_SACRIFICE, /*free_this_turn=*/false);
+                            if (upg) upgrade_card_in_place(gen);
+                            s.player.hand.cards[i] = gen;
+                        }
+                    }
+                }
+                break;
+            }
+            case CardId::HIDDEN_CACHE: {
+                gain_stars(s, 1, depth + 1);
+                if (!s.done && s.player.hp > 0) {
+                    apply_power_ex(s, s.player.powers, PowerId::STAR_NEXT_TURN_POWER, magic, true, false, depth);
+                }
+                break;
+            }
+            case CardId::KNOW_THY_PLACE: {
+                if (!fizzle_target && ti >= 0 && ti < s.num_enemies && s.enemies[ti].alive) {
+                    apply_power_ex(s, s.enemies[ti].powers, PowerId::WEAK_POWER, magic, true, false, depth);
+                    apply_power_ex(s, s.enemies[ti].powers, PowerId::VULNERABLE_POWER, magic, true, false, depth);
                 }
                 break;
             }
@@ -8638,6 +9663,160 @@ inline void execute_card_play_replays(
                     apply_power_ex(s, s.enemies[ti].powers, PowerId::VULNERABLE_POWER, magic, true, false, depth);
                 }
                 break;
+            case CardId::MANIFEST_AUTHORITY: {
+                do_card_block(base_blk);
+                if (!s.done && s.player.hp > 0) add_distinct_colorless_to_hand(s, 1, upg);
+                break;
+            }
+            case CardId::MONOLOGUE: {
+                apply_power_ex(s, s.player.powers, PowerId::MONOLOGUE_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::PATTER: {
+                do_card_block(base_blk);
+                if (!s.done && s.player.hp > 0) apply_power_ex(s, s.player.powers, PowerId::VIGOR_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::PROPHESIZE: {
+                draw_cards(s, magic, false, depth + 1);
+                break;
+            }
+            case CardId::QUASAR: {
+                if (!is_auto_play && s.choice.mode == CHOICE_NONE) {
+                    s.choice = ChoiceState{};
+                    s.choice.mode = CHOICE_DISCOVER_CARD;
+                    s.choice.pending_draw = 1; // Normal cost (not free this turn)
+                    s.choice.pending_exhaust = static_cast<uint8_t>((upg ? 1u : 0u) | (should_exhaust ? 2u : 0u));
+                    s.choice.pending_rupture_str = rupture_deferred;
+                    s.choice.pending_card = c;
+                    pick_3_distinct_discover_cards(s, kColorlessGeneratableCards, kNumColorlessGeneratable, s.choice.discover_ids);
+                    s.choice.num_candidates = 3;
+                    for (uint8_t k = 0; k < 3; ++k) s.choice.candidates[k] = k;
+                    entered_choice = true;
+                } else {
+                    add_distinct_colorless_to_hand(s, 1, upg);
+                }
+                break;
+            }
+            case CardId::REFINE_BLADE: {
+                forge_sovereign_blade(s, magic, depth + 1);
+                if (!s.done && s.player.hp > 0) {
+                    apply_power_ex(s, s.player.powers, PowerId::ENERGY_NEXT_TURN_POWER, 1, true, false, depth);
+                }
+                break;
+            }
+            case CardId::REFLECT: {
+                do_card_block(base_blk);
+                if (!s.done && s.player.hp > 0) apply_power_ex(s, s.player.powers, PowerId::REFLECT_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::RESONANCE: {
+                apply_power_ex(s, s.player.powers, PowerId::STRENGTH_POWER, magic, true, false, depth);
+                for (int i = 0; i < s.num_enemies && !s.done; ++i) {
+                    if (s.enemies[i].alive && !(s.enemies[i].flags & EF_REVIVING)) {
+                        apply_power_ex(s, s.enemies[i].powers, PowerId::STRENGTH_POWER, -1, true, false, depth);
+                    }
+                }
+                break;
+            }
+            case CardId::SPOILS_OF_BATTLE: {
+                forge_sovereign_blade(s, magic, depth + 1);
+                if (!s.done && s.player.hp > 0) draw_cards(s, 2, false, depth + 1);
+                break;
+            }
+            case CardId::SUMMON_FORTH: {
+                auto pull_blades = [&](auto& pile) {
+                    for (int i = pile.count - 1; i >= 0 && s.player.hand.count < MAX_HAND; --i) {
+                        if (pile.cards[i].id == CardId::SOVEREIGN_BLADE) {
+                            s.player.hand.push_back(pile.remove_at(i));
+                        }
+                    }
+                };
+                pull_blades(s.player.draw);
+                pull_blades(s.player.discard);
+                pull_blades(s.player.exhaust);
+                forge_sovereign_blade(s, magic, depth + 1);
+                break;
+            }
+            case CardId::TERRAFORMING: {
+                apply_power_ex(s, s.player.powers, PowerId::VIGOR_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::THE_SMITH: {
+                forge_sovereign_blade(s, magic, depth + 1);
+                break;
+            }
+            // Regent Powers
+            case CardId::ARSENAL: {
+                apply_power_ex(s, s.player.powers, PowerId::ARSENAL_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::BLACK_HOLE: {
+                apply_power_ex(s, s.player.powers, PowerId::BLACK_HOLE_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::CHILD_OF_THE_STARS: {
+                apply_power_ex(s, s.player.powers, PowerId::CHILD_OF_THE_STARS_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::FURNACE: {
+                apply_power_ex(s, s.player.powers, PowerId::FURNACE_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::GENESIS: {
+                apply_power_ex(s, s.player.powers, PowerId::GENESIS_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::MONARCHS_GAZE: {
+                apply_power_ex(s, s.player.powers, PowerId::MONARCHS_GAZE_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::NEUTRON_AEGIS: {
+                apply_power_ex(s, s.player.powers, PowerId::PLATING_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::ORBIT: {
+                apply_power_ex(s, s.player.powers, PowerId::ORBIT_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::PALE_BLUE_DOT: {
+                apply_power_ex(s, s.player.powers, PowerId::PALE_BLUE_DOT_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::PARRY: {
+                apply_power_ex(s, s.player.powers, PowerId::PARRY_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::PILLAR_OF_CREATION: {
+                apply_power_ex(s, s.player.powers, PowerId::PILLAR_OF_CREATION_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::ROYALTIES: {
+                apply_power_ex(s, s.player.powers, PowerId::ROYALTIES_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::SEEKING_EDGE: {
+                forge_sovereign_blade(s, magic, depth + 1);
+                if (!s.done && s.player.hp > 0) apply_power_ex(s, s.player.powers, PowerId::SEEKING_EDGE_POWER, 1, true, false, depth);
+                break;
+            }
+            case CardId::SPECTRUM_SHIFT: {
+                apply_power_ex(s, s.player.powers, PowerId::SPECTRUM_SHIFT_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::SWORD_SAGE: {
+                apply_power_ex(s, s.player.powers, PowerId::SWORD_SAGE_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::TYRANNY: {
+                apply_power_ex(s, s.player.powers, PowerId::TYRANNY_POWER, magic, true, false, depth);
+                break;
+            }
+            case CardId::VOID_FORM: {
+                apply_power_ex(s, s.player.powers, PowerId::VOID_FORM_POWER, magic, true, false, depth);
+                force_end_turn = true;
+                break;
+            }
             case CardId::THE_HANGED_MAN:
                 deal_damage_to_player(s, magic, /*unblockable=*/true, /*is_powered_attack=*/false, nullptr, &rupture_deferred);
                 if (!s.done && s.player.hp > 0) {
@@ -8761,11 +9940,11 @@ inline void execute_card_play_replays(
             case CardId::THE_LOVERS: {
                 // Generate random cards from other implemented character pools to fill Hand
                 while (s.player.hand.count < MAX_HAND && !s.done) {
-                    static constexpr uint8_t kChars[4] = {CHAR_IRONCLAD, CHAR_SILENT, CHAR_FOOL, CHAR_NECROBINDER};
-                    uint8_t others[3];
+                    static constexpr uint8_t kChars[5] = {CHAR_IRONCLAD, CHAR_SILENT, CHAR_FOOL, CHAR_NECROBINDER, CHAR_REGENT};
+                    uint8_t others[4];
                     int no = 0;
                     for (uint8_t ch : kChars) {
-                        if (ch != s.player.character && no < 3) others[no++] = ch;
+                        if (ch != s.player.character && no < 4) others[no++] = ch;
                     }
                     uint8_t picked_ch = others[s.combat_rng.next_int(no)];
                     CardId cid = CardId::NONE;
@@ -8775,6 +9954,8 @@ inline void execute_card_play_replays(
                         cid = get_silent_generatable_card(s.combat_rng.next_int(kNumSilentGeneratable));
                     } else if (picked_ch == CHAR_FOOL) {
                         cid = get_fool_generatable_card(s.combat_rng.next_int(kNumFoolGeneratable));
+                    } else if (picked_ch == CHAR_REGENT) {
+                        cid = get_regent_generatable_card(s.combat_rng.next_int(kNumRegentGeneratable));
                     } else {
                         cid = get_necro_generatable_card(s.combat_rng.next_int(kNumNecroGeneratable));
                     }
@@ -9551,6 +10732,8 @@ inline void execute_card_play_replays(
             s.choice.pending_eff_paid = static_cast<int8_t>(std::clamp(eff_paid, 0, 99));
             s.choice.pending_afterimage = afterimage_before;
             s.choice.pending_serpent = serpent_before;
+            s.choice.pending_monologue = monologue_before;
+            s.choice.pending_stars_spent = static_cast<uint8_t>(std::clamp(stars_spent, 0, 255));
             s.choice.pending_play_ordinal = cur_play_ordinal;
             s.choice.pending_stretch_tracked = track_stretch ? 1 : 0;
             s.choice.pending_encore_tracked = track_encore ? 1 : 0;
@@ -9612,7 +10795,8 @@ inline void execute_card_play_replays(
         }
         finish_single_card_play_after_onplay(
             s, c, meta, fizzle_target ? -1 : ti, target_ti_died || fizzle_target,
-            afterimage_before, serpent_before, strangle_before, rep_juggling_trigger,
+            afterimage_before, serpent_before, monologue_before, stars_spent, (rep + 1 >= play_count),
+            strangle_before, rep_juggling_trigger,
             is_dupe, rupture_deferred, depth, cur_play_ordinal, track_stretch, track_encore,
             oblivion_before, eff_paid);
         // Melancholy stays in PileType.Play throughout OnPlay AND AfterCardPlayed (Juggernaut/LetterOpener/Panache/Inky)!
@@ -9654,6 +10838,10 @@ inline void execute_card_play_replays(
                 }
             }
             finish_card_destination(s, c, should_exhaust, rupture_deferred, depth, put_on_draw_top);
+        }
+        if (force_end_turn && !s.done && s.player.is_player_turn && s.choice.mode == CHOICE_NONE) {
+            end_player_turn(s);
+            return;
         }
         check_unceasing_top(s, depth);
     }
@@ -9717,7 +10905,9 @@ inline bool can_play_card_untargeted(const CombatState& s, int hand_idx) noexcep
     if (encore > 0 && static_cast<int>(s.player.encore_played_since) + static_cast<int>(s.player.encore_in_flight) >= static_cast<int>(encore)) return false;
     if (meta.type == CT_SKILL && smoggy > 0 && s.player.skills_played_turn >= smoggy) return false;
     int8_t cost = get_card_cost_fast(s, c, meta, meta.type, has_corrupt, has_free_atk, dampened, tangled, has_free_skl);
-    return cost <= s.player.energy;
+    if (cost > s.player.energy) return false;
+    int8_t star_cost = get_card_star_cost_in_combat(s, c);
+    return star_cost <= static_cast<int8_t>(s.player.stars);
 }
 
 inline bool can_play_card(const CombatState& s, int hand_idx, int target_idx) noexcept {
@@ -9740,12 +10930,40 @@ inline bool play_card(CombatState& s, int hand_idx, int target_idx) noexcept {
     meta.type = get_effective_card_type(c, meta);
     meta.target = get_combat_card_target(s, c, meta);
     const bool is_xcost = (meta.meta_flags & CMF_XCOST) != 0;
+    const bool is_star_xcost = (meta.meta_flags & CMF_STAR_XCOST) != 0;
     const int8_t cost = get_card_cost_in_combat(s, c);
+    const int8_t star_cost = get_card_star_cost_in_combat(s, c);
 
-    int x_val = is_xcost ? (s.player.energy + ((s.player.relic_mask & RF_CHEMICAL_X) ? 2 : 0)) : 0;
+    // VoidFormPower: first `vf` manual cards each turn are free (0 Energy & 0 Stars)
+    {
+        int16_t vf = s.player.powers.get(PowerId::VOID_FORM_POWER);
+        if (vf > 0 && s.player.void_form_used_turn < vf) {
+            s.player.void_form_used_turn++;
+        }
+    }
+
+    int x_val = is_xcost ? (s.player.energy + ((s.player.relic_mask & RF_CHEMICAL_X) ? 2 : 0))
+                         : (is_star_xcost ? static_cast<int>(s.player.stars) : 0);
     s.player.energy = static_cast<int8_t>(s.player.energy - cost);
 
-    execute_card_play(s, c, target_idx, /*is_auto_play=*/false, /*force_exhaust=*/false, x_val, 0, cost);
+    // OrbitPower (AfterEnergySpent): every 4 Energy spent on cards -> +amount Energy!
+    if (cost > 0) {
+        int16_t orb = s.player.powers.get(PowerId::ORBIT_POWER);
+        if (orb > 0) {
+            int tot = static_cast<int>(s.player.orbit_energy_spent) + static_cast<int>(cost);
+            int procs = tot / 4;
+            s.player.orbit_energy_spent = static_cast<uint8_t>(tot % 4);
+            if (procs > 0) {
+                s.player.energy = static_cast<int8_t>(std::min<int32_t>(99, static_cast<int32_t>(s.player.energy) + procs * orb));
+            }
+        }
+    }
+    if (star_cost > 0) {
+        spend_stars(s, star_cost, 0);
+        if (check_combat_end(s)) return true;
+    }
+
+    execute_card_play(s, c, target_idx, /*is_auto_play=*/false, /*force_exhaust=*/false, x_val, 0, cost, false, star_cost);
     return true;
 }
 
@@ -9830,6 +11048,10 @@ inline PotionMeta get_potion_meta(PotionId pid) noexcept {
         case PotionId::CUNNING_POTION:          return {TT_SELF,      true,  0.70f};
         case PotionId::GHOST_IN_A_JAR:          return {TT_SELF,      true,  1.40f};
 
+        // Regent-Exclusive Combat Potions (Regent4 Epoch)
+        case PotionId::STAR_POTION:             return {TT_SELF,      true,  0.65f};
+        case PotionId::KINGS_COURAGE:           return {TT_SELF,      true,  0.90f};
+        case PotionId::COSMIC_CONCOCTION:       return {TT_SELF,      true,  1.15f};
         // Fool-Exclusive Combat Potions (Fool4 Epoch)
         case PotionId::PRECISION_POTION:        return {TT_SELF,      true,  0.65f};
         case PotionId::BOTTLED_SONG:            return {TT_SELF,      true,  0.80f};
@@ -9949,6 +11171,29 @@ inline PotionId roll_combat_potion_rng(Rng& rng, uint8_t character = CHAR_IRONCL
         if (r < 90) return kFoolCombatPotUncommon[rng.next_int(15)];
         return kFoolCombatPotRare[rng.next_int(13)];
     }
+    if (character == CHAR_REGENT) {
+        static constexpr PotionId kRegCombatPotCommon[] = {
+            PotionId::STAR_POTION, PotionId::FIRE_POTION, PotionId::BLOCK_POTION, PotionId::ENERGY_POTION,
+            PotionId::STRENGTH_POTION, PotionId::DEXTERITY_POTION, PotionId::FLEX_POTION, PotionId::SPEED_POTION,
+            PotionId::SWIFT_POTION, PotionId::WEAK_POTION, PotionId::VULNERABLE_POTION, PotionId::EXPLOSIVE_AMPOULE,
+            PotionId::ATTACK_POTION, PotionId::SKILL_POTION, PotionId::POWER_POTION, PotionId::COLORLESS_POTION,
+        };
+        static constexpr PotionId kRegCombatPotUncommon[] = {
+            PotionId::KINGS_COURAGE, PotionId::BLESSING_OF_THE_FORGE, PotionId::LIQUID_BRONZE, PotionId::HEART_OF_IRON,
+            PotionId::FORTIFIER, PotionId::DUPLICATOR, PotionId::FYSH_OIL, PotionId::CURE_ALL,
+            PotionId::CLARITY, PotionId::POTION_OF_BINDING, PotionId::POWDERED_DEMISE, PotionId::RADIANT_TINCTURE,
+            PotionId::STABLE_SERUM, PotionId::GAMBLERS_BREW, PotionId::TOUCH_OF_INSANITY,
+        };
+        static constexpr PotionId kRegCombatPotRare[] = {
+            PotionId::COSMIC_CONCOCTION, PotionId::SHACKLING_POTION, PotionId::GIGANTIFICATION_POTION, PotionId::LUCKY_TONIC,
+            PotionId::MAZALETHS_GIFT, PotionId::SHIP_IN_A_BOTTLE, PotionId::BEETLE_JUICE, PotionId::SNECKO_OIL,
+            PotionId::DISTILLED_CHAOS, PotionId::BOTTLED_POTENTIAL, PotionId::OROBIC_ACID, PotionId::LIQUID_MEMORIES,
+            PotionId::DROPLET_OF_PRECOGNITION,
+        };
+        if (r < 65) return kRegCombatPotCommon[rng.next_int(16)];
+        if (r < 90) return kRegCombatPotUncommon[rng.next_int(15)];
+        return kRegCombatPotRare[rng.next_int(13)];
+    }
     if (character == CHAR_NECROBINDER) {
         static constexpr PotionId kNecroCombatPotCommon[] = {
             PotionId::POTION_OF_DOOM, PotionId::FIRE_POTION, PotionId::BLOCK_POTION, PotionId::ENERGY_POTION,
@@ -10001,6 +11246,11 @@ inline PotionId roll_ooc_potion_rng(Rng& rng, uint8_t character = CHAR_IRONCLAD)
         if (r < 65) return kFoolPotionPoolCommon[rng.next_int(kNum_kFoolPotionPoolCommon)];
         if (r < 90) return kFoolPotionPoolUncommon[rng.next_int(kNum_kFoolPotionPoolUncommon)];
         return kFoolPotionPoolRare[rng.next_int(kNum_kFoolPotionPoolRare)];
+    }
+    if (character == CHAR_REGENT) {
+        if (r < 65) return kRegentPotionPoolCommon[rng.next_int(kNum_kRegentPotionPoolCommon)];
+        if (r < 90) return kRegentPotionPoolUncommon[rng.next_int(kNum_kRegentPotionPoolUncommon)];
+        return kRegentPotionPoolRare[rng.next_int(kNum_kRegentPotionPoolRare)];
     }
     if (character == CHAR_NECROBINDER) {
         if (r < 65) return kNecroPotionPoolCommon[rng.next_int(kNum_kNecroPotionPoolCommon)];
@@ -10138,7 +11388,7 @@ inline bool can_use_potion(const CombatState& s, int slot, int target_idx) noexc
     return true;
 }
 
-inline CardInstance make_generated_card(CombatState& s, CardId cid, bool free_this_turn = true) noexcept {
+inline CardInstance make_generated_card(CombatState& s, CardId cid, bool free_this_turn, bool notify_gen) noexcept {
     CardInstance gen{};
     gen.id = cid;
     gen.sort_key = s.next_sort_key++;
@@ -10172,6 +11422,9 @@ inline CardInstance make_generated_card(CombatState& s, CardId cid, bool free_th
                 break;
             }
         }
+    }
+    if (notify_gen) {
+        notify_card_generated_in_combat(s, 0);
     }
     return gen;
 }
@@ -10429,6 +11682,18 @@ inline bool use_potion(CombatState& s, int slot, int target_idx) noexcept {
             apply_power_ex(s, p.powers, PowerId::INTANGIBLE_POWER, 1, true);
             break;
         }
+        case PotionId::STAR_POTION: {
+            gain_stars(s, 3, 0);
+            break;
+        }
+        case PotionId::KINGS_COURAGE: {
+            forge_sovereign_blade(s, 15, 0);
+            break;
+        }
+        case PotionId::COSMIC_CONCOCTION: {
+            add_distinct_colorless_to_hand(s, 3, /*upgraded=*/true);
+            break;
+        }
         case PotionId::PRECISION_POTION: {
             apply_power_ex(s, p.powers, PowerId::AIM_POWER, 21, true);
             break;
@@ -10508,7 +11773,7 @@ inline bool use_potion(CombatState& s, int slot, int target_idx) noexcept {
                             ? std::max(0, static_cast<int>(p.attacks_played_turn) - static_cast<int>(hc.cost_override_base_cnt))
                             : static_cast<int>(p.attacks_played_turn);
                         base_c -= delta_cnt;
-                    } else if (hc.id == CardId::UP_MY_SLEEVE || hc.id == CardId::FRANTIC_ESCAPE) {
+                    } else if (hc.id == CardId::UP_MY_SLEEVE || hc.id == CardId::FRANTIC_ESCAPE || hc.id == CardId::KINGLY_KICK) {
                         base_c += static_cast<int>(hc.misc);
                     }
                     int rnd = s.combat_rng.next_int(4);
@@ -10666,7 +11931,7 @@ inline bool use_potion(CombatState& s, int slot, int target_idx) noexcept {
                                    : ((hc.enchant_id == static_cast<uint8_t>(EnchantId::TEZCATARAS_EMBER)) ? 0
                                       : std::max(0, static_cast<int>(hm.cost) - upg_red));
                         base_c = std::max(0, base_c + static_cast<int>(hc.cost_delta_combat));
-                        if (hc.id == CardId::UP_MY_SLEEVE || hc.id == CardId::FRANTIC_ESCAPE) {
+                        if (hc.id == CardId::UP_MY_SLEEVE || hc.id == CardId::FRANTIC_ESCAPE || hc.id == CardId::KINGLY_KICK) {
                             base_c = std::max(0, base_c + static_cast<int>(hc.misc));
                         }
                         if (get_card_cost_in_combat(s, hc) > 0 || (base_c > 0 && !(hc.flags & CF_FREE_COMBAT))) {
@@ -10960,12 +12225,44 @@ inline bool step_choice_action(CombatState& s, int choice_arg) noexcept {
     }
     if (ch.mode == CHOICE_DROPLET_PRECOG) {
         uint8_t drslot = ch.candidates[choice_idx];
+        uint8_t rem = ch.pending_draw;
         if (drslot < s.player.draw.count && s.player.hand.count < MAX_HAND) {
             CardInstance mv = s.player.draw.remove_at(drslot);
             s.player.hand.push_back(mv);
+            if (rem > 0) rem--;
+        } else {
+            rem = 0;
+        }
+        if (rem > 0 && s.player.draw.count > 0 && s.player.hand.count < MAX_HAND) {
+            uint8_t idx[MAX_PILE];
+            const int dcnt = std::min<int>(s.player.draw.count, MAX_PILE);
+            for (int i = 0; i < dcnt; ++i) idx[i] = static_cast<uint8_t>(i);
+            std::sort(idx, idx + dcnt, [&](uint8_t a, uint8_t b) {
+                const CardInstance& ca = s.player.draw.cards[a];
+                const CardInstance& cb = s.player.draw.cards[b];
+                if (ca.id != cb.id) return static_cast<uint16_t>(ca.id) < static_cast<uint16_t>(cb.id);
+                uint8_t ua = (ca.flags & CF_UPGRADED) ? 1 : 0;
+                uint8_t ub = (cb.flags & CF_UPGRADED) ? 1 : 0;
+                if (ua != ub) return ua < ub;
+                int8_t coa = get_card_cost_in_combat(s, ca);
+                int8_t cob = get_card_cost_in_combat(s, cb);
+                if (coa != cob) return coa < cob;
+                if (ca.misc != cb.misc) return ca.misc < cb.misc;
+                return pack_card_enchant(ca) < pack_card_enchant(cb);
+            });
+            s.choice = ch;
+            s.choice.mode = CHOICE_DROPLET_PRECOG;
+            s.choice.pending_draw = rem;
+            uint8_t lim = static_cast<uint8_t>(std::min<int>(MAX_CHOICE_CANDS, dcnt));
+            for (uint8_t k = 0; k < lim; ++k) s.choice.candidates[k] = idx[k];
+            s.choice.num_candidates = lim;
+            return true;
         }
         if (ch.pending_card.id == CardId::NONE) {
-            check_combat_end(s);
+            if (!check_combat_end(s)) {
+                if (s.turn_start_stage != TS_NONE && s.choice.mode == CHOICE_NONE) advance_player_turn_start(s);
+                if (!s.done && s.choice.mode == CHOICE_NONE) check_unceasing_top(s, 0);
+            }
             return true;
         }
         // SecretWeapon / SecretTechnique / SeekerStrike -> fall through to post-choice card finalization!
@@ -11000,14 +12297,27 @@ inline bool step_choice_action(CombatState& s, int choice_arg) noexcept {
 
     uint8_t target_slot = ch.candidates[choice_idx];
     if (ch.mode == CHOICE_EXHAUST_HAND) {
+        uint8_t rem_exh = (ch.pending_card.id == CardId::NONE && ch.pending_curse_rank > 0) ? ch.pending_curse_rank : 1;
         if (target_slot < s.player.hand.count) {
             CardInstance ex = s.player.hand.remove_at(target_slot);
             exhaust_card(s, ex, false, 0);
+            if (rem_exh > 0) rem_exh--;
+        } else {
+            rem_exh = 0;
+        }
+        if (ch.pending_card.id == CardId::NONE && rem_exh > 0 && !s.done && s.player.hand.count > 0) {
+            s.choice = ch;
+            s.choice.mode = CHOICE_EXHAUST_HAND;
+            s.choice.pending_curse_rank = rem_exh;
+            const uint8_t lim = std::min<uint8_t>(s.player.hand.count, MAX_HAND);
+            for (uint8_t k = 0; k < lim; ++k) s.choice.candidates[k] = k;
+            s.choice.num_candidates = lim;
+            return true;
         }
         if (ch.pending_draw > 0) draw_cards(s, ch.pending_draw, false, 0);
         if (ch.pending_str > 0) apply_power_ex(s, s.player.powers, PowerId::STRENGTH_POWER, ch.pending_str, true);
         if (ch.pending_card.id == CardId::NONE) {
-            // Relic-sourced exhaust (ToastyMittens): resume turn-start continuation!
+            // Relic/Power-sourced exhaust (ToastyMittens / Tyranny): resume turn-start continuation!
             if (!check_combat_end(s)) {
                 if (s.turn_start_stage != TS_NONE && s.choice.mode == CHOICE_NONE) advance_player_turn_start(s);
                 if (!s.done && s.choice.mode == CHOICE_NONE) check_unceasing_top(s, 0);
@@ -11035,6 +12345,95 @@ inline bool step_choice_action(CombatState& s, int choice_arg) noexcept {
     } else if (ch.mode == CHOICE_NIGHTMARE_HAND) {
         if (target_slot < s.player.hand.count) {
             store_nightmare_card(s, s.player.hand.cards[target_slot]);
+        }
+    } else if (ch.mode == CHOICE_PUT_HAND_TOP_DRAW) {
+        if (target_slot < s.player.hand.count) {
+            CardInstance mv = s.player.hand.remove_at(target_slot);
+            if (s.player.draw.count < MAX_PILE) {
+                for (int k = s.player.draw.count; k > 0; --k)
+                    s.player.draw.cards[k] = s.player.draw.cards[k - 1];
+                s.player.draw.cards[0] = mv;
+                s.player.draw.count++;
+            }
+        }
+    } else if (ch.mode == CHOICE_BEGONE_HAND) {
+        if (target_slot < s.player.hand.count) {
+            CardInstance gen = make_generated_card(s, CardId::MINION_STRIKE, /*free_this_turn=*/false);
+            if (ch.pending_draw != 0) upgrade_card_in_place(gen);
+            s.player.hand.cards[target_slot] = gen;
+        }
+    } else if (ch.mode == CHOICE_GUARDS_HAND) {
+        if (target_slot != 0xFF && target_slot < s.player.hand.count) {
+            CardInstance gen = make_generated_card(s, CardId::MINION_SACRIFICE, /*free_this_turn=*/false);
+            if (ch.pending_draw != 0) upgrade_card_in_place(gen);
+            s.player.hand.cards[target_slot] = gen;
+            if (!check_combat_end(s)) {
+                s.choice = ch;
+                s.choice.mode = CHOICE_GUARDS_HAND;
+                uint8_t nc = 0;
+                for (uint8_t k = 0; k < ch.num_candidates; ++k) {
+                    if (ch.candidates[k] == 0xFF) continue;
+                    if (k != choice_idx && ch.candidates[k] < s.player.hand.count) {
+                        s.choice.candidates[nc++] = ch.candidates[k];
+                    }
+                }
+                if (nc > 0) {
+                    s.choice.candidates[nc++] = 0xFF;
+                    s.choice.num_candidates = nc;
+                    return true;
+                }
+                s.choice.mode = CHOICE_NONE;
+            }
+        }
+    } else if (ch.mode == CHOICE_DECISIONS_HAND) {
+        if (target_slot < s.player.hand.count) {
+            CardInstance sk = s.player.hand.remove_at(target_slot);
+            const CardMeta sm = get_card_meta(sk.id);
+            const TargetType stgt = get_combat_card_target(s, sk, sm);
+            int rt = (stgt == TT_ANY_ENEMY) ? pick_random_alive_enemy(s) : 0;
+            if (rt >= 0) {
+                int xv = calc_auto_play_x(s, sk);
+                for (int r = 0; r < 3 && !s.done && s.player.hp > 0; ++r) {
+                    execute_card_play(s, sk, rt, /*is_auto_play=*/true, /*force_exhaust=*/false, xv, 1, -1, /*is_dupe=*/(r < 2));
+                }
+            } else {
+                s.player.discard.push_back(sk);
+            }
+        }
+    } else if (ch.mode == CHOICE_HEIRLOOM_HAND) {
+        if (target_slot < s.player.hand.count) {
+            CardInstance copy = s.player.hand.cards[target_slot];
+            copy.sort_key = s.next_sort_key++;
+            copy.deck_slot = 0xFF;
+            notify_card_generated_in_combat(s, 0);
+            if (s.player.hand.count < MAX_HAND) s.player.hand.push_back(copy);
+            else if (s.player.discard.count < MAX_PILE) s.player.discard.push_back(copy);
+        }
+    } else if (ch.mode == CHOICE_CHARGE_DRAW) {
+        uint8_t rem = ch.pending_draw;
+        if (target_slot < s.player.draw.count) {
+            CardInstance gen = make_generated_card(s, CardId::MINION_DIVE_BOMB, /*free_this_turn=*/false);
+            if (ch.pending_str != 0) upgrade_card_in_place(gen);
+            s.player.draw.cards[target_slot] = gen;
+            if (rem > 0) rem--;
+        } else {
+            rem = 0;
+        }
+        if (rem > 0 && !check_combat_end(s)) {
+            s.choice = ch;
+            s.choice.mode = CHOICE_CHARGE_DRAW;
+            s.choice.pending_draw = rem;
+            uint8_t nc = 0;
+            for (uint8_t k = 0; k < ch.num_candidates; ++k) {
+                if (k != choice_idx && ch.candidates[k] < s.player.draw.count) {
+                    s.choice.candidates[nc++] = ch.candidates[k];
+                }
+            }
+            if (nc > 0) {
+                s.choice.num_candidates = nc;
+                return true;
+            }
+            s.choice.mode = CHOICE_NONE;
         }
     } else if (ch.mode == CHOICE_FLORESCENCE) {
         if (target_slot < s.player.hand.count) {
@@ -11164,6 +12563,7 @@ inline bool step_choice_action(CombatState& s, int choice_arg) noexcept {
             finish_single_card_play_after_onplay(
                 s, ef.card, em, static_cast<int>(ef.target_idx),
                 ef.target_died != 0, ef.afterimage, ef.serpent,
+                0, 0, (ef.replays_left == 0),
                 ef.strangle, ef.rep_juggling != 0, ef.is_dupe != 0,
                 ef.rupture_str, 0, ef.play_ordinal,
                 ef.stretch_tracked != 0, ef.encore_tracked != 0,
@@ -11216,6 +12616,7 @@ inline bool step_choice_action(CombatState& s, int choice_arg) noexcept {
         finish_single_card_play_after_onplay(
             s, ch.pending_card, pm, static_cast<int>(ch.pending_target_idx),
             ch.pending_target_died != 0, ch.pending_afterimage, ch.pending_serpent,
+            ch.pending_monologue, static_cast<int>(ch.pending_stars_spent), (ch.pending_replays_left == 0),
             ch.pending_strangle, ch.pending_rep_juggling != 0, is_dupe_choice,
             ch.pending_rupture_str, 0, ch.pending_play_ordinal,
             ch.pending_stretch_tracked != 0, ch.pending_encore_tracked != 0,
@@ -11233,7 +12634,8 @@ inline bool step_choice_action(CombatState& s, int choice_arg) noexcept {
                 ch.pending_is_auto_play != 0, static_cast<int>(ch.pending_x_energy), 0,
                 static_cast<int>(ch.pending_eff_paid), is_dupe_choice,
                 static_cast<int>(ch.pending_replays_left), do_exhaust_choice,
-                ch.pending_rebound_active != 0, ch.pending_nostalgia_active != 0);
+                ch.pending_rebound_active != 0, ch.pending_nostalgia_active != 0,
+                static_cast<int>(ch.pending_stars_spent));
             resume_eidolon_queue_and_finish();
             if (!s.done && s.choice.mode == CHOICE_NONE) check_unceasing_top(s, 0);
             return true;

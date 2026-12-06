@@ -15,7 +15,7 @@
 namespace {
 sts2::FastThreadPool& get_e2e_v3_pool() {
 #ifdef _WIN32
-    static sts2::FastThreadPool pool(24);
+    static sts2::FastThreadPool pool(16);
 #else
     static sts2::FastThreadPool pool(32);
 #endif
@@ -50,6 +50,7 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
     if (total_ehp <= 0) return false;
 
     const int32_t str = std::max<int32_t>(0, c.player.powers.get(PowerId::STRENGTH_POWER));
+    const int32_t vig = std::max<int32_t>(0, c.player.powers.get(PowerId::VIGOR_POWER));
     const int32_t acc = std::max<int32_t>(0, c.player.powers.get(PowerId::ACCURACY_POWER));
     const int32_t aim = std::max<int32_t>(0, c.player.powers.get(PowerId::AIM_POWER));
     const int32_t quietus = std::max<int32_t>(0, c.player.powers.get(PowerId::QUIETUS_POWER));
@@ -59,9 +60,14 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
     const int32_t lethality = std::max<int32_t>(0, c.player.powers.get(PowerId::LETHALITY_POWER));
     bool any_playable = false;
     bool has_vuln_card = any_vuln;
-    bool has_burst = (c.player.powers.get(PowerId::BURST_POWER) > 0 || c.player.powers.get(PowerId::KI_VERSE_POWER) > 0 ||
-                      c.player.powers.get(PowerId::GIGANTIFICATION_POWER) > 0 || c.player.powers.get(PowerId::DOUBLE_DAMAGE_POWER) > 0 ||
-                      quietus > 0 || honing > 0 || serrated > 0 || lethality > 0 || any_dislike || any_debilitate);
+    bool has_burst = (c.player.powers.get(PowerId::BURST_POWER) > 0) ||
+                     (c.player.powers.get(PowerId::SWORD_SAGE_POWER) > 0) ||
+                     (c.player.powers.get(PowerId::DOUBLE_DAMAGE_POWER) > 0) ||
+                     (c.player.powers.get(PowerId::SEEKING_EDGE_POWER) > 0) ||
+                     (c.player.powers.get(PowerId::GIGANTIFICATION_POWER) > 0) ||
+                     ((c.player.regent_relic_mask & RGRF_VITRUVIAN_MINION) != 0) ||
+                     (c.player.powers.get(PowerId::KI_VERSE_POWER) > 0) ||
+                     quietus > 0 || honing > 0 || serrated > 0 || lethality > 0 || any_dislike || any_debilitate;
     bool has_high_burst_card = false;
     bool has_end_of_days = false;
     int32_t dmg_ub = 24; // cushion for relics/powers (Panache/LetterOpener/Tingsha/Thorns/etc.)
@@ -71,15 +77,22 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
         if (can_play_card_untargeted(c, h)) any_playable = true;
         const CardId cid = hc.id;
         if (search::is_vuln_card(cid)) has_vuln_card = true;
-        if (cid == CardId::BURST || cid == CardId::ONE_TWO_PUNCH || cid == CardId::KI_VERSE ||
-            cid == CardId::QUIETUS || cid == CardId::DISLIKE_YOU || cid == CardId::LETHALITY ||
-            cid == CardId::DEBILITATE) has_burst = true;
+        if (cid == CardId::BURST || cid == CardId::ONE_TWO_PUNCH ||
+            cid == CardId::CONQUEROR || cid == CardId::SWORD_SAGE || cid == CardId::SEEKING_EDGE ||
+            cid == CardId::KI_VERSE || cid == CardId::QUIETUS || cid == CardId::DISLIKE_YOU ||
+            cid == CardId::LETHALITY || cid == CardId::DEBILITATE) has_burst = true;
         if (cid == CardId::END_OF_DAYS) has_end_of_days = true;
         if (cid == CardId::GRAND_FINALE || cid == CardId::FINISHER || cid == CardId::SKEWER ||
             cid == CardId::MURDER || cid == CardId::FLECHETTES || cid == CardId::OUTBREAK ||
             cid == CardId::STORM_OF_STEEL || cid == CardId::KNIFE_TRAP || cid == CardId::BLADE_DANCE ||
             cid == CardId::WHIRLWIND || cid == CardId::BODY_SLAM || cid == CardId::FIEND_FIRE ||
             cid == CardId::THE_HUNT || cid == CardId::FEED ||
+            cid == CardId::SOVEREIGN_BLADE || cid == CardId::HEAVENLY_DRILL || cid == CardId::STARDUST ||
+            cid == CardId::SEVEN_STARS || cid == CardId::SUPERMASSIVE || cid == CardId::CRESCENT_SPEAR ||
+            cid == CardId::LUNAR_BLAST || cid == CardId::RADIATE || cid == CardId::COMET ||
+            cid == CardId::GAMMA_BLAST || cid == CardId::DEVASTATE || cid == CardId::ASTRAL_PULSE ||
+            cid == CardId::CELESTIAL_MIGHT || cid == CardId::METEOR_SHOWER || cid == CardId::SUMMON_FORTH ||
+            cid == CardId::ROYALTIES ||
             cid == CardId::JUDGEMENT || cid == CardId::HEAVY_SHOT || cid == CardId::RAIN_SHOT ||
             cid == CardId::WAH_SYMPHONY || cid == CardId::WAH_HAMMER ||
             cid == CardId::ANGUISH || cid == CardId::TIMBER || cid == CardId::CODA ||
@@ -99,7 +112,10 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
         const CardType ct = get_effective_card_type(hc, m);
         if (ct == CT_ATTACK) {
             int32_t bd = std::max<int32_t>({static_cast<int32_t>(m.base_dmg), static_cast<int32_t>(m.upg_dmg), 12});
-            if (cid == CardId::THE_SCYTHE) bd += std::max<int32_t>(0, hc.misc);
+            if (cid == CardId::THE_SCYTHE || cid == CardId::SOVEREIGN_BLADE ||
+                (c.player.character == CHAR_REGENT && cid != CardId::KINGLY_KICK)) {
+                bd += std::max<int32_t>(0, static_cast<int32_t>(hc.misc));
+            }
             if (cid == CardId::TIMES_UP) bd = std::max<int32_t>(bd, max_enemy_doom);
             if (cid == CardId::DEATH_MARCH) bd += 6 * static_cast<int32_t>(c.player.non_initial_draws_turn);
             if (cid == CardId::SOUL_STORM) bd += 3 * static_cast<int32_t>(c.player.exhaust.count);
@@ -107,7 +123,7 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
             int32_t osty_b = is_osty_attack_card(cid) ? (calcify + c.player.osty_max_hp) : 0;
             int32_t q_mult = is_shoot_card(cid) ? std::max<int32_t>(1, quietus)
                            : ((cid == CardId::HANG && max_enemy_hang > 1) ? std::min<int32_t>(32, max_enemy_hang) : 1);
-            dmg_ub += (bd + str + acc + aim_b + osty_b) * 3 * q_mult;
+            dmg_ub += (bd + str + vig + acc + aim_b + osty_b) * 3 * q_mult;
         } else {
             dmg_ub += (cid == CardId::END_OF_DAYS) ? (sum_enemy_doom + 80) : 28;
         }
@@ -183,7 +199,7 @@ STS2_API E2Ev3VectorEnv* e2e_v3_vec_create(
     uint64_t s = base_seed;
     for (int i = 0; i < n_envs; ++i) v->seeds[i] = Rng::splitmix64(s);
 
-    get_e2e_v3_pool().parallel_for(n_envs, 64, [&](int s0, int e0) {
+    get_e2e_v3_pool().parallel_for(n_envs, 8, [&](int s0, int e0) {
         for (int i = s0; i < e0; ++i) {
             const uint64_t rseed = Rng::splitmix64(v->seeds[i]);
             run_reset(v->envs[i], rseed, v->ascension, v->warmup_inject_prob);
@@ -191,7 +207,7 @@ STS2_API E2Ev3VectorEnv* e2e_v3_vec_create(
             v->practice_from_event[i] = 0;
             v->pre_combat_valid[i] = 0;
         }
-    });
+    }, 4, 32);
     return v;
 }
 
@@ -216,12 +232,12 @@ STS2_API void e2e_v3_vec_set_curriculum(
 
 STS2_API void e2e_v3_vec_set_character(E2Ev3VectorEnv* v, int32_t character_mode) {
     if (!v) return;
-    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 5));
+    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 6));
     for (int p = 0; p < 4; ++p) {
         v->pools[p].clear();
     }
     const int n = static_cast<int>(v->envs.size());
-    get_e2e_v3_pool().parallel_for(n, 64, [&](int s0, int e0) {
+    get_e2e_v3_pool().parallel_for(n, 8, [&](int s0, int e0) {
         for (int i = s0; i < e0; ++i) {
             const uint64_t rseed = Rng::splitmix64(v->seeds[i]);
             run_reset(v->envs[i], rseed, v->ascension, v->warmup_inject_prob, resolve_env_character(v->character_mode, rseed));
@@ -231,7 +247,7 @@ STS2_API void e2e_v3_vec_set_character(E2Ev3VectorEnv* v, int32_t character_mode
             v->pre_combat_valid[i] = 0;
             v->combat_lethal_active[i] = 0;
         }
-    });
+    }, 4, 32);
 }
 
 STS2_API void e2e_v3_vec_set_dense_reward(E2Ev3VectorEnv* v, int32_t enabled) {
@@ -313,7 +329,7 @@ STS2_API void e2e_v3_vec_reset_all(E2Ev3VectorEnv* v, uint64_t base_seed) {
     const int n = static_cast<int>(v->envs.size());
     uint64_t s = base_seed;
     for (int i = 0; i < n; ++i) v->seeds[i] = Rng::splitmix64(s);
-    get_e2e_v3_pool().parallel_for(n, 64, [&](int s0, int e0) {
+    get_e2e_v3_pool().parallel_for(n, 8, [&](int s0, int e0) {
         for (int i = s0; i < e0; ++i) {
             const uint64_t rseed = Rng::splitmix64(v->seeds[i]);
             run_reset(v->envs[i], rseed, v->ascension, v->warmup_inject_prob, resolve_env_character(v->character_mode, rseed));
@@ -322,7 +338,7 @@ STS2_API void e2e_v3_vec_reset_all(E2Ev3VectorEnv* v, uint64_t base_seed) {
             v->practice_from_event[i] = 0;
             v->pre_combat_valid[i] = 0;
         }
-    });
+    }, 4, 32);
 }
 
 STS2_API void e2e_v3_vec_get_obs(
@@ -339,7 +355,7 @@ STS2_API void e2e_v3_vec_get_obs(
 {
     const int n = static_cast<int>(v->envs.size());
     const bool do_priv = (v->emit_priv != 0 && priv_globals && priv_tok_types && priv_tok_eids && priv_tok_feats);
-    get_e2e_v3_pool().parallel_for(n, 64, [&](int s0, int e0) {
+    get_e2e_v3_pool().parallel_for(n, 8, [&](int s0, int e0) {
         for (int i = s0; i < e0; ++i) {
             const size_t si = static_cast<size_t>(i);
             const size_t bc = si * OBS_MAX_CANDS;
@@ -375,7 +391,7 @@ STS2_API void e2e_v3_vec_get_obs(
             );
             std::memcpy(v->cur_cand_masks.data() + bc, cm_ptr, OBS_MAX_CANDS);
         }
-    });
+    }, 4, 32);
 }
 
 STS2_API void e2e_v3_vec_step_batch(
@@ -406,7 +422,7 @@ STS2_API void e2e_v3_vec_step_batch(
         ? (static_cast<double>(v->combat_practice_prob) * std::min(1.0, active_w / 0.25))
         : 0.0;
 
-    get_e2e_v3_pool().parallel_for(n, 64, [&](int s0, int e0) {
+    get_e2e_v3_pool().parallel_for(n, 8, [&](int s0, int e0) {
         for (int i = s0; i < e0; ++i) {
             RunState& r = v->envs[i];
             v->harvest_pool[i] = -1;
@@ -654,7 +670,7 @@ STS2_API void e2e_v3_vec_step_batch(
             );
             std::memcpy(v->cur_cand_masks.data() + base_c, cm_ptr, OBS_MAX_CANDS);
         }
-    });
+    }, 4, 32);
 
     for (int i = 0; i < n; ++i) {
         int8_t hp = v->harvest_pool[i];

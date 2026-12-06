@@ -27,6 +27,8 @@ venv/
 
 # Training logs, runs, and large model weights
 logs/
+wandb/
+.env*
 checkpoints/
 *.pt
 *.pth

@@ -51,9 +51,16 @@ public sealed class AdvisorOverlay
     Button? _autoGlobalBtn;
     Button? _autoLoopBtn;
     Label? _autoStatusLbl;
+    HBoxContainer? _winRow;
+    Label? _winLbl;
+    ColorRect? _winBarFill;
     Label? _statusLbl;
     Label? _footerLbl;
     readonly OptionRowUi[] _rows = new OptionRowUi[MaxRows];
+
+    float _prevVWin = -1f;
+    float _displayDelta = 0f;
+    int _lastRunHash = 0;
 
     readonly SceneHighlighter _highlighter = new();
     readonly CombatAutoPlayer _autoPlayer = new();
@@ -224,6 +231,45 @@ public sealed class AdvisorOverlay
         _autoStatusLbl.AddThemeColorOverride("font_color", new Color(0.98f, 0.85f, 0.42f));
         _autoStatusLbl.AddThemeFontSizeOverride("font_size", 12);
         mainVbox.AddChild(_autoStatusLbl);
+
+        // --- Win Rate Row ---
+        _winRow = new HBoxContainer
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+        };
+        _winRow.AddThemeConstantOverride("separation", 8);
+        mainVbox.AddChild(_winRow);
+
+        _winLbl = new Label
+        {
+            Text = "",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        _winLbl.AddThemeColorOverride("font_color", new Color(0.85f, 0.92f, 0.98f));
+        _winLbl.AddThemeFontSizeOverride("font_size", 13);
+        _winRow.AddChild(_winLbl);
+
+        var winBarTrack = new ColorRect
+        {
+            Color = new Color(0.16f, 0.20f, 0.28f, 0.90f),
+            CustomMinimumSize = new Vector2(80, 6),
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        _winRow.AddChild(winBarTrack);
+
+        _winBarFill = new ColorRect
+        {
+            Color = new Color(0.32f, 0.85f, 0.56f, 0.95f),
+            AnchorLeft = 0f,
+            AnchorTop = 0f,
+            AnchorBottom = 1f,
+            AnchorRight = 0.5f,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        winBarTrack.AddChild(_winBarFill);
 
         // --- Status / Message Label (used for enemy turn / waiting / errors) ---
         _statusLbl = new Label
@@ -690,6 +736,7 @@ public sealed class AdvisorOverlay
             {
                 hc.Add(cs.RoundNumber);
                 hc.Add(me.PlayerCombatState?.Energy ?? -1);
+                hc.Add(me.PlayerCombatState?.Stars ?? 0);
                 try
                 {
                     if (me.Osty is { } osty)
@@ -827,6 +874,32 @@ public sealed class AdvisorOverlay
         for (int i = 0; i < MaxRows; i++) _rows[i].Box.Visible = false;
     }
 
+    void SetWinDisplay(float vWin)
+    {
+        if (_winRow == null || _winLbl == null || _winBarFill == null) return;
+        _winRow.Visible = true;
+        if (vWin < 0f)
+        {
+            _winLbl.Text = E2Ev3Loc.T("规则建议", "Rule Advice");
+            _winLbl.AddThemeColorOverride("font_color", new Color(0.68f, 0.85f, 1.0f));
+            _winBarFill.AnchorRight = 0f;
+            return;
+        }
+
+        string deltaStr = "";
+        if (Math.Abs(_displayDelta) >= 0.005f)
+            deltaStr = _displayDelta > 0f ? $" (+{_displayDelta:P1})" : $" ({_displayDelta:P1})";
+
+        _winLbl.Text = E2Ev3Loc.T($"胜率 {vWin:P1}{deltaStr}", $"Win {vWin:P1}{deltaStr}");
+
+        Color winColor = vWin >= 0.65f
+            ? new Color(0.36f, 0.90f, 0.58f)
+            : (vWin >= 0.40f ? new Color(1.0f, 0.82f, 0.34f) : new Color(1.0f, 0.48f, 0.42f));
+        _winLbl.AddThemeColorOverride("font_color", winColor);
+        _winBarFill.Color = winColor;
+        _winBarFill.AnchorRight = Math.Clamp(vWin, 0.01f, 1.0f);
+    }
+
     static Control? GetVisibleTopOverlay() => E2Ev3ModAdvisor.GetVisibleTopOverlay();
 
     void OnProcessFrame()
@@ -910,6 +983,7 @@ public sealed class AdvisorOverlay
             if (!E2Ev3ModAdvisor.IsReady)
             {
                 _panel.Visible = true;
+                if (_winRow != null) _winRow.Visible = false;
                 HideAllRows();
                 _statusLbl.Visible = true;
                 _statusLbl.Text = E2Ev3Loc.T("模型未加载 (检查 sts2_mcts.dll 与 .bin 权重)", "Model not loaded (check sts2_mcts.dll & .bin)");
@@ -936,8 +1010,20 @@ public sealed class AdvisorOverlay
                     _panel.Visible = false;
                 }
                 _lastFingerprint = long.MinValue;
+                _prevVWin = -1f;
+                _displayDelta = 0f;
+                if (_winRow != null) _winRow.Visible = false;
                 _highlighter.Clear();
                 return;
+            }
+
+            // Reset win-rate delta when starting a new run
+            int runHash = HashCode.Combine(s.Players[0].Character?.Id.Entry ?? "", s.Rng?.StringSeed ?? "");
+            if (runHash != _lastRunHash)
+            {
+                _lastRunHash = runHash;
+                _prevVWin = -1f;
+                _displayDelta = 0f;
             }
 
             _panel.Visible = true;
@@ -974,6 +1060,7 @@ public sealed class AdvisorOverlay
             if (res == null)
             {
                 _titleLbl.Text = $"{charStr} · AI v3.1";
+                if (_winRow != null && _prevVWin < 0f) _winRow.Visible = false;
                 HideAllRows();
                 _statusLbl.Visible = true;
                 _statusLbl.Text = E2Ev3Loc.T("等待决策...", "Waiting...");
@@ -983,6 +1070,13 @@ public sealed class AdvisorOverlay
                 return;
             }
 
+            if (res.VWin >= 0f)
+            {
+                if (_prevVWin >= 0f && Math.Abs(res.VWin - _prevVWin) >= 0.004f)
+                    _displayDelta = res.VWin - _prevVWin;
+                _prevVWin = res.VWin;
+            }
+            SetWinDisplay(res.VWin);
             _titleLbl.Text = $"{charStr} · {res.ScreenTag}";
 
             // Update in-scene highlights

@@ -20,8 +20,9 @@ inline uint8_t resolve_s3_character(uint8_t mode, uint64_t sd) noexcept {
     if (mode == 1) return CHAR_SILENT;
     if (mode == 2) return (sd & 1ULL) ? CHAR_SILENT : CHAR_IRONCLAD;
     if (mode == 3) return CHAR_FOOL;
-    if (mode == 4) return static_cast<uint8_t>(sd % 4ULL);
+    if (mode == 4) return static_cast<uint8_t>(sd % 5ULL);
     if (mode == 5) return CHAR_NECROBINDER;
+    if (mode == 6) return CHAR_REGENT;
     return CHAR_IRONCLAD;
 }
 } // namespace
@@ -77,13 +78,13 @@ STS2_API SearchVecEnvV3* s3_vec_create(int32_t n_envs, uint64_t base_seed, int32
     uint64_t s = base_seed;
     for (int i = 0; i < n_envs; ++i) v->seeds[i] = Rng::splitmix64(s);
 
-    get_search_v3_pool().parallel_for(n_envs, 32, [&](int s0, int e0) {
+    get_search_v3_pool().parallel_for(n_envs, 4, [&](int s0, int e0) {
         for (int i = s0; i < e0; ++i) {
             run_reset(v->envs[i], Rng::splitmix64(v->seeds[i]), v->ascension, 0.0f);
             v->combat_start_valid[i] = 0;
             v->fail_staged[i] = 0;
         }
-    });
+    }, 2, 16);
     return v;
 }
 
@@ -97,29 +98,29 @@ STS2_API void s3_vec_reset_all(SearchVecEnvV3* v, uint64_t base_seed) {
     v->failed_combats.clear();
     uint64_t s = base_seed;
     for (int i = 0; i < n; ++i) v->seeds[i] = Rng::splitmix64(s);
-    get_search_v3_pool().parallel_for(n, 32, [&](int s0, int e0) {
+    get_search_v3_pool().parallel_for(n, 4, [&](int s0, int e0) {
         for (int i = s0; i < e0; ++i) {
             const uint64_t rseed = Rng::splitmix64(v->seeds[i]);
             run_reset(v->envs[i], rseed, v->ascension, 0.0f, resolve_s3_character(v->character_mode, rseed));
             v->combat_start_valid[i] = 0;
             v->fail_staged[i] = 0;
         }
-    });
+    }, 2, 16);
 }
 
 STS2_API void s3_vec_set_character(SearchVecEnvV3* v, int32_t character_mode) {
     if (!v) return;
-    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 5));
+    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 6));
     const int n = static_cast<int>(v->envs.size());
     v->failed_combats.clear();
-    get_search_v3_pool().parallel_for(n, 32, [&](int s0, int e0) {
+    get_search_v3_pool().parallel_for(n, 4, [&](int s0, int e0) {
         for (int i = s0; i < e0; ++i) {
             const uint64_t rseed = Rng::splitmix64(v->seeds[i]);
             run_reset(v->envs[i], rseed, v->ascension, 0.0f, resolve_s3_character(v->character_mode, rseed));
             v->combat_start_valid[i] = 0;
             v->fail_staged[i] = 0;
         }
-    });
+    }, 2, 16);
 }
 
 STS2_API void s3_vec_set_fail_harvest(SearchVecEnvV3* v, int32_t enable) {
@@ -149,7 +150,7 @@ STS2_API void s3_vec_get_obs_subset(
     int16_t* out_max_hp)
 {
     if (!v || count <= 0) return;
-    get_search_v3_pool().parallel_for(count, 32, [&](int s0, int e0) {
+    get_search_v3_pool().parallel_for(count, 4, [&](int s0, int e0) {
         for (int k = s0; k < e0; ++k) {
             const int i = env_ids ? env_ids[k] : k;
             const RunState& r = v->envs[i];
@@ -196,9 +197,92 @@ STS2_API void s3_vec_get_obs_subset(
             if (out_hp)         out_hp[k]         = (r.phase == PHASE_COMBAT) ? r.combat.player.hp : r.hp;
             if (out_max_hp)     out_max_hp[k]     = (r.phase == PHASE_COMBAT) ? r.combat.player.max_hp : r.max_hp;
         }
-    });
+    }, 2, 16);
 }
 
+// Training-only privileged critic state extraction for Expert Iteration / Self-Distillation buffer
+// (NEVER passed to Policy or MCTS root — strictly training Critic only!)
+STS2_API void s3_vec_get_priv_subset(
+    SearchVecEnvV3* v,
+    const int32_t* env_ids,
+    int32_t count,
+    float* priv_globals,
+    int32_t* priv_tok_types,
+    int32_t* priv_tok_eids,
+    float* priv_tok_feats)
+{
+    if (!v || count <= 0) return;
+    get_search_v3_pool().parallel_for(count, 4, [&](int s0, int e0) {
+        for (int k = s0; k < e0; ++k) {
+            const int i = env_ids ? env_ids[k] : k;
+            const size_t sk = static_cast<size_t>(k);
+            encode_privileged_state(
+                v->envs[i],
+                priv_globals   + sk * PRIV_GLOBAL_F,
+                priv_tok_types + sk * PRIV_MAX_TOKENS,
+                priv_tok_eids  + sk * PRIV_MAX_TOKENS,
+                priv_tok_feats + sk * PRIV_MAX_TOKENS * PRIV_TOK_F);
+        }
+    }, 2, 16);
+}
+
+// Auto-resetting batch step returning exact StepResult rewards & post-combat HP for MCTS Self-Distillation!
+STS2_API void s3_vec_step_train_batch(
+    SearchVecEnvV3* v,
+    const int32_t* cand_indices,
+    int32_t count,
+    uint64_t reset_seed_base,
+    float* out_rew_win,
+    float* out_rew_mile,
+    uint8_t* out_done,
+    uint8_t* out_won,
+    uint8_t* out_combat_ended,
+    uint8_t* out_combat_won,
+    uint8_t* out_ep_act,
+    uint8_t* out_ep_floor,
+    float* out_post_hp_frac)
+{
+    if (!v || count <= 0) return;
+    get_search_v3_pool().parallel_for(count, 4, [&](int s0, int e0) {
+        for (int i = s0; i < e0; ++i) {
+            RunState& r = v->envs[i];
+            const size_t base_c = static_cast<size_t>(i) * OBS_MAX_CANDS;
+            int c = std::clamp(cand_indices[i], 0, OBS_MAX_CANDS - 1);
+            if (!v->cur_cand_masks[base_c + c]) {
+                c = 0;
+                for (int j = 0; j < OBS_MAX_CANDS; ++j) {
+                    if (v->cur_cand_masks[base_c + j]) { c = j; break; }
+                }
+            }
+            const int32_t env_act = v->cur_cand_env_acts[base_c + c];
+            const StepResult sres = run_step_ext(r, env_act);
+
+            if (out_rew_win)      out_rew_win[i]      = sres.rew_win;
+            if (out_rew_mile)     out_rew_mile[i]     = sres.rew_mile;
+            if (out_done)         out_done[i]         = r.done;
+            if (out_won)          out_won[i]          = r.won;
+            if (out_combat_ended) out_combat_ended[i] = sres.combat_ended;
+            if (out_combat_won)   out_combat_won[i]   = sres.combat_won;
+            if (out_ep_act)       out_ep_act[i]       = r.max_act_reached;
+            if (out_ep_floor)     out_ep_floor[i]     = r.floor;
+            if (out_post_hp_frac) {
+                if (sres.combat_ended && !sres.combat_won) {
+                    out_post_hp_frac[i] = 0.0f;
+                } else {
+                    const int16_t cur_hp = (r.phase == PHASE_COMBAT) ? r.combat.player.hp : r.hp;
+                    const int16_t max_hp = (r.phase == PHASE_COMBAT) ? r.combat.player.max_hp : r.max_hp;
+                    out_post_hp_frac[i] = (max_hp > 0 && cur_hp > 0)
+                        ? std::clamp(static_cast<float>(cur_hp) / static_cast<float>(max_hp), 0.0f, 1.0f)
+                        : 0.0f;
+                }
+            }
+            if (r.done) {
+                const uint64_t nseed = smix64(reset_seed_base ^ (static_cast<uint64_t>(i + 1) * 0x9E3779B97F4A7C15ULL));
+                run_reset(r, nseed, v->ascension, 0.0f, resolve_s3_character(v->character_mode, nseed));
+            }
+        }
+    }, 2, 16);
+}
 STS2_API void s3_vec_step_subset(
     SearchVecEnvV3* v,
     const int32_t* env_ids,
@@ -216,7 +300,7 @@ STS2_API void s3_vec_step_subset(
 {
     if (!v || count <= 0) return;
 
-    get_search_v3_pool().parallel_for(count, 32, [&](int s0, int e0) {
+    get_search_v3_pool().parallel_for(count, 4, [&](int s0, int e0) {
         for (int k = s0; k < e0; ++k) {
             const int i = env_ids ? env_ids[k] : k;
             RunState& r = v->envs[i];
@@ -279,7 +363,7 @@ STS2_API void s3_vec_step_subset(
             if (out_room_kind)    out_room_kind[k]    = room_kind_of(r);
             if (out_hp)           out_hp[k]           = (r.phase == PHASE_COMBAT) ? r.combat.player.hp : r.hp;
         }
-    });
+    }, 2, 16);
 
     if (v->enable_fail_harvest) {
         for (int k = 0; k < count; ++k) {
@@ -455,7 +539,7 @@ STS2_API int32_t s3_solve_lethal_subset(
     if (!v || count <= 0) return 0;
     const int32_t max_nodes = v->scfg.lethal_max_nodes;
 
-    get_search_v3_pool().parallel_for(count, 16, [&](int s0, int e0) {
+    get_search_v3_pool().parallel_for(count, 4, [&](int s0, int e0) {
         for (int k = s0; k < e0; ++k) {
             const int env_i = env_ids ? env_ids[k] : k;
             const RunState& r = v->envs[env_i];
@@ -478,7 +562,7 @@ STS2_API int32_t s3_solve_lethal_subset(
             if (out_cand_indices) out_cand_indices[k] = chosen_c;
             if (out_found)        out_found[k]        = found;
         }
-    });
+    }, 2, 16);
 
     int32_t n_hits = 0;
     for (int k = 0; k < count; ++k) {
@@ -521,7 +605,7 @@ STS2_API int32_t s3_turn_beam_select_leaves(
     const int32_t w_beam = std::min<int32_t>(std::max<int32_t>(1, v->scfg.n_worlds), TurnBeamEnvSlotV3::MAX_TB_WORLDS);
     const int32_t bw = v->scfg.turn_beam_width;
 
-    get_search_v3_pool().parallel_for(count, 16, [&](int s0, int e0) {
+    get_search_v3_pool().parallel_for(count, 4, [&](int s0, int e0) {
         for (int e = s0; e < e0; ++e) {
             const int32_t env_i = env_ids[e];
             const size_t base_c = static_cast<size_t>(env_i) * OBS_MAX_CANDS;
@@ -537,7 +621,7 @@ STS2_API int32_t s3_turn_beam_select_leaves(
                 v->scfg,
                 v->tb_slots[e]);
         }
-    });
+    }, 2, 16);
 
     // Serial deterministic leaf compaction with buffer cap enforcement
     int32_t batch_cnt = 0;
@@ -571,7 +655,7 @@ STS2_API int32_t s3_turn_beam_select_leaves(
 
     const bool has_priv_ptrs = (emit_leaf_priv != 0 && priv_globals && priv_tok_types && priv_tok_eids && priv_tok_feats);
     if (batch_cnt > 0) {
-        get_search_v3_pool().parallel_for(batch_cnt, 32, [&](int s0, int e0) {
+        get_search_v3_pool().parallel_for(batch_cnt, 4, [&](int s0, int e0) {
             int32_t dummy_env_acts[OBS_MAX_CANDS];
             for (int b = s0; b < e0; ++b) {
                 const TurnBeamEnvSlotV3& sl = v->tb_slots[v->tb_leaf_slot[b]];
@@ -620,7 +704,7 @@ STS2_API int32_t s3_turn_beam_select_leaves(
                 if (out_is_combat_end) out_is_combat_end[b] = is_ce;
                 if (out_leaf_hp_frac)  out_leaf_hp_frac[b]  = state_hp_frac(st);
             }
-        });
+        }, 2, 16);
     }
     return batch_cnt;
 }
@@ -804,7 +888,7 @@ static void s3_search_init_roots_impl(
         }
     }
 
-    get_search_v3_pool().parallel_for(total_trees, 32, [&](int s0, int e0) {
+    get_search_v3_pool().parallel_for(total_trees, 4, [&](int s0, int e0) {
         for (int idx = s0; idx < e0; ++idx) {
             const int e_local = idx / W;
             const int w = idx % W;
@@ -861,7 +945,7 @@ static void s3_search_init_roots_impl(
                     v->scfg);
             }
         }
-    });
+    }, 2, 16);
 }
 
 STS2_API void s3_search_init_roots(
@@ -923,7 +1007,7 @@ STS2_API int32_t s3_search_select_leaves(
     const bool use_micro = (v->scfg.micro_tiebreak > 0.0f);
 
     // Phase 1: Parallel tree/DAG descent & terminal backprop across all trees
-    get_search_v3_pool().parallel_for(total_trees, 32, [&](int s0, int e0) {
+    get_search_v3_pool().parallel_for(total_trees, 4, [&](int s0, int e0) {
         for (int idx = s0; idx < e0; ++idx) {
             WorldTreeV3& tr = v->trees[idx];
             tr.pending_leaf = -1;
@@ -1054,7 +1138,7 @@ STS2_API int32_t s3_search_select_leaves(
                 tr.backprop_path(v_fallback, v->scfg.gamma_turn, use_tt, hp_fallback);
             }
         }
-    });
+    }, 2, 16);
 
     // Serial deterministic compaction: strictly ascending tree index order
     int32_t batch_cnt = 0;
@@ -1067,7 +1151,7 @@ STS2_API int32_t s3_search_select_leaves(
     // Phase 2: Parallel v3 observation encoding directly into deterministic packed slots [0..batch_cnt-1]
     const bool has_priv_ptrs = (emit_leaf_priv != 0 && priv_globals && priv_tok_types && priv_tok_eids && priv_tok_feats);
     if (batch_cnt > 0) {
-        get_search_v3_pool().parallel_for(batch_cnt, 32, [&](int s0, int e0) {
+        get_search_v3_pool().parallel_for(batch_cnt, 4, [&](int s0, int e0) {
             for (int b = s0; b < e0; ++b) {
                 const int32_t idx = v->leaf_tree_idx[b];
                 const WorldTreeV3& tr = v->trees[idx];
@@ -1122,7 +1206,7 @@ STS2_API int32_t s3_search_select_leaves(
                 if (out_is_combat_end) out_is_combat_end[b] = leaf_nd.combat_end_leaf;
                 if (out_leaf_hp_frac)  out_leaf_hp_frac[b]  = state_hp_frac(leaf_nd.state);
             }
-        });
+        }, 2, 16);
     }
 
     return batch_cnt;
@@ -1137,7 +1221,7 @@ STS2_API void s3_search_expand_and_backprop_hp(
 {
     if (!v || batch_cnt <= 0) return;
 
-    get_search_v3_pool().parallel_for(batch_cnt, 32, [&](int s0, int e0) {
+    get_search_v3_pool().parallel_for(batch_cnt, 4, [&](int s0, int e0) {
         for (int b = s0; b < e0; ++b) {
             const int32_t tidx = v->leaf_tree_idx[b];
             WorldTreeV3& tr = v->trees[tidx];
@@ -1156,7 +1240,7 @@ STS2_API void s3_search_expand_and_backprop_hp(
                 v->scfg,
                 leaf_hps ? leaf_hps[b] : 0.0f);
         }
-    });
+    }, 2, 16);
 }
 
 STS2_API void s3_search_expand_and_backprop(
@@ -1193,7 +1277,7 @@ static void s3_search_get_actions_impl(
         v->stat_loop_ff_hits += v->trees[t].loop_ff_hits;
     }
 
-    get_search_v3_pool().parallel_for(n_search, 32, [&](int s0, int e0) {
+    get_search_v3_pool().parallel_for(n_search, 4, [&](int s0, int e0) {
         for (int e = s0; e < e0; ++e) {
             float visits[OBS_MAX_CANDS]     = {};
             float adv_sum[OBS_MAX_CANDS]    = {};
@@ -1509,7 +1593,7 @@ static void s3_search_get_actions_impl(
                 }
             }
         }
-    });
+    }, 2, 16);
 
     if (hp_tb_band > 0.0f) {
         const int32_t lim = std::min<int32_t>(n_search, static_cast<int32_t>(v->search_hp_tb_flipped.size()));

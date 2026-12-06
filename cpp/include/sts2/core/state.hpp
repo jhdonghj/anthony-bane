@@ -16,19 +16,21 @@ constexpr int MAX_RELICS        = 16;
 constexpr int MAX_POTIONS       = 10;
 constexpr int MAX_COMBAT_ACTIONS = 112; // 0=EndTurn, 1..60=Play, 61..78=Pot0..2, 79..99=Choice, 100..111=Pot3..4 (Pot5..9 via ACT_EXT_COMBAT_POT_START)
 constexpr int MAX_CHOICE_CANDS  = 48;
-constexpr int NUM_CHOICE_MODES  = 26;   // ChoiceMode 0..25
+constexpr int NUM_CHOICE_MODES  = 32;   // ChoiceMode 0..31
 constexpr int MAX_NIGHTMARE_SLOTS = 8;
 constexpr int MAX_SHOWOFF_SLOTS   = 4;
 constexpr int MAX_ORBS            = 10;
 
 enum TurnStartStage : uint8_t {
-    TS_NONE             = 0,
-    TS_TOOLBOX          = 1,
-    TS_GAMBLING_CHIP    = 2,
-    TS_TOASTY_MITTENS   = 3,
-    TS_TOOLS_OF_TRADE   = 4,
-    TS_AFTER_SIDE_START = 5,
-    TS_AUTO_PREPLAY     = 6,
+    TS_NONE                = 0,
+    TS_TOOLBOX             = 1,
+    TS_GAMBLING_CHIP       = 2,
+    TS_TOASTY_MITTENS      = 3,
+    TS_TOOLS_OF_TRADE      = 4,
+    TS_AFTER_SIDE_START    = 5,
+    TS_AUTO_PREPLAY        = 6,
+    TS_FOREGONE_CONCLUSION = 7,
+    TS_TYRANNY             = 8,
 };
 
 enum CharacterId : uint8_t {
@@ -36,6 +38,7 @@ enum CharacterId : uint8_t {
     CHAR_SILENT      = 1,
     CHAR_FOOL        = 2,
     CHAR_NECROBINDER = 3,
+    CHAR_REGENT      = 4,
 };
 
 // Necrobinder-exclusive combat relic flags (9 official STS2 v0.114.0 Necrobinder relics: NecrobinderRelicPool + PhylacteryUnbound)
@@ -77,6 +80,27 @@ enum FoolTurnFlags : uint8_t {
     FTF_LULLABY_PROCCD = 1u << 0,
     FTF_YAH_PROCCD     = 1u << 1,
     FTF_BATON_PROCCD   = 1u << 2,
+};
+
+// Regent-exclusive combat relic flags (9 official STS2 v0.114.0 Regent relics: RegentRelicPool + DivineDestiny)
+enum RegentRelicFlags : uint16_t {
+    RGRF_NONE             = 0,
+    RGRF_DIVINE_RIGHT     = 1u << 0, // Combat start (AfterRoomEntered): +3 Stars
+    RGRF_DIVINE_DESTINY   = 1u << 1, // Turn 1 AfterSideTurnStart: +7 Stars (TouchOfOrobas starter upgrade)
+    RGRF_FENCING_MANUAL   = 1u << 2, // Turn 1 AfterSideTurnStart: Forge 10
+    RGRF_GALACTIC_DUST    = 1u << 3, // Every 10 Stars spent (persistent): +10 unpowered Block
+    RGRF_LUNAR_PASTRY     = 1u << 4, // End of player turn: +1 Star
+    RGRF_MINI_REGENT      = 1u << 5, // First time spending Stars each turn: +1 Strength
+    RGRF_ORANGE_DOUGH     = 1u << 6, // Turn 1 AfterSideTurnStart: add 2 distinct Colorless cards to Hand
+    RGRF_REGALITE         = 1u << 7, // First time generating a card in combat each turn: +4 unpowered Block
+    RGRF_VITRUVIAN_MINION = 1u << 8, // Minion-tag cards deal 2x attack dmg and grant 2x Block
+};
+
+enum RegentTurnFlags : uint8_t {
+    RTF_NONE              = 0,
+    RTF_MINI_REGENT_USD   = 1u << 0, // MiniRegent triggered this turn
+    RTF_REGALITE_USD      = 1u << 1, // Regalite triggered this turn
+    RTF_PALE_BLUE_DOT_USD = 1u << 2, // PaleBlueDotPower triggered this turn
 };
 
 // Lightweight exact Defect-compatible Orb types (for TheMagician Tarot & future Defect support)
@@ -259,6 +283,12 @@ enum ChoiceMode : uint8_t {
     CHOICE_SCULPTING_STRIKE = 23, // SculptingStrike: pick 1 hand card without local Ethereal -> add Ethereal
     CHOICE_SNAP_RETAIN = 24,      // Snap: pick 1 hand card without Retain -> add Retain
     CHOICE_TRANSFIGURE = 25,      // Transfigure: pick 1 hand card -> combat cost +1 (if non-X) & BaseReplayCount++
+    CHOICE_PUT_HAND_TOP_DRAW = 26,// Regent Glimmer/PhotonCut: pick 1 card in hand -> top of draw pile
+    CHOICE_BEGONE_HAND = 27,      // Regent Begone: pick 1 card in hand -> transform into MinionStrike(+)
+    CHOICE_GUARDS_HAND = 28,      // Regent Guards: multi-select hand (+0xFF Done) -> transform into MinionSacrifice(+)
+    CHOICE_DECISIONS_HAND = 29,   // Regent DecisionsDecisions: pick 1 playable Skill in hand -> auto-play 3x
+    CHOICE_HEIRLOOM_HAND = 30,    // Regent HeirloomHammer: pick 1 Colorless card in hand -> add 1 copy to hand
+    CHOICE_CHARGE_DRAW = 31,      // Regent Charge: pick up to 2 cards from draw pile -> transform into MinionDiveBomb(+)
 };
 
 inline bool is_hand_choice_mode(uint8_t mode) noexcept {
@@ -275,7 +305,12 @@ inline bool is_hand_choice_mode(uint8_t mode) noexcept {
            mode == CHOICE_HERMIT_HAND ||
            mode == CHOICE_SCULPTING_STRIKE ||
            mode == CHOICE_SNAP_RETAIN ||
-           mode == CHOICE_TRANSFIGURE;
+           mode == CHOICE_TRANSFIGURE ||
+           mode == CHOICE_PUT_HAND_TOP_DRAW ||
+           mode == CHOICE_BEGONE_HAND ||
+           mode == CHOICE_GUARDS_HAND ||
+           mode == CHOICE_DECISIONS_HAND ||
+           mode == CHOICE_HEIRLOOM_HAND;
 }
 
 struct CardInstance {
@@ -474,6 +509,7 @@ struct EnemyState {
     uint8_t   intent_type = INTENT_NONE;
     uint8_t   stunned = 0;          // Plow / Shriek / Imbalanced / Ravenous / Burrowed / Flutter stun
     uint8_t   hit_this_turn = 0;    // Skittish first-hit tracker
+    uint8_t   player_atk_hits_turn = 0; // Count of player powered attack hits received this turn (BeatIntoShape)
     uint8_t   phase = 0;            // Test Subject Adaptable respawns (0->1->2)
     uint8_t   revive_timer = 0;     // Decimillipede Reattach / Illusion / TestSubject Respawn
     uint8_t   slot_idx = 0;         // Staggered slot index (KinFollower, Gardener, Myte, Exoskeleton, Wriggler, etc.)
@@ -756,9 +792,11 @@ struct PlayerState {
     uint16_t silent_relic_mask = 0;       // SilentRelicFlags bitmask (9 official Silent combat relics)
     uint16_t fool_relic_mask = 0;         // FoolRelicFlags bitmask (9 official Fool combat relics)
     uint16_t necro_relic_mask = 0;        // NecroRelicFlags bitmask (9 official Necrobinder combat relics)
+    uint16_t regent_relic_mask = 0;       // RegentRelicFlags bitmask (9 official Regent combat relics)
     uint16_t cards_drawn_combat = 0;      // Total cards drawn this combat (Murder: 1 + cards_drawn_combat)
+    uint16_t cards_generated_combat = 0;  // Total cards generated in combat by player (Supermassive)
     uint8_t  shivs_played_turn = 0;       // Shivs played this turn (PhantomBlades first-Shiv bonus)
-    uint8_t  character = CHAR_IRONCLAD;   // Active CharacterId (0=Ironclad, 1=Silent, 2=Fool, 3=Necrobinder)
+    uint8_t  character = CHAR_IRONCLAD;   // Active CharacterId (0=Ironclad, 1=Silent, 2=Fool, 3=Necrobinder, 4=Regent)
     // Necrobinder & Osty combat state (zeroed on non-Necrobinder runs)
     int16_t  osty_hp = 0;                 // Current Osty HP (0 if missing/dead)
     int16_t  osty_max_hp = 0;             // Current Osty Max HP (reset to summon amt on revive!)
@@ -769,6 +807,13 @@ struct PlayerState {
     uint8_t  ethereal_played_combat = 0;  // Ethereal cards finished playing this combat (PullFromBelow / BansheesCry)
     uint8_t  non_initial_draws_turn = 0;  // Cards drawn outside initial hand draw this turn (DeathMarch)
     uint8_t  attacks_started_turn = 0;    // Attack cards started this turn (LethalityPower first-attack check)
+    // Regent combat state (zeroed on non-Regent runs)
+    uint8_t  galactic_dust_ctr = 0;       // GalacticDust persistent Stars-spent counter (0..9)
+    uint8_t  regent_turn_flags = 0;       // RegentTurnFlags (MiniRegent / Regalite / PaleBlueDot per-turn used)
+    uint8_t  stars_gained_turn = 0;       // Stars gained this player turn (Radiate hit count)
+    uint8_t  orbit_energy_spent = 0;      // Energy spent on cards since OrbitPower (triggers every 4)
+    uint8_t  monologue_str_applied = 0;   // Temporary Strength added by MonologuePower this turn
+    uint8_t  void_form_used_turn = 0;     // Manual cards played this turn while VoidFormPower is active
     // Fool combat state (zeroed on non-Fool runs)
     uint8_t  arrow_slots_total = 0;       // Total arrow slots (1 for Fool, +1 per Quiver)
     uint8_t  arrow_slots_avail = 0;       // Available (Retrieved) arrow slots
@@ -846,6 +891,8 @@ struct ChoiceState {
     int8_t  pending_eff_paid = 0;
     int16_t pending_afterimage = 0;
     int16_t pending_serpent = 0;
+    int16_t pending_monologue = 0;
+    uint8_t pending_stars_spent = 0;
     uint16_t pending_play_ordinal = 0;
     uint8_t pending_stretch_tracked = 0;
     uint8_t pending_encore_tracked = 0;
@@ -885,6 +932,7 @@ struct CombatState {
     int16_t     enemy_total_max_hp = 0;
     uint16_t    next_sort_key = 100;
     uint16_t    hand_of_greed_gold = 0; // Fatal gold earned via Hand of Greed in combat
+    uint16_t    royalties_gold = 0;     // Extra combat-victory gold earned via RoyaltiesPower
     float       start_potion_value = 0.0f; // Recorded at combat init/equip for Terminal-Only Belt-Delta reward!
     Rng         shuffle_rng;
     Rng         combat_rng;
@@ -958,7 +1006,8 @@ inline void clone_determinized(const CombatState& src, CombatState& dst, uint64_
     const int n = static_cast<int>(draw.count);
     if (n > 1) {
         if (dst.choice.mode == CHOICE_DROPLET_PRECOG || dst.choice.mode == CHOICE_LOCKED_IN ||
-            dst.choice.mode == CHOICE_CLEANSE || dst.choice.mode == CHOICE_SEANCE) {
+            dst.choice.mode == CHOICE_CLEANSE || dst.choice.mode == CHOICE_SEANCE ||
+            dst.choice.mode == CHOICE_CHARGE_DRAW) {
             uint8_t order[MAX_PILE];
             uint8_t inv_perm[MAX_PILE];
             for (int i = 0; i < n; ++i) order[i] = static_cast<uint8_t>(i);

@@ -24,6 +24,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#ifdef SYNCHRONIZE
+#undef SYNCHRONIZE
+#endif
 #endif
 
 namespace sts2 {

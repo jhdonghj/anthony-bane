@@ -57,7 +57,8 @@ inline void run_clone_determinized_strict_v3(const RunState& src, RunState& dst,
         const int n = static_cast<int>(draw.count);
         if (n > 1) {
             if (dst.combat.choice.mode == CHOICE_DROPLET_PRECOG || dst.combat.choice.mode == CHOICE_LOCKED_IN ||
-                dst.combat.choice.mode == CHOICE_CLEANSE || dst.combat.choice.mode == CHOICE_SEANCE) {
+                dst.combat.choice.mode == CHOICE_CLEANSE || dst.combat.choice.mode == CHOICE_SEANCE ||
+                dst.combat.choice.mode == CHOICE_CHARGE_DRAW) {
                 uint8_t order[MAX_PILE];
                 uint8_t inv_perm[MAX_PILE];
                 for (int i = 0; i < n; ++i) order[i] = static_cast<uint8_t>(i);
@@ -392,6 +393,19 @@ inline uint64_t hash_combat_state_full(const RunState& r) noexcept {
             hash_combine(h, hash_card_canonical(p.nightmare_slots[ni].card) ^ (static_cast<uint64_t>(p.nightmare_slots[ni].copies) << 56));
         }
     }
+    if (p.character == CHAR_REGENT) {
+        const uint64_t preg =
+            static_cast<uint64_t>(p.regent_relic_mask) |
+            (static_cast<uint64_t>(p.stars) << 16) |
+            (static_cast<uint64_t>(p.stars_gained_turn) << 24) |
+            (static_cast<uint64_t>(p.galactic_dust_ctr) << 32) |
+            (static_cast<uint64_t>(p.regent_turn_flags) << 40) |
+            (static_cast<uint64_t>(p.orbit_energy_spent) << 48) |
+            (static_cast<uint64_t>(p.void_form_used_turn) << 56);
+        hash_combine(h, preg);
+        hash_combine(h, static_cast<uint64_t>(p.cards_generated_combat) |
+                        (static_cast<uint64_t>(static_cast<uint16_t>(p.monologue_str_applied)) << 16));
+    }
     if (p.character == CHAR_FOOL || p.arrow_slots_total > 0 || p.orb_slot_count > 0 || p.showoff_count > 0) {
         // At normal decision points (CHOICE_NONE), only melody presence (wah>0, cho>0, ki>0) affects future plays;
         // omit raw first_*_ordinal so transposed melody orders merge cleanly in the TT!
@@ -531,6 +545,19 @@ inline uint64_t hash_lethal_state(const CombatState& s) noexcept {
         for (int ni = 0; ni < p.nightmare_count && ni < MAX_NIGHTMARE_SLOTS; ++ni) {
             hash_combine(h, hash_card_canonical(p.nightmare_slots[ni].card) ^ (static_cast<uint64_t>(p.nightmare_slots[ni].copies) << 56));
         }
+    }
+    if (p.character == CHAR_REGENT) {
+        const uint64_t preg =
+            static_cast<uint64_t>(p.regent_relic_mask) |
+            (static_cast<uint64_t>(p.stars) << 16) |
+            (static_cast<uint64_t>(p.stars_gained_turn) << 24) |
+            (static_cast<uint64_t>(p.galactic_dust_ctr) << 32) |
+            (static_cast<uint64_t>(p.regent_turn_flags) << 40) |
+            (static_cast<uint64_t>(p.orbit_energy_spent) << 48) |
+            (static_cast<uint64_t>(p.void_form_used_turn) << 56);
+        hash_combine(h, preg);
+        hash_combine(h, static_cast<uint64_t>(p.cards_generated_combat) |
+                        (static_cast<uint64_t>(static_cast<uint16_t>(p.monologue_str_applied)) << 16));
     }
     if (p.character == CHAR_FOOL || p.arrow_slots_total > 0 || p.orb_slot_count > 0 || p.showoff_count > 0) {
         // At normal decision points (CHOICE_NONE), only melody presence (wah>0, cho>0, ki>0) affects future plays;

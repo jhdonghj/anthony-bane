@@ -7,7 +7,7 @@ namespace sts2::search {
 
 inline sts2::FastThreadPool& get_search_v3_pool() {
 #ifdef _WIN32
-    static sts2::FastThreadPool pool(24);
+    static sts2::FastThreadPool pool(16);
 #else
     static sts2::FastThreadPool pool(32);
 #endif
@@ -150,6 +150,9 @@ struct LoopSigV3 {
     uint8_t  valid = 0;
     uint8_t  round_num = 0;
     int8_t   energy = 0;
+    uint8_t  stars = 0;
+    uint8_t  void_form_used_turn = 0;
+    uint8_t  regent_turn_flags = 0;
     uint8_t  potions_used = 0;
     uint8_t  exhaust_count = 0;
     uint8_t  juggling_attacks = 0;
@@ -243,6 +246,9 @@ inline LoopSigV3 make_loop_sig(const RunState& r) noexcept {
         sig.piles_hash = hash_loop_piles(cs);
         sig.round_num = cs.round_num;
         sig.energy = p.energy;
+        sig.stars = p.stars;
+        sig.void_form_used_turn = p.void_form_used_turn;
+        sig.regent_turn_flags = p.regent_turn_flags;
         sig.potions_used = p.potions_used_combat;
         sig.exhaust_count = p.exhaust.count;
         sig.juggling_attacks = p.juggling_attacks;
@@ -316,6 +322,9 @@ inline bool is_verified_productive_loop(
     if (cur.juggling_attacks != prev.juggling_attacks && cur_cbt.player.powers.get(PowerId::JUGGLING_POWER) > 0) return false;
     if (cur.piles_hash != prev.piles_hash) return false;
     if (cur.energy < prev.energy || cur.hp < prev.hp || cur.block < prev.block) return false;
+    if (cur.stars < prev.stars) return false;                           // Never spend net Stars in a claimed infinite loop!
+    if (cur.regent_turn_flags != prev.regent_turn_flags) return false; // Never trigger once-per-turn Regent relic/turn flags!
+    if (cur.void_form_used_turn != prev.void_form_used_turn && cur_cbt.player.powers.get(PowerId::VOID_FORM_POWER) > 0) return false; // Never consume finite VoidForm free-card charges!
     if (cur.player_str < prev.player_str) return false;
     for (int k = 0; k < LOOP_NUM_CONSUMABLE_BUFFS; ++k) {
         if (cur.consumable_buffs[k] < prev.consumable_buffs[k]) return false; // Never consumed ANY 1-shot buff!
@@ -454,6 +463,7 @@ struct WorldTreeV3 {
                pa.potions_used_combat == pb.potions_used_combat &&
                pa.hp == pb.hp && pa.max_hp == pb.max_hp &&
                pa.block == pb.block && pa.energy == pb.energy &&
+               pa.stars == pb.stars && pa.void_form_used_turn == pb.void_form_used_turn &&
                pa.hand.count == pb.hand.count &&
                pa.draw.count == pb.draw.count &&
                pa.discard.count == pb.discard.count &&
@@ -613,7 +623,7 @@ struct SearchVecEnvV3 {
     std::vector<FailedCombatSnapV3> failed_combats;
     uint8_t enable_fail_harvest = 0;
     uint8_t ascension = 10;
-    uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed(IC+Sil), 3=Fool, 4=MixedAll(4-char), 5=Necrobinder
+    uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed(IC+Sil), 3=Fool, 4=MixedAll(5-char), 5=Necrobinder, 6=Regent
 
     // Search engine state
     SearchConfigV3 scfg;

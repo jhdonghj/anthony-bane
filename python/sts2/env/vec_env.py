@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import os
 import platform
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -120,8 +121,30 @@ def bind_e2e_v3_api(lib: ctypes.CDLL) -> None:
 
 
 
+def _register_win_dll_dirs(lib_path: str) -> None:
+    if platform.system() != "Windows" or not hasattr(os, "add_dll_directory"):
+        return
+    dirs: list[Path] = [Path(lib_path).resolve().parent]
+    gxx = shutil.which("g++")
+    if gxx:
+        dirs.append(Path(gxx).resolve().parent)
+    for cand in (Path(r"C:\mingw64\bin"), Path(r"C:\msys64\mingw64\bin")):
+        if cand.is_dir():
+            dirs.append(cand)
+    seen: set[str] = set()
+    for d in dirs:
+        s = str(d)
+        if s not in seen and d.is_dir():
+            seen.add(s)
+            try:
+                os.add_dll_directory(s)
+            except OSError:
+                pass
+
+
 def load_e2e_v3_lib(root: str | Path | None = None, lib_path: str | None = None) -> ctypes.CDLL:
     path = lib_path or default_env_lib_path(root)
+    _register_win_dll_dirs(path)
     lib = ctypes.CDLL(path)
     bind_e2e_v3_api(lib)
     return lib
@@ -134,6 +157,7 @@ CHARACTER_MODE_MAP: dict[str, int] = {
     "fool": 3,
     "mixed_all": 4,
     "necrobinder": 5,
+    "regent": 6,
 }
 
 CHARACTER_MEMBER_SETS: dict[str, frozenset[str]] = {
@@ -142,7 +166,8 @@ CHARACTER_MEMBER_SETS: dict[str, frozenset[str]] = {
     "mixed": frozenset({"ironclad", "silent"}),
     "fool": frozenset({"fool"}),
     "necrobinder": frozenset({"necrobinder"}),
-    "mixed_all": frozenset({"ironclad", "silent", "fool", "necrobinder"}),
+    "regent": frozenset({"regent"}),
+    "mixed_all": frozenset({"ironclad", "silent", "fool", "necrobinder", "regent"}),
 }
 
 
