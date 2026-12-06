@@ -1,10 +1,10 @@
 # Anthony's Bane — Slay the Spire 2 RL AI (E2E v3.1)
 
-An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack for **Slay the Spire 2 (`v0.114.0`, Ascension 10, Strict No-S/L)** supporting **Ironclad**, **The Silent**, and **The Fool**.
+An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack for **Slay the Spire 2 (`v0.114.0`, Ascension 10, Strict No-S/L)** supporting **Ironclad**, **The Silent**, **The Fool**, and **The Necrobinder**.
 
 ## Highlights
 
-- **High-Fidelity C++20 Simulator (`cpp/`)**: Modular combat, macro run engine, map/shop/event/relic/potion/power simulation for Ironclad, Silent & Fool, zero external dependencies, built with `-O3`.
+- **High-Fidelity C++20 Simulator (`cpp/`)**: Modular combat, macro run engine, map/shop/event/relic/potion/power simulation for Ironclad, Silent, Fool & Necrobinder, zero external dependencies, built with `-O3`.
 - **Entity Transformer Architecture (`python/sts2/model/`)**: Unified E2E v3.1 entity-token Transformer (`v3_d384` / `v3_d256` / `v3_d512`) covering both combat and macro decisions, with asymmetric privileged critic (`V_win`, two-hot `V_mile` & `V_combat`, `aux_hp`).
 - **Distributed WSD PPO + Multi-Group Card-Pool Banning (`python/sts2/train/`)**:
   - Multi-worker DDP PPO with `HybridMuonAdamW`, BF16, `torch.compile`, CUDA Graph rollout acceleration, Triton fused dual-timescale GAE, WSD cosine cooldown scheduler (`--schedule-mode wsd`), gated SpireNet-style dense reward shaping (`--dense-reward-shaping`, `--dense-reward-unlock-wr`), two-ring FIFO failure-balanced combat-practice curriculum, EMA evaluation (`--eval-ema`), and 1-turn lethal-assisted critic training (`--lethal-assist-prob`).
@@ -18,7 +18,8 @@ An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack fo
 | :--- | :--- | :--- | :--- |
 | **Ironclad** | `82.5%` (sim, 2,048 unseen seeds) | — | **80.00%** (`99.72%` lockstep parity) |
 | **The Silent** | **`90.82%`** (sim, **8,192 unseen seeds**, `7440/8192`) | **`92.77%`** (`1900/2048`, `+1.32 pp`, `p=0.0136`) | **89.00%** (prior `v3.1.1` ckpt; `v3.1.2` upgraded) |
-| **The Fool** | **`73.80%`** (sim, **4,096 unseen seeds**, `3023/4096`) | — | Simulator-verified (`v3.1.1` Multi-Ban R1) |
+| **The Fool** | **`73.80%`** (sim, **4,096 unseen seeds**, `3023/4096`) | — | **75.00%** (`75/100`, `v3.1` ckpt; `v3.1.1` upgraded) |
+| **The Necrobinder** | **`84.99%`** (sim, **4,096 unseen seeds**, `3481/4096`) | — | **84.00%** (`84/100`, Act 3+ `90.0%`, `99.30%` lockstep parity) |
 
 ---
 
@@ -30,20 +31,20 @@ An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack fo
 ├── cpp/
 │   ├── include/sts2/
 │   │   ├── core/                 # Types, IDs, RNG, state structs
-│   │   ├── sim/                  # Ironclad / Silent / Fool cards, relics, potions, powers, combat & macro engines
+│   │   ├── sim/                  # Ironclad / Silent / Fool / Necrobinder cards, relics, potions, powers, combat & macro engines
 │   │   ├── obs/                  # Unified E2E v3.1 observation encoding & action candidate generation
 │   │   ├── env/                  # Vectorized full-run + two-ring combat-practice environment & multi-group card ban
 │   │   ├── search/               # Batched PIMC-DAG-MCTS hybrid planner & meta-preserving 1-turn lethal solver
 │   │   └── infer/                # Standalone C++20 STSN v25 neural inference (FP32 / Hybrid INT8)
 │   ├── src/                      # C API entry points (env_c_api, search_c_api, infer_c_api)
-│   └── tests/                    # C++ unit & regression test suite (7 test binaries)
+│   └── tests/                    # C++ unit & regression test suite (8 test binaries)
 ├── python/sts2/
 │   ├── env/                      # ctypes wrappers for vectorized env & batched search
 │   ├── model/                    # E2Ev3EntityTransformer, layers, presets, STSN v25 .bin exporter
 │   ├── train/                    # DDP PPO, WSD scheduler, Muon optimizer, GAE, CUDA Graph rollout accel
 │   └── eval/                     # Deterministic eval, search eval, autopsy, micro-benchmark
 ├── scripts/
-│   ├── launch_ppo_ddp.sh         # Unified torchrun DDP launcher for WSD PPO (ironclad/silent/fool/mixed/mixed_all)
+│   ├── launch_ppo_ddp.sh         # Unified torchrun DDP launcher for WSD PPO (ironclad/silent/fool/necrobinder/mixed/mixed_all)
 │   ├── launch_multiban_ddp.sh    # Multi-group card-pool banning iterative fine-tuning launcher
 │   ├── select_best_ckpt.py       # Unbiased multi-seed checkpoint selector with Wilson 95% CI
 │   └── ablate_mcts.py            # Paired multi-seed MCTS / lethal ablation harness
@@ -61,7 +62,7 @@ An end-to-end reinforcement learning, hybrid search, and live Steam MOD stack fo
 # Build libsts2_env, libsts2_search, libsts2_infer (portable AVX2+FMA)
 make -j8 ARCH_FLAGS="-mavx2 -mfma" all
 
-# Run all 7 C++ unit & mechanics regression test suites
+# Run all 8 C++ unit & mechanics regression test suites
 make -j8 ARCH_FLAGS="-mavx2 -mfma" test
 
 # Run Python integration & parity tests (requires PyTorch + NumPy)
@@ -73,8 +74,8 @@ make test-py
 All launch scripts use standard `torchrun` and can be configured via `NNODES`, `NPROC_PER_NODE`, `NODE_RANK`, `MASTER_ADDR`, and `MASTER_PORT`:
 
 ```bash
-# Base WSD PPO (ironclad | silent | fool | mixed | mixed_all)
-NPROC_PER_NODE=8 bash scripts/launch_ppo_ddp.sh logs/silent_v31_wsd silent
+# Base WSD PPO (ironclad | silent | fool | necrobinder | mixed | mixed_all)
+NPROC_PER_NODE=8 bash scripts/launch_ppo_ddp.sh logs/necro_v31_wsd necrobinder
 
 # Iterative Multi-Group Card-Pool Banning fine-tuning from a converged checkpoint
 NPROC_PER_NODE=8 bash scripts/launch_multiban_ddp.sh logs/silent_multiban silent logs/silent_v31_wsd/latest.pt
@@ -89,6 +90,7 @@ Pretrained native STSN v25 `.bin` weights (EMA) are published in [GitHub Release
 | **Ironclad** | A10 | **80.00%** real-game (`82.5%` sim) | STSN v25 (`.bin`, `v3_d384` EMA) | `ironclad_a10_e2e_v31_stsn25.bin` | [`v3.1-ironclad-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-ironclad-a10) |
 | **The Silent** | A10 | **`90.82%`** (8,192 sim) / **`92.77%`** MCTS | STSN v25 (`.bin`, `v3_d384` EMA) | `silent_a10_e2e_v31_stsn25.bin` | [`v3.1.2-silent-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.2-silent-a10) |
 | **The Fool** | A10 | **`73.80%`** (4,096 sim) | STSN v25 (`.bin`, `v3_d384` EMA) | `fool_a10_e2e_v31_stsn25.bin` | [`v3.1.1-fool-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.1-fool-a10) |
+| **The Necrobinder** | A10 | **`84.00%`** real-game (`84.99%`, 4,096 sim) | STSN v25 (`.bin`, `v3_d384` EMA) | `necrobinder_a10_e2e_v31_stsn25.bin` | [`v3.1-necrobinder-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-necrobinder-a10) |
 
 To export a PyTorch `.pt` checkpoint (EMA by default) to STSN v25 `.bin`:
 
@@ -107,6 +109,7 @@ python mod\deploy\deploy_mod.py `
     --bin checkpoints\ironclad_a10_e2e_v31_stsn25.bin `
     --silent-bin checkpoints\silent_a10_e2e_v31_stsn25.bin `
     --fool-bin checkpoints\fool_a10_e2e_v31_stsn25.bin `
+    --necro-bin checkpoints\necrobinder_a10_e2e_v31_stsn25.bin `
     --game-dir "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64" `
     --mod-dir  "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\mods\Sts2CombatAI"
 ```

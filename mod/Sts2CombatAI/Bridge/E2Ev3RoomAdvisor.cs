@@ -1442,7 +1442,25 @@ public static unsafe partial class E2Ev3ModAdvisor
             }
             else if (rew.GetType().Name == "CardRemovalReward")
             {
-                ranked.Add(new RankedOption(E2Ev3Loc.T("打开删牌奖励", "Open Card Removal"), 38f, 0.78f, EnvActId: 1003, Reward: rew));
+                LiveRunSyncState rRem = default;
+                FillRunBase(s, me, ref rRem, 9);
+                rRem.deck_sel_purpose = 12; // DSEL_REMOVE_OPT (ForbiddenGrimoire skippable removal)
+                rRem.deck_sel_remaining = 1;
+                SyncLiveRun(_rsPtr, s, me, ref rRem, IntPtr.Zero, IntPtr.Zero);
+                e2e_v2_eval_run_state(_rsPtr, _net, out int bestRemAct, out _, out int ncRem, _candActs, _candSem, _candProbs, _candLogits, out float vwRem, out _, out _);
+                vWinOut = vwRem;
+                bool wantRem = bestRemAct != 412;
+                float bestRemL = -1e9f, skipRemL = -1e9f;
+                for (int k = 0; k < Math.Min(ncRem, 64); k++)
+                {
+                    if (_candActs[k] == 412) skipRemL = _candLogits[k];
+                    else if (_candActs[k] >= 200 && _candActs[k] <= 259 && _candLogits[k] > bestRemL) bestRemL = _candLogits[k];
+                }
+                float remDelta = (bestRemL > -1e8f && skipRemL > -1e8f) ? (bestRemL - skipRemL) : 0f;
+                string remLbl = wantRem
+                    ? E2Ev3Loc.T("打开删牌奖励", "Open Card Removal")
+                    : E2Ev3Loc.T("跳过删牌奖励", "Skip Card Removal");
+                ranked.Add(new RankedOption($"{remLbl} (Δ={remDelta:+0.00;-0.00})", wantRem ? 38f + remDelta : -10f, wantRem ? 0.78f : 0.1f, EnvActId: wantRem ? 1003 : 412, IsSkipOrDone: !wantRem, Reward: rew));
             }
             else if (rew is PotionReward pr && pr.Potion != null)
             {
