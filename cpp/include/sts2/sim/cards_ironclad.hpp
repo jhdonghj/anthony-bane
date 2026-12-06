@@ -6,6 +6,7 @@
 #include "sts2/sim/cards_silent.hpp"
 #include "sts2/sim/cards_fool.hpp"
 #include "sts2/sim/cards_necrobinder.hpp"
+#include "sts2/sim/cards_regent.hpp"
 
 namespace sts2 {
 
@@ -176,6 +177,8 @@ enum CardMetaFlags : uint32_t {
     CMF_OSTY_ATTACK     = 1u << 18, // Necrobinder OstyAttack tag (FromOsty damage, Squeeze count)
     CMF_UPG_COST2       = 1u << 19, // Upgrade reduces cost by 2 (BansheesCry 9 -> 7)
     CMF_ETERNAL         = 1u << 20, // Eternal keyword (cannot be removed/transformed from master deck)
+    CMF_XSTAR           = 1u << 21, // Regent X-star cost (Stardust: spends all current Stars, ChemicalX +2)
+    CMF_MINION          = 1u << 22, // Regent Minion tag (MinionStrike/MinionDiveBomb/MinionSacrifice; VitruvianMinion 2x)
 };
 
 struct CardMeta {
@@ -189,6 +192,7 @@ struct CardMeta {
     int16_t    upg_blk;
     int16_t    base_magic;
     int16_t    upg_magic;
+    int8_t     star_cost = 0; // Canonical Star cost (0 = no Star cost; >0 = required Stars; Stardust uses CMF_XSTAR)
 };
 
 inline CardMeta get_card_meta(CardId id) noexcept {
@@ -388,13 +392,13 @@ inline CardMeta get_card_meta(CardId id) noexcept {
         case CardId::BRIGHTEST_FLAME:    return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 2, 2,   0, 0,   2, 3}; // dmg=maxHpLoss, magic=energy&draw
         case CardId::FORBIDDEN_GRIMOIRE: return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1 | CMF_ETERNAL,              0, 0,   0, 0,   1, 1};
         case CardId::MAUL:               return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 5, 6,   2, 2,   2, 3}; // blk=hits, magic=increase
-        case CardId::METEOR_SHOWER:      return {0, CT_ATTACK, TT_ALL_ENEMY, CMF_NONE,                                14, 21,  0, 0,   2, 2};
+        case CardId::METEOR_SHOWER:      return {0, CT_ATTACK, TT_ALL_ENEMY, CMF_NONE,                                14, 21,  0, 0,   2, 2, 2};
         case CardId::NEOWS_FURY:         return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_EXHAUST,                             10, 14,  0, 0,   2, 3};
         case CardId::PROTECTOR:          return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_UPG_COST1 | CMF_OSTY_ATTACK,         10, 15,  0, 0,   0, 0};
         case CardId::QUADCAST:           return {1, CT_SKILL,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   4, 4};
         case CardId::RELAX:              return {3, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,  16, 18,  2, 3};
         case CardId::SUPPRESS:           return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_INNATE,                              11, 17,  0, 0,   3, 5};
-        case CardId::THE_SEALED_THRONE:  return {1, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::THE_SEALED_THRONE:  return {1, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1, 3};
         case CardId::WHISTLE:            return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_EXHAUST,                             33, 44,  0, 0,   0, 0};
         case CardId::WISH:               return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_RETAIN,             0, 0,   0, 0,   0, 0};
         case CardId::WRAITH_FORM:        return {3, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
@@ -737,6 +741,105 @@ inline CardMeta get_card_meta(CardId id) noexcept {
         case CardId::SLEIGHT_OF_FLESH:   return {2, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   9,13};
         case CardId::SPIRIT_OF_ASH:      return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   4, 5};
 
+        // ====================================================================
+        // REGENT CARDS (STS2 v0.114.0 — 86 SP + 4 Tokens; METEOR_SHOWER/THE_SEALED_THRONE/DEBRIS above)
+        // ====================================================================
+        // Regent Basic (4) & Tokens (4)
+        case CardId::STRIKE_REGENT:      return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                               6, 9,   0, 0,   0, 0};
+        case CardId::DEFEND_REGENT:      return {1, CT_SKILL,  TT_SELF,      CMF_DEFEND,                               0, 0,   5, 8,   0, 0};
+        case CardId::FALLING_STAR:       return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 8,12,   0, 0,   1, 1, 2};
+        case CardId::VENERATE:           return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::SOVEREIGN_BLADE:    return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_RETAIN | CMF_UPG_COST1,              10,10,   0, 0,   1, 1};
+        case CardId::MINION_STRIKE:      return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE | CMF_MINION | CMF_EXHAUST,    6, 9,   0, 0,   1, 1};
+        case CardId::MINION_DIVE_BOMB:   return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_MINION | CMF_EXHAUST,                11,13,   0, 0,   0, 0};
+        case CardId::MINION_SACRIFICE:   return {0, CT_SKILL,  TT_SELF,      CMF_MINION | CMF_EXHAUST,                 0, 0,   7,10,   0, 0};
+
+        // Regent Attacks (29 draftable: 9 Common, 11 Uncommon, 9 Rare)
+        case CardId::ASTRAL_PULSE:       return {0, CT_ATTACK, TT_ALL_ENEMY, CMF_NONE,                                 6, 8,   0, 0,   2, 2, 3};
+        case CardId::BEAT_INTO_SHAPE:    return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 5, 7,   0, 0,   5, 7};
+        case CardId::BOMBARDMENT:        return {3, CT_ATTACK, TT_ANY_ENEMY, CMF_EXHAUST,                             18,24,   0, 0,   0, 0};
+        case CardId::CELESTIAL_MIGHT:    return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 6, 6,   0, 0,   3, 4};
+        case CardId::COLLISION_COURSE:   return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                10,14,   0, 0,   1, 1};
+        case CardId::COMET:              return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                33,44,   0, 0,   3, 3, 5};
+        case CardId::CRASH_LANDING:      return {1, CT_ATTACK, TT_ALL_ENEMY, CMF_NONE,                                21,26,   0, 0,   0, 0};
+        case CardId::CRESCENT_SPEAR:     return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 8, 8,   0, 0,   2, 3, 1};
+        case CardId::CRUSH_UNDER:        return {1, CT_ATTACK, TT_ALL_ENEMY, CMF_NONE,                                 8, 9,   0, 0,   1, 2};
+        case CardId::DEVASTATE:          return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                35,45,   0, 0,   0, 0, 4};
+        case CardId::DYING_STAR:         return {1, CT_ATTACK, TT_ALL_ENEMY, CMF_ETHEREAL,                             9,11,   0, 0,   9,11, 3};
+        case CardId::GAMMA_BLAST:        return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                13,18,   0, 0,   2, 2, 3};
+        case CardId::GUIDING_STAR:       return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                12,13,   0, 0,   2, 3, 1};
+        case CardId::HEAVENLY_DRILL:     return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_XCOST,                                8,10,   0, 0,   4, 4};
+        case CardId::HEGEMONY:           return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                15,18,   0, 0,   2, 3};
+        case CardId::HEIRLOOM_HAMMER:    return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                20,25,   0, 0,   1, 1};
+        case CardId::KINGLY_KICK:        return {4, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                27,35,   0, 0,   1, 1};
+        case CardId::KINGLY_PUNCH:       return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 8,10,   0, 0,   4, 6};
+        case CardId::KNOCKOUT_BLOW:      return {3, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                30,38,   0, 0,   5, 5};
+        case CardId::LUNAR_BLAST:        return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 4, 5,   0, 0,   0, 0};
+        case CardId::MAKE_IT_SO:         return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 6, 9,   0, 0,   3, 3};
+        case CardId::PHOTON_CUT:         return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                10,13,   0, 0,   1, 2};
+        case CardId::RADIATE:            return {0, CT_ATTACK, TT_ALL_ENEMY, CMF_NONE,                                 3, 4,   0, 0,   0, 0};
+        case CardId::SEVEN_STARS:        return {2, CT_ATTACK, TT_ALL_ENEMY, CMF_UPG_COST1,                            7, 7,   0, 0,   7, 7, 7};
+        case CardId::SHINING_STRIKE:     return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                               8,11,   0, 0,   2, 2};
+        case CardId::SOLAR_STRIKE:       return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                               9,10,   0, 0,   1, 2};
+        case CardId::STARDUST:           return {0, CT_ATTACK, TT_RANDOM,    CMF_XSTAR,                                5, 7,   0, 0,   0, 0};
+        case CardId::SUPERMASSIVE:       return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 5, 5,   0, 0,   3, 4};
+        case CardId::WROUGHT_IN_WAR:     return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 7, 9,   0, 0,   7, 9};
+
+        // Regent Skills (34 draftable: 11 Common, 16 Uncommon, 7 Rare)
+        case CardId::ALIGNMENT:          return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3, 2};
+        case CardId::BEGONE:             return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 1};
+        case CardId::BIG_BANG:           return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_INNATE,             0, 0,   0, 0,   5, 5};
+        case CardId::BULWARK:            return {2, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,  12,15,  10,13};
+        case CardId::BUNDLE_OF_JOY:      return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   3, 4};
+        case CardId::CHARGE:             return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 2};
+        case CardId::CLOAK_OF_STARS:     return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   7,10,   0, 0, 1};
+        case CardId::CONQUEROR:          return {1, CT_SKILL,  TT_ANY_ENEMY, CMF_NONE,                                 0, 0,   0, 0,   3, 5};
+        case CardId::CONVERGENCE:        return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::COSMIC_INDIFFERENCE:return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   6, 9,   1, 1};
+        case CardId::DECISIONS_DECISIONS:return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   3, 5, 6};
+        case CardId::FOREGONE_CONCLUSION:return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::GATHER_LIGHT:       return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   8,11,   1, 1};
+        case CardId::GLIMMER:            return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   3, 4};
+        case CardId::GLITTERSTREAM:      return {2, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,  11,13,   5, 7};
+        case CardId::GLOW:               return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::GUARDS:             return {2, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   0, 0};
+        case CardId::HIDDEN_CACHE:       return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   3, 4};
+        case CardId::I_AM_INVINCIBLE:    return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,  10,13,   0, 0};
+        case CardId::KNOW_THY_PLACE:     return {0, CT_SKILL,  TT_ANY_ENEMY, CMF_EXHAUST | CMF_UPG_NO_EXHAUST,         0, 0,   0, 0,   1, 1};
+        case CardId::MANIFEST_AUTHORITY: return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   7, 8,   1, 1};
+        case CardId::MONOLOGUE:          return {0, CT_SKILL,  TT_SELF,      CMF_UPG_RETAIN,                           0, 0,   0, 0,   1, 1};
+        case CardId::PARTICLE_WALL:      return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   9,12,   0, 0, 2};
+        case CardId::PATTER:             return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   8,10,   2, 3};
+        case CardId::PROPHESIZE:         return {2, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   6, 9};
+        case CardId::QUASAR:             return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   3, 3, 2};
+        case CardId::REFINE_BLADE:       return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   8,12};
+        case CardId::REFLECT:            return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,  15,20,   1, 1, 3};
+        case CardId::RESONANCE:          return {1, CT_SKILL,  TT_ALL_ENEMY, CMF_NONE,                                 0, 0,   0, 0,   1, 2, 2};
+        case CardId::ROYAL_GAMBLE:       return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_RETAIN,             0, 0,   0, 0,   9, 9, 5};
+        case CardId::SPOILS_OF_BATTLE:   return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   6, 9};
+        case CardId::SUMMON_FORTH:       return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   8,11};
+        case CardId::TERRAFORMING:       return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   7,10};
+        case CardId::THE_SMITH:          return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,  30,40, 4};
+
+        // Regent Powers (17 draftable: 8 Uncommon, 9 Rare)
+        case CardId::ARSENAL:            return {1, CT_POWER,  TT_SELF,      CMF_UPG_INNATE,                           0, 0,   0, 0,   1, 1};
+        case CardId::BLACK_HOLE:         return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   3, 4};
+        case CardId::CHILD_OF_THE_STARS: return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::FURNACE:            return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   5, 7};
+        case CardId::GENESIS:            return {2, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::MONARCHS_GAZE:      return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::NEUTRON_AEGIS:      return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   8,11, 5};
+        case CardId::ORBIT:              return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::PALE_BLUE_DOT:      return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::PARRY:              return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,  10,14};
+        case CardId::PILLAR_OF_CREATION: return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::ROYALTIES:          return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,  30,40};
+        case CardId::SEEKING_EDGE:       return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   7,11};
+        case CardId::SPECTRUM_SHIFT:     return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::SWORD_SAGE:         return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::TYRANNY:            return {1, CT_POWER,  TT_SELF,      CMF_UPG_INNATE,                           0, 0,   0, 0,   1, 1};
+        case CardId::VOID_FORM:          return {3, CT_POWER,  TT_SELF,      CMF_ETHEREAL | CMF_UPG_NO_ETHEREAL,       0, 0,   0, 0,   2, 2};
+
         default:                       return {1, CT_SKILL,  TT_SELF,      CMF_NONE,   0, 0,   0, 0,   0, 0};
             }
         };
@@ -925,6 +1028,36 @@ inline bool is_ironclad_supported_card(CardId id) noexcept {
     return (idx > 0 && idx <= NUM_CARDS) && (kSupported[idx] != 0);
 }
 
+inline bool is_minion_card(CardId id) noexcept {
+    return (get_card_meta(id).meta_flags & CMF_MINION) != 0;
+}
+
+inline bool is_regent_supported_card(CardId id) noexcept {
+    static const std::array<uint8_t, NUM_CARDS + 1> kSupported = []() {
+        std::array<uint8_t, NUM_CARDS + 1> tbl{};
+        auto mark = [&](CardId cid) {
+            const uint16_t idx = static_cast<uint16_t>(cid);
+            if (idx > 0 && idx <= NUM_CARDS) tbl[idx] = 1;
+        };
+        for (CardId cid : kAllRegentCards) mark(cid);
+        mark(CardId::SOVEREIGN_BLADE);
+        mark(CardId::MINION_STRIKE);
+        mark(CardId::MINION_DIVE_BOMB);
+        mark(CardId::MINION_SACRIFICE);
+        mark(CardId::DEBRIS);
+        for (CardId cid : kAllNeutralCards) mark(cid);
+        mark(CardId::MAD_SCIENCE);
+        mark(CardId::DOWSING);
+        mark(CardId::SPOILS_MAP);
+        mark(CardId::BYRDONIS_EGG);
+        mark(CardId::LANTERN_KEY);
+        tbl[static_cast<uint16_t>(CardId::SPLASH)] = 0;
+        return tbl;
+    }();
+    const uint16_t idx = static_cast<uint16_t>(id);
+    return (idx > 0 && idx <= NUM_CARDS) && (kSupported[idx] != 0);
+}
+
 inline bool is_rare_card(CardId id) noexcept {
     switch (id) {
         // 25 Ironclad Rares
@@ -945,7 +1078,7 @@ inline bool is_rare_card(CardId id) noexcept {
         case CardId::THE_GAMBIT:
             return true;
         default:
-            return is_silent_rare_card(id) || is_fool_rare_card(id) || is_necro_rare_card(id);
+            return is_silent_rare_card(id) || is_fool_rare_card(id) || is_necro_rare_card(id) || is_regent_rare_card(id);
     }
 }
 
@@ -977,6 +1110,9 @@ inline TargetType get_effective_card_target(const CardInstance& c, const CardMet
 
 inline TargetType get_combat_card_target(const CombatState& s, const CardInstance& c, const CardMeta& m) noexcept {
     if (c.id == CardId::SHIV && s.player.powers.get(PowerId::FAN_OF_KNIVES_POWER) > 0) {
+        return TT_ALL_ENEMY;
+    }
+    if (c.id == CardId::SOVEREIGN_BLADE && s.player.powers.get(PowerId::SEEKING_EDGE_POWER) > 0) {
         return TT_ALL_ENEMY;
     }
     return get_effective_card_target(c, m);
@@ -1072,9 +1208,35 @@ inline int8_t get_card_cost_fast(
         if ((s.player.relic_mask2 & RF2_BRILLIANT_SCARF) && s.player.manual_cards_played_turn == 5) return 0;
         if (eff_type == CT_SKILL && has_free_skl) return 0;
         if (eff_type == CT_ATTACK && has_free_atk) return 0;
-        if (s.player.powers.count > 0 && s.player.powers.get(PowerId::VEILPIERCER_POWER) > 0 && is_card_ethereal(c, m)) return 0;
+        if (s.player.powers.count > 0) {
+            if (s.player.powers.get(PowerId::VEILPIERCER_POWER) > 0 && is_card_ethereal(c, m)) return 0;
+            int16_t vf = s.player.powers.get(PowerId::VOID_FORM_POWER);
+            if (vf > 0 && static_cast<int>(s.player.void_form_played_turn) < static_cast<int>(vf)) return 0;
+        }
     }
     return static_cast<int8_t>(cost);
+}
+
+// Effective Star cost in combat (exact sts2.dll CardModel.GetStarCostWithModifiers):
+//   - CMF_XSTAR (Stardust): returns current Stars (bypasses CF_FREE_* & VoidForm/BrilliantScarf!)
+//   - Non-X Star cards: CF_FREE_TURN / CF_FREE_COMBAT -> 0; BrilliantScarf (6th manual) & VoidFormPower -> 0
+inline int16_t get_card_star_cost_in_combat(
+    const CombatState& s,
+    const CardInstance& c,
+    const CardMeta& m,
+    bool apply_hand_overrides = true) noexcept
+{
+    if (m.meta_flags & CMF_XSTAR) return static_cast<int16_t>(s.player.stars);
+    if (m.star_cost <= 0) return 0;
+    if ((c.flags & (CF_FREE_TURN | CF_FREE_COMBAT)) || (c.star_free_flags & (SFF_FREE_TURN | SFF_FREE_COMBAT))) return 0;
+    if (apply_hand_overrides) {
+        if ((s.player.relic_mask2 & RF2_BRILLIANT_SCARF) && s.player.manual_cards_played_turn == 5) return 0;
+        if (s.player.powers.count > 0) {
+            int16_t vf = s.player.powers.get(PowerId::VOID_FORM_POWER);
+            if (vf > 0 && static_cast<int>(s.player.void_form_played_turn) < static_cast<int>(vf)) return 0;
+        }
+    }
+    return static_cast<int16_t>(m.star_cost);
 }
 
 inline int8_t get_card_cost_in_combat(const CombatState& s, const CardInstance& c, bool apply_hand_overrides = true) noexcept {

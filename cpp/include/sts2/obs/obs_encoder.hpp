@@ -30,6 +30,10 @@ inline bool card_applies_weak_1ply(CardId cid, const CardInstance& c) noexcept {
         case CardId::DEFY:
         case CardId::DEATHBRINGER:
         case CardId::PUTREFY:
+        case CardId::COMET:
+        case CardId::FALLING_STAR:
+        case CardId::GAMMA_BLAST:
+        case CardId::KNOW_THY_PLACE:
             return true;
         default:
             return false;
@@ -59,6 +63,10 @@ inline bool card_applies_vuln_1ply(CardId cid) noexcept {
         case CardId::FEAR:
         case CardId::HIGH_FIVE:
         case CardId::PUTREFY:
+        case CardId::COMET:
+        case CardId::FALLING_STAR:
+        case CardId::GAMMA_BLAST:
+        case CardId::KNOW_THY_PLACE:
             return true;
         default:
             return false;
@@ -78,6 +86,8 @@ inline int32_t card_energy_gain_1ply(const CardInstance& c, bool upg) noexcept {
     else if (c.id == CardId::ENCORE || c.id == CardId::WISP) gain += 1;
     else if (c.id == CardId::BORROWED_TIME) gain += upg ? 6 : 4;
     else if (c.id == CardId::NEUROSURGE) gain += upg ? 4 : 3;
+    else if (c.id == CardId::ALIGNMENT) gain += upg ? 3 : 2;
+    else if (c.id == CardId::BIG_BANG) gain += 1;
     if (c.enchant_id == static_cast<uint8_t>(EnchantId::SOWN) && !(c.enchant_flags & CEF_USED)) {
         gain += static_cast<int32_t>(c.enchant_amt);
     }
@@ -216,8 +226,28 @@ inline CardConseq1Ply compute_card_conseq_1ply(
         }
         out.eff_blk = blk_gain;
     }
+    int32_t regent_orbit_gain = 0;
+    if (p.character == CHAR_REGENT) {
+        const int32_t eff_scost = (m.meta_flags & CMF_XSTAR)
+            ? static_cast<int32_t>(p.stars)
+            : static_cast<int32_t>(get_card_star_cost_in_combat(s, c, m));
+        if (eff_scost > 0) {
+            int16_t cots = p.powers.get(PowerId::CHILD_OF_THE_STARS_POWER);
+            if (cots > 0) blk_gain += static_cast<int32_t>(cots) * eff_scost;
+            if (p.regent_relic_mask & RGF_GALACTIC_DUST) {
+                blk_gain += ((static_cast<int32_t>(p.galactic_dust_ctr) + eff_scost) / 10) * 10;
+            }
+        }
+        if (paid > 0 && p.orbit_inst_cnt > 0) {
+            for (int oi = 0; oi < p.orbit_inst_cnt && oi < 4; ++oi) {
+                regent_orbit_gain += (static_cast<int32_t>(p.orbit_inst_spent[oi]) + paid) / 4;
+            }
+        }
+        out.eff_blk = blk_gain;
+    }
     int32_t e_gain = card_energy_gain_1ply(c, upg) + (nunchaku_now ? 1 : 0) +
-                     (((p.necro_relic_mask & NRF_IVORY_TILE) && paid >= 3) ? 1 : 0);
+                     (((p.necro_relic_mask & NRF_IVORY_TILE) && paid >= 3) ? 1 : 0) +
+                     regent_orbit_gain;
     out.net_energy = e_gain - paid;
 
     // Exact per-enemy damage calculation (with target's Vulnerable/Slow/Soar/Flutter/Intangible/Block + atk relics + Bully!)
@@ -252,6 +282,8 @@ inline CardConseq1Ply compute_card_conseq_1ply(
     const bool is_wah_hammer = (c.id == CardId::WAH_HAMMER);
     const bool is_lethality_first = is_atk && (p.attacks_started_turn == 0) && (p.powers.get(PowerId::LETHALITY_POWER) > 0);
     const bool is_hang_card = (c.id == CardId::HANG);
+    const bool is_sov_blade = (c.id == CardId::SOVEREIGN_BLADE);
+    const bool is_vit_minion = is_minion_card(c.id) && ((p.regent_relic_mask & RGF_VITRUVIAN_MINION) != 0);
     const int32_t heavy_aim_ov = is_shoot
         ? (static_cast<int32_t>(p.powers.get(PowerId::AIM_POWER)) * (c.id == CardId::HEAVY_SHOT ? (upg ? 4 : 3) : 1))
         : 0;
@@ -317,7 +349,8 @@ inline CardConseq1Ply compute_card_conseq_1ply(
                 true, false, p.cards_played_turn, false,
                 has_phrog, pen_nib_now, p_gigant, false,
                 is_shoot, heavy_aim_ov, tgt_imp, is_wah_hammer, false,
-                is_osty_atk, is_lethality_first, is_hang_card);
+                is_osty_atk, is_lethality_first, is_hang_card, false,
+                is_sov_blade, is_vit_minion);
             if (e.powers.get(PowerId::INTANGIBLE_POWER) > 0 && per_hit > 1) per_hit = 1;
             int32_t later_hit = per_hit;
             const bool shoot_has_oneshot = is_shoot && (heavy_aim_ov > 0 || p.powers.get(PowerId::QUIETUS_POWER) > 0);
@@ -327,7 +360,8 @@ inline CardConseq1Ply compute_card_conseq_1ply(
                     true, false, p.cards_played_turn, false,
                     has_phrog, false, p_gigant, false,
                     is_shoot, /*aim_add_override=*/0, tgt_imp, is_wah_hammer, /*ignore_quietus=*/true,
-                    is_osty_atk, false, is_hang_card);
+                    is_osty_atk, false, is_hang_card, false,
+                    is_sov_blade, is_vit_minion);
                 if (e.powers.get(PowerId::INTANGIBLE_POWER) > 0 && later_hit > 1) later_hit = 1;
             }
             // Exact hit-by-hit Block + TheBoot (1..4 unblocked -> 5) + HandDrill (block break -> 2 Vuln)
@@ -379,6 +413,18 @@ inline CardConseq1Ply compute_card_conseq_1ply(
                 int32_t red = std::min<int32_t>(cur_inc, (upg ? 3 : 2) * static_cast<int32_t>(e.intent_hits));
                 inc_red_out += red;
                 cur_inc -= red;
+            } else if (c.id == CardId::CRUSH_UNDER && e.intent_hits > 0 && e.powers.get(PowerId::ARTIFACT_POWER) == 0) {
+                int32_t red = std::min<int32_t>(cur_inc, (upg ? 2 : 1) * static_cast<int32_t>(e.intent_hits));
+                inc_red_out += red;
+                cur_inc -= red;
+            } else if (c.id == CardId::DYING_STAR && e.intent_hits > 0 && e.powers.get(PowerId::ARTIFACT_POWER) == 0) {
+                int32_t red = std::min<int32_t>(cur_inc, (upg ? 11 : 9) * static_cast<int32_t>(e.intent_hits));
+                inc_red_out += red;
+                cur_inc -= red;
+            } else if (c.id == CardId::RESONANCE && e.intent_hits > 0 && e.powers.get(PowerId::ARTIFACT_POWER) == 0) {
+                int32_t red = std::min<int32_t>(cur_inc, 1 * static_cast<int32_t>(e.intent_hits));
+                inc_red_out += red;
+                cur_inc -= red;
             }
             if (c.id == CardId::DEBILITATE && cur_inc > 0 &&
                 e.powers.get(PowerId::WEAK_POWER) > 0 && e.powers.get(PowerId::DEBILITATE_POWER) == 0 &&
@@ -397,6 +443,20 @@ inline CardConseq1Ply compute_card_conseq_1ply(
 
     int32_t inc_saved_from_enemies = 0;
     int killed_cnt = 0;
+    int32_t e_rem_blk[MAX_ENEMIES] = {};
+    int32_t e_rem_hp[MAX_ENEMIES] = {};
+    uint8_t e_dead[MAX_ENEMIES] = {};
+    for (int ei = 0; ei < s.num_enemies && ei < MAX_ENEMIES; ++ei) {
+        e_rem_blk[ei] = static_cast<int32_t>(s.enemies[ei].block);
+        e_rem_hp[ei] = static_cast<int32_t>(s.enemies[ei].hp);
+    }
+    auto apply_rem_dmg = [&](int ei, int32_t d, int32_t hd, bool k) noexcept {
+        if (ei < 0 || ei >= MAX_ENEMIES) return;
+        const int32_t blk_used = std::min<int32_t>(e_rem_blk[ei], std::max<int32_t>(0, d - hd));
+        e_rem_blk[ei] = std::max<int32_t>(0, e_rem_blk[ei] - blk_used);
+        e_rem_hp[ei] = std::max<int32_t>(0, e_rem_hp[ei] - hd);
+        if (k) e_dead[ei] = 1;
+    };
     if (c.id == CardId::OUTBREAK && alive_count > 0) {
         // Exact 1-ply preview for Outbreak: applies Poison (with SneckoSkull + UnsettlingLamp + Artifact)
         // and immediately triggers (1 + Accelerant) unblockable Poison ticks on all alive enemies!
@@ -569,6 +629,7 @@ inline CardConseq1Ply compute_card_conseq_1ply(
         int32_t d = 0, hd = 0, ir = 0;
         bool k = false, dv = false;
         eval_enemy_hit(target_idx, d, hd, k, ir, dv);
+        apply_rem_dmg(target_idx, d, hd, k);
         out.total_dmg = d;
         out.hp_dmg = hd;
         out.kills_target = k ? 1.0f : 0.0f;
@@ -637,6 +698,7 @@ inline CardConseq1Ply compute_card_conseq_1ply(
             int32_t d = 0, hd = 0, ir = 0;
             bool k = false, dv = false;
             eval_enemy_hit(ei, d, hd, k, ir, dv);
+            apply_rem_dmg(ei, d, hd, k);
             out.total_dmg += d;
             out.hp_dmg += hd;
             if (k) killed_cnt++;
@@ -686,6 +748,45 @@ inline CardConseq1Ply compute_card_conseq_1ply(
     if (will_exhaust && (p.event_relic_mask & ERF_FORGOTTEN_SOUL) && alive_count > 0) {
         out.total_dmg += 1;
         out.hp_dmg += 1;
+    }
+    if (p.character == CHAR_REGENT && alive_count > 0) {
+        const int16_t bh = p.powers.get(PowerId::BLACK_HOLE_POWER);
+        if (bh > 0) {
+            const int32_t bh_scost = (m.meta_flags & CMF_XSTAR)
+                ? static_cast<int32_t>(p.stars)
+                : static_cast<int32_t>(get_card_star_cost_in_combat(s, c, m));
+            const bool card_grants_stars = (c.id == CardId::VENERATE || c.id == CardId::GATHER_LIGHT ||
+                                            c.id == CardId::GLOW || c.id == CardId::SOLAR_STRIKE ||
+                                            c.id == CardId::SHINING_STRIKE || c.id == CardId::ROYAL_GAMBLE ||
+                                            c.id == CardId::BIG_BANG || c.id == CardId::HIDDEN_CACHE);
+            const bool throne_grants_stars = (p.powers.get(PowerId::THE_SEALED_THRONE_POWER) > 0);
+            const int32_t bh_procs = (bh_scost > 0 ? 1 : 0) + (card_grants_stars ? 1 : 0) + (throne_grants_stars ? 1 : 0);
+            if (bh_procs > 0) {
+                int32_t tot_ehp = 0;
+                for (int ei = 0; ei < s.num_enemies && ei < MAX_ENEMIES; ++ei) {
+                    const EnemyState& e = s.enemies[ei];
+                    if (!e.alive || (e.flags & EF_REVIVING)) continue;
+                    tot_ehp += e.hp;
+                    if (e_dead[ei]) continue;
+                    const int32_t bd = ((e.powers.get(PowerId::INTANGIBLE_POWER) > 0) ? 1 : static_cast<int32_t>(bh)) * bh_procs;
+                    const int32_t bhd = std::max<int32_t>(0, bd - e_rem_blk[ei]);
+                    out.total_dmg += bd;
+                    out.hp_dmg += bhd;
+                    const bool bh_killed = !(e.flags & EF_ABOUT_TO_BLOW) && (bhd >= e_rem_hp[ei]);
+                    apply_rem_dmg(ei, bd, bhd, bh_killed);
+                    if (bh_killed) {
+                        killed_cnt++;
+                        inc_saved_from_enemies += enemy_incoming[ei];
+                    }
+                }
+                if (target_idx >= 0 && target_idx < MAX_ENEMIES && e_dead[target_idx]) {
+                    out.kills_target = 1.0f;
+                } else {
+                    out.kills_target = std::max(out.kills_target, static_cast<float>(killed_cnt) / static_cast<float>(alive_count));
+                }
+                if (tot_ehp > 0) out.hp_frac_removed = std::min(1.0f, std::max(out.hp_frac_removed, static_cast<float>(out.hp_dmg) / static_cast<float>(tot_ehp)));
+            }
+        }
     }
 
     out.kills_all = (alive_count > 0 && killed_cnt >= alive_count) ? 1.0f : 0.0f;
@@ -798,6 +899,12 @@ inline void encode_raw_active_obs(
         for (int b = 0; b < 9; ++b) {
             if (nrm & (1u << b)) relic_bits[kNecroRelicBitSlots[b]] = 1.0f;
         }
+    } else if (r.character == CHAR_REGENT && r.regent_relic_mask != 0) {
+        static constexpr int kRegentRelicBitSlots[9] = {12, 13, 23, 24, 25, 26, 27, 28, 189};
+        const uint16_t rrm = r.regent_relic_mask;
+        for (int b = 0; b < 9; ++b) {
+            if (rrm & (1u << b)) relic_bits[kRegentRelicBitSlots[b]] = 1.0f;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -892,6 +999,8 @@ inline void encode_raw_active_obs(
         globals[79] = -1.0f; // Character=Fool indicator (-1.0f in macro and combat)
     } else if (r.character == CHAR_NECROBINDER) {
         globals[79] = 2.0f; // Character=Necrobinder indicator (2.0f in macro and combat)
+    } else if (r.character == CHAR_REGENT) {
+        globals[79] = -2.0f; // Character=Regent indicator (-2.0f in macro and combat)
     }
 
     // -------------------------------------------------------------------------
@@ -967,6 +1076,9 @@ inline void encode_raw_active_obs(
         int16_t p_all_is_well = 0, p_encore = 0;
         int16_t p_calcify = 0, p_shroud = 0, p_danse = 0, p_lethality = 0;
         int16_t p_sleight = 0, p_veilpiercer = 0, p_necro_mastery = 0, p_reaper_form = 0, p_summon_next = 0;
+        int16_t p_star_next = 0, p_genesis = 0, p_furnace = 0, p_black_hole = 0;
+        int16_t p_child_of_stars = 0, p_parry = 0, p_seeking_edge = 0, p_sword_sage = 0;
+        int16_t p_void_form = 0, p_sealed_throne = 0;
         for (int pi = 0; pi < p.powers.count; ++pi) {
             const PowerSlot& ps = p.powers.slots[pi];
             switch (ps.id) {
@@ -1033,6 +1145,16 @@ inline void encode_raw_active_obs(
                 case PowerId::NECRO_MASTERY_POWER:  p_necro_mastery = ps.amount; break;
                 case PowerId::REAPER_FORM_POWER:    p_reaper_form = ps.amount; break;
                 case PowerId::SUMMON_NEXT_TURN_POWER:p_summon_next = ps.amount; break;
+                case PowerId::STAR_NEXT_TURN_POWER:  p_star_next = ps.amount; break;
+                case PowerId::GENESIS_POWER:         p_genesis = ps.amount; break;
+                case PowerId::FURNACE_POWER:         p_furnace = ps.amount; break;
+                case PowerId::BLACK_HOLE_POWER:      p_black_hole = ps.amount; break;
+                case PowerId::CHILD_OF_THE_STARS_POWER: p_child_of_stars = ps.amount; break;
+                case PowerId::PARRY_POWER:           p_parry = ps.amount; break;
+                case PowerId::SEEKING_EDGE_POWER:    p_seeking_edge = ps.amount; break;
+                case PowerId::SWORD_SAGE_POWER:      p_sword_sage = ps.amount; break;
+                case PowerId::VOID_FORM_POWER:       p_void_form = ps.amount; break;
+                case PowerId::THE_SEALED_THRONE_POWER: p_sealed_throne = ps.amount; break;
                 default: break;
             }
         }
@@ -1194,6 +1316,47 @@ inline void encode_raw_active_obs(
             globals[97]  = static_cast<float>(p_veilpiercer) / 3.0f;
             globals[116] = static_cast<float>(p_necro_mastery + p_reaper_form) / 2.0f;
             globals[117] = static_cast<float>(p_summon_next) / 10.0f;
+        } else if (r.character == CHAR_REGENT) {
+            // Preserve globals[87] (PLATING_POWER, used by NeutronAegis!) and globals[91] (NO_DRAW_POWER) untouched!
+            int32_t max_blade_dmg = 0;
+            auto scan_blade_pile = [&](const auto& pile) {
+                for (int bi = 0; bi < pile.count; ++bi) {
+                    if (pile.cards[bi].id == CardId::SOVEREIGN_BLADE) {
+                        max_blade_dmg = std::max<int32_t>(max_blade_dmg, 10 + static_cast<int32_t>(pile.cards[bi].misc));
+                    }
+                }
+            };
+            scan_blade_pile(p.hand);
+            scan_blade_pile(p.draw);
+            scan_blade_pile(p.discard);
+            scan_blade_pile(p.exhaust);
+            int32_t max_orbit_spent = 0;
+            for (int oi = 0; oi < p.orbit_inst_cnt && oi < 4; ++oi) {
+                max_orbit_spent = std::max<int32_t>(max_orbit_spent, static_cast<int32_t>(p.orbit_inst_spent[oi]));
+            }
+            globals[79]  = -2.0f;
+            globals[80]  = static_cast<float>(p.stars) / 10.0f;
+            globals[81]  = static_cast<float>(p.stars_gained_turn) / 10.0f;
+            globals[82]  = static_cast<float>(p.stars_spent_turn) / 10.0f;
+            globals[83]  = static_cast<float>(max_blade_dmg) / 50.0f;
+            globals[84]  = static_cast<float>(p.skills_played_turn) / 5.0f;
+            globals[85]  = static_cast<float>(p.cards_generated_combat) / 10.0f;
+            globals[86]  = static_cast<float>(p.galactic_dust_ctr) / 10.0f;
+            globals[88]  = static_cast<float>(p_star_next) / 5.0f;
+            globals[89]  = static_cast<float>(p_genesis) / 5.0f;
+            globals[90]  = static_cast<float>(p_furnace) / 10.0f;
+            globals[92]  = static_cast<float>(p_black_hole) / 10.0f;
+            globals[93]  = static_cast<float>(p_child_of_stars) / 5.0f;
+            globals[94]  = static_cast<float>(p_parry) / 15.0f;
+            globals[95]  = (p_seeking_edge > 0) ? 1.0f : 0.0f;
+            globals[96]  = static_cast<float>(p_sword_sage) / 3.0f;
+            globals[97]  = (p_void_form > 0)
+                ? (static_cast<float>(std::max<int32_t>(0, static_cast<int32_t>(p_void_form) - static_cast<int32_t>(p.void_form_played_turn))) / 3.0f)
+                : 0.0f;
+            // NOTE: globals[104..115] are populated by sum_pile(draw/discard) below — NEVER write 114..115 here!
+            // Only globals[116..117] are free combat-only slots (p_orbit & p_pillar are already in p_pwr_ids/p_pwr_amts!).
+            globals[116] = static_cast<float>(p_sealed_throne) / 3.0f;
+            globals[117] = static_cast<float>(max_orbit_spent) / 4.0f;
         }
 
         // Emit Hand Card tokens (up to 10, individually — preserving dynamic per-card costs/afflictions/enchants!)
@@ -1257,6 +1420,11 @@ inline void encode_raw_active_obs(
                 base_dmg += static_cast<int32_t>(magic) * static_cast<int32_t>(p.non_initial_draws_turn);
             } else if (c.id == CardId::SOUL_STORM) {
                 base_dmg += static_cast<int32_t>(magic) * count_exhausted_souls(s);
+            } else if (c.id == CardId::SUPERMASSIVE) {
+                base_dmg += static_cast<int32_t>(magic) * static_cast<int32_t>(p.cards_generated_combat);
+            } else if (c.id == CardId::CRESCENT_SPEAR) {
+                // Note: card is still in p.hand here, so count_star_cost_cards_in_combat(s, false) already includes self!
+                base_dmg += static_cast<int32_t>(magic) * count_star_cost_cards_in_combat(s, false);
             }
             hand_base_dmg[i] = base_dmg;
 
@@ -1269,9 +1437,12 @@ inline void encode_raw_active_obs(
             else if (c.id == CardId::HARMONIC_SHIELD) base_blk = static_cast<int16_t>(base_blk + magic * melodies_this_turn(p));
             else if (c.id == CardId::BONE_SHARDS && !p.osty_alive) base_blk = 0;
             else if (c.id == CardId::SACRIFICE) base_blk = p.osty_alive ? static_cast<int16_t>(std::min<int32_t>(30000, static_cast<int32_t>(p.osty_max_hp) * 3)) : 0;
+            else if (c.id == CardId::SOVEREIGN_BLADE && p_parry > 0) base_blk = p_parry;
 
             const bool h_is_osty = (m.type == CT_ATTACK) && is_osty_attack_card(c.id);
             const bool h_is_leth = (m.type == CT_ATTACK) && (p.attacks_started_turn == 0) && (p_lethality > 0);
+            const bool h_is_sov = (c.id == CardId::SOVEREIGN_BLADE);
+            const bool h_vitruvian = is_minion_card(c.id) && ((p.regent_relic_mask & RGF_VITRUVIAN_MINION) != 0);
             const int32_t h_strike_b = (m.type == CT_ATTACK && !h_is_osty && is_strike_card(c.id))
                 ? (((rlo & RF_STRIKE_DUMMY) ? 3 : 0) + ((p.event_relic_mask & ERF_FAKE_STRIKE_DUMMY) ? 1 : 0))
                 : 0;
@@ -1291,17 +1462,29 @@ inline void encode_raw_active_obs(
             double enc_dmg_later = enc_dmg - static_cast<double>(h_shiv_ph);
             int32_t single_dmg = (m.type == CT_ATTACK && (!h_is_shoot || p.arrow_slots_avail > 0) && (!h_is_osty || p.osty_alive))
                 ? calc_attack_damage_f(enc_dmg, p.powers, kEmptyPm, true, false, 0, false, false, false, p_gigant_b, false,
-                                       h_is_shoot, h_heavy_ov, false, h_is_wh, false, h_is_osty, h_is_leth, false)
+                                       h_is_shoot, h_heavy_ov, false, h_is_wh, false, h_is_osty, h_is_leth, false, false,
+                                       h_is_sov, h_vitruvian)
                 : 0;
             const bool h_shoot_oneshot = h_is_shoot && (h_heavy_ov > 0 || p_quietus > 0);
             int32_t single_dmg_later = (m.type == CT_ATTACK && (h_shiv_ph > 0 || h_shoot_oneshot || h_is_leth) && (!h_is_shoot || p.arrow_slots_avail > 0) && (!h_is_osty || p.osty_alive))
                 ? calc_attack_damage_f(enc_dmg_later, p.powers, kEmptyPm, true, false, 0, false, false, false, p_gigant_b, false,
-                                       h_is_shoot, /*aim_add_override=*/0, false, h_is_wh, /*ignore_quietus=*/true, h_is_osty, false, false)
+                                       h_is_shoot, /*aim_add_override=*/0, false, h_is_wh, /*ignore_quietus=*/true, h_is_osty, false, false, false,
+                                       h_is_sov, h_vitruvian)
                 : single_dmg;
             int32_t est_hits = 1;
             if (c.id == CardId::FIEND_FIRE) est_hits = std::max<int32_t>(1, p.hand.count - 1);
             else if (c.id == CardId::WHIRLWIND || c.id == CardId::VOLLEY || c.id == CardId::SKEWER || c.id == CardId::REPEAT_SHOT || c.id == CardId::ERADICATE)
                 est_hits = std::max<int32_t>(0, p.energy) + ((p.relic_mask & RF_CHEMICAL_X) ? 2 : 0);
+            else if (c.id == CardId::HEAVENLY_DRILL) {
+                int32_t x_hd = std::max<int32_t>(0, p.energy) + ((p.relic_mask & RF_CHEMICAL_X) ? 2 : 0);
+                est_hits = (x_hd >= 4) ? (x_hd * 2) : x_hd;
+            } else if (c.id == CardId::STARDUST) {
+                est_hits = static_cast<int32_t>(p.stars) + ((p.relic_mask & RF_CHEMICAL_X) ? 2 : 0);
+            } else if (c.id == CardId::LUNAR_BLAST) est_hits = static_cast<int32_t>(p.skills_played_turn);
+            else if (c.id == CardId::RADIATE) est_hits = static_cast<int32_t>(p.stars_gained_turn);
+            else if (c.id == CardId::SEVEN_STARS) est_hits = 7;
+            else if (c.id == CardId::ASTRAL_PULSE) est_hits = 2;
+            else if (c.id == CardId::CELESTIAL_MIGHT) est_hits = magic;
             else if (c.id == CardId::RATTLE) est_hits = 1 + static_cast<int32_t>(p.osty_attacks_turn);
             else if (c.id == CardId::PULL_FROM_BELOW) est_hits = static_cast<int32_t>(p.ethereal_played_combat);
             else if (c.id == CardId::TWIN_STRIKE || c.id == CardId::FIGHT_ME || c.id == CardId::THRASH ||
@@ -1374,10 +1557,10 @@ inline void encode_raw_active_obs(
                     int reps = 1 + ((p.necro_turn_flags & NTF_DOOM_APPLIED_TURN) ? static_cast<int>(magic) : 0);
                     b = calc_card_block(s, base_blk + calc_enchant_block_add(c), false, include_stretch) * reps;
                 } else if (base_blk > 0 && c.id != CardId::OFFERING && c.id != CardId::DRUM_OF_BATTLE && c.id != CardId::MAUL) {
-                    b = calc_card_block(s, base_blk + calc_enchant_block_add(c), is_defend_card(c.id), include_stretch);
+                    b = calc_card_block(s, base_blk + calc_enchant_block_add(c), is_defend_card(c.id), include_stretch, false, h_vitruvian);
                 }
                 if (c.enchant_id == static_cast<uint8_t>(EnchantId::ADROIT) && c.enchant_amt > 0) {
-                    b += calc_card_block(s, static_cast<int32_t>(c.enchant_amt), is_defend_card(c.id), include_stretch);
+                    b += calc_card_block(s, static_cast<int32_t>(c.enchant_amt), is_defend_card(c.id), include_stretch, false, h_vitruvian);
                 }
                 return b;
             };
@@ -1432,11 +1615,11 @@ inline void encode_raw_active_obs(
                 f[11] = (m.target == TT_ANY_ENEMY) ? 1.0f : 0.0f;
                 f[12] = (m.target == TT_ALL_ENEMY) ? 1.0f : 0.0f;
                 f[13] = will_exh ? 1.0f : 0.0f;
-                f[14] = (r.character == CHAR_NECROBINDER)
+                f[14] = (r.character == CHAR_NECROBINDER || r.character == CHAR_REGENT)
                     ? (is_card_ethereal(c, m) ? 1.0f : 0.0f)
                     : ((((m.meta_flags & CMF_ETHEREAL) && !(upg && (m.meta_flags & CMF_UPG_NO_ETHEREAL))) || (c.flags & CF_ETHEREAL)) ? 1.0f : 0.0f);
                 f[15] = ((m.meta_flags & CMF_RETAIN) || (c.flags & CF_RETAIN) ||
-                         ((r.character == CHAR_SILENT || r.character == CHAR_NECROBINDER) && (upg && (m.meta_flags & CMF_UPG_RETAIN))) ||
+                         ((r.character == CHAR_SILENT || r.character == CHAR_NECROBINDER || r.character == CHAR_REGENT) && (upg && (m.meta_flags & CMF_UPG_RETAIN))) ||
                          (r.character == CHAR_SILENT && is_shiv_card(c.id) && p_phantom > 0))
                     ? 1.0f : 0.0f;
                 f[16] = static_cast<float>(c.enchant_id) / 22.0f;
@@ -1444,12 +1627,21 @@ inline void encode_raw_active_obs(
                 f[18] = (c.afflictions != 0) ? 1.0f : 0.0f;
                 f[19] = playable ? 1.0f : 0.0f;
                 f[20] = choice_elig ? 1.0f : 0.0f;
-                f[21] = static_cast<float>(std::max<int32_t>(0, hand_play_mult[i] - 1)) / 3.0f; // Extra replays (HiddenGem/Spiral/Glam/SoldiersStew)
-                // Positive = EOT status/curse dmg (Status/Curse only); Negative = Sly (-0.5 static Sly, -1.0 dynamic HandTrick/MasterPlanner Sly)
-                f[22] = (eot_c > 0)
-                    ? (static_cast<float>(eot_c) / 15.0f)
-                    : (is_card_sly(c) ? ((c.enchant_flags & (CEF_SLY_TURN | CEF_SLY_COMBAT)) ? -1.0f : -0.5f) : 0.0f);
-                f[23] = (m.meta_flags & CMF_XCOST) ? 1.0f : 0.0f;
+                f[21] = static_cast<float>(std::max<int32_t>(0, hand_play_mult[i] - 1)) / 3.0f; // Extra replays (HiddenGem/Spiral/Glam/SoldiersStew/SwordSage)
+                // Positive = EOT status/curse dmg (Status/Curse only); Negative = Sly (-0.5/-1.0) or Regent eff_star_cost (-scost/7.0)
+                if (eot_c > 0) {
+                    f[22] = static_cast<float>(eot_c) / 15.0f;
+                } else if (is_card_sly(c)) {
+                    f[22] = (c.enchant_flags & (CEF_SLY_TURN | CEF_SLY_COMBAT)) ? -1.0f : -0.5f;
+                } else if (r.character == CHAR_REGENT) {
+                    const int16_t eff_sc = get_card_star_cost_in_combat(s, c, m);
+                    f[22] = (eff_sc > 0) ? (-static_cast<float>(std::min<int16_t>(eff_sc, 14)) / 7.0f) : 0.0f;
+                } else {
+                    f[22] = 0.0f;
+                }
+                f[23] = (r.character == CHAR_REGENT && (m.meta_flags & CMF_XSTAR))
+                    ? -1.0f
+                    : ((m.meta_flags & CMF_XCOST) ? 1.0f : 0.0f);
             }
         }
 
@@ -1538,6 +1730,8 @@ inline void encode_raw_active_obs(
                                 cf[6] = (chc.enchant_flags & CEF_SLY_COMBAT) ? 1.0f : 0.0f;
                             } else if (r.character == CHAR_FOOL && mode == CHOICE_FLORESCENCE) {
                                 cf[4] = (s.choice.pending_str > 0) ? 1.0f : 0.0f; // 1.0 = upgraded TheShot+
+                            } else if (r.character == CHAR_REGENT && (mode == CHOICE_BEGONE || mode == CHOICE_GUARDS)) {
+                                cf[4] = (s.choice.pending_str > 0) ? 1.0f : 0.0f; // 1.0 = upgraded Minion token
                             }
                         }
                     }
@@ -1571,6 +1765,14 @@ inline void encode_raw_active_obs(
                 SeenChoice seen[MAX_CHOICE_CANDS];
                 int n_seen = 0;
                 for (int k = 0; k < s.choice.num_candidates && k < MAX_CHOICE_CANDS; ++k) {
+                    if (mode == CHOICE_DISCOVER_CARD && s.choice.candidates[k] == 0xFF) {
+                        float* cf = push_cand(0, 0, CSEM_COMBAT_CHOICE_DONE, ACT_EXT_CHOICE_START + k);
+                        if (cf) {
+                            cf[0] = 1.0f;
+                            cf[1] = static_cast<float>(mode) / 10.0f;
+                        }
+                        continue;
+                    }
                     CardId cid = CardId::NONE;
                     uint8_t upg = 0, cflags = 0, eid = 0, eamt = 0, eflags = 0, aff = 0, cov_cnt = 0;
                     int8_t ccost = 0, cov = -1, cdt = 0, cdp = 0, cdc = 0;
@@ -1582,7 +1784,7 @@ inline void encode_raw_active_obs(
                         if (s.choice.pending_draw == 0) {
                             ccost = 0; // Potion discover: free this turn
                         } else if (cid != CardId::NONE) {
-                            // Toolbox discover: normal combat cost (accounting for Bellows upgrade / Corruption / etc.)
+                            // Toolbox / Quasar discover: normal combat cost (accounting for Bellows upgrade / Corruption / etc.)
                             const CardMeta dcm = get_card_meta(cid);
                             CardInstance tmp_c{};
                             tmp_c.id = cid;
@@ -1605,7 +1807,8 @@ inline void encode_raw_active_obs(
                                 : get_card_cost_fast(s, dc, dcm, get_effective_card_type(dc, dcm), has_corrupt_b, has_free_atk_b, dampened_b, p_tangled, has_free_skl_b);
                         }
                     } else if (mode == CHOICE_DROPLET_PRECOG || mode == CHOICE_KICHANT || mode == CHOICE_LOCKED_IN ||
-                               mode == CHOICE_CLEANSE || mode == CHOICE_SEANCE) {
+                               mode == CHOICE_CLEANSE || mode == CHOICE_SEANCE ||
+                               mode == CHOICE_CHARGE || mode == CHOICE_FOREGONE_CONCLUSION) {
                         uint8_t drslot = s.choice.candidates[k];
                         if (drslot < p.draw.count) {
                             const auto& dc = p.draw.cards[drslot];
@@ -1677,6 +1880,13 @@ inline void encode_raw_active_obs(
                         f[17] = (eflags != 0) ? (static_cast<float>(eflags) / 16.0f) : 0.0f;
                         f[18] = static_cast<float>(static_cast<int>(cdt) + static_cast<int>(cdp) + static_cast<int>(cdc) + ((cov >= 0) ? (cov + 1) : 0)) / 5.0f;
                         f[19] = (eextra != 0) ? (static_cast<float>(eextra) / 10.0f) : 0.0f;
+                        if (r.character == CHAR_REGENT) {
+                            const bool free_offer = (mode == CHOICE_DISCOVER_CARD && s.choice.pending_draw == 0) ||
+                                                    (mode == CHOICE_LIQUID_MEMORIES) ||
+                                                    ((cflags & (CF_FREE_TURN | CF_FREE_COMBAT)) != 0);
+                            f[22] = (!free_offer && cm.star_cost > 0) ? (-static_cast<float>(cm.star_cost) / 7.0f) : 0.0f;
+                            f[23] = (cm.meta_flags & CMF_XSTAR) ? -1.0f : ((cm.meta_flags & CMF_XCOST) ? 1.0f : 0.0f);
+                        }
                     }
                     float* cf = push_cand(oseq, 0, CSEM_COMBAT_CHOICE, ACT_EXT_CHOICE_START + k);
                     if (cf) {
@@ -1686,7 +1896,7 @@ inline void encode_raw_active_obs(
                         cf[3] = upg ? 1.0f : 0.0f;
                         cf[4] = (cid == CardId::SHOW_OFF) ? (static_cast<float>(5 + cmisc) / 10.0f)
                               : (cid == CardId::THE_SCYTHE ? (static_cast<float>(cmisc) / 20.0f) : 0.0f);
-                        if (mode == CHOICE_DREDGE) {
+                        if (mode == CHOICE_DREDGE || mode == CHOICE_CHARGE || mode == CHOICE_FOREGONE_CONCLUSION) {
                             cf[7] = static_cast<float>(s.choice.pending_draw) / 5.0f;
                         }
                     }
@@ -2036,6 +2246,10 @@ inline void encode_raw_active_obs(
                         f[9] = (cm.type == CT_POWER) ? 1.0f : 0.0f;
                         f[10] = static_cast<float>(co.enchant_id) / 22.0f;
                         f[11] = static_cast<float>(co.enchant_amt) / 10.0f;
+                        if (r.character == CHAR_REGENT) {
+                            f[22] = (cm.star_cost > 0) ? (-static_cast<float>(cm.star_cost) / 7.0f) : 0.0f;
+                            f[23] = (cm.meta_flags & CMF_XSTAR) ? -1.0f : ((cm.meta_flags & CMF_XCOST) ? 1.0f : 0.0f);
+                        }
                     }
                     const int32_t take_act = (i < 4) ? (E2E_ACT_OPT_START + i) : (ACT_EXT_CARD_TAKE_START + i);
                     float* cf = push_cand(oseq, 0, CSEM_CARD_REWARD_TAKE, take_act);
@@ -2108,6 +2322,10 @@ inline void encode_raw_active_obs(
                         f[11] = (cm.type == CT_ATTACK) ? 1.0f : 0.0f;
                         f[12] = (cm.type == CT_SKILL) ? 1.0f : 0.0f;
                         f[13] = (cm.type == CT_POWER) ? 1.0f : 0.0f;
+                        if (r.character == CHAR_REGENT) {
+                            f[22] = (cm.star_cost > 0) ? (-static_cast<float>(cm.star_cost) / 7.0f) : 0.0f;
+                            f[23] = (cm.meta_flags & CMF_XSTAR) ? -1.0f : ((cm.meta_flags & CMF_XCOST) ? 1.0f : 0.0f);
+                        }
                     }
                     if (can_buy) {
                         float* cf = push_cand(oseq, 0, CSEM_SHOP_BUY_CARD, E2E_ACT_SHOP_START + i);

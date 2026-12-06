@@ -174,6 +174,11 @@ public static class E2Ev3Loc
         23 => T("雕刻打击(虚无)", "Sculpting Strike"),
         24 => T("瞬抓(保留)", "Snap (Retain)"),
         25 => T("变身(重放+1)", "Transfigure"),
+        26 => T("退散(变仆从打击)", "Begone!"),
+        28 => T("卫兵(变仆从牺牲)", "Guards"),
+        29 => T("置于抽牌堆顶", "Put on Draw Top"),
+        30 => T("传家宝锤(复制)", "Heirloom Hammer"),
+        31 => T("抉择抉择(重放3次)", "Decisions, Decisions"),
         _ => T("手牌选择", "Hand Choice"),
     };
 
@@ -188,6 +193,8 @@ public static class E2Ev3Loc
         20 => T("打捞取牌", "Dredge"),
         21 => T("净化消耗", "Cleanse"),
         22 => T("招魂变身", "Seance"),
+        27 => T("冲锋(变仆从俯冲)", "Charge!!"),
+        32 => T("既定结局(取牌)", "Foregone Conclusion"),
         _ => T("牌堆选牌", "Pile Choice"),
     };
 }

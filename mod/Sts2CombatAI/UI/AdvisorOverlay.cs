@@ -690,6 +690,7 @@ public sealed class AdvisorOverlay
             {
                 hc.Add(cs.RoundNumber);
                 hc.Add(me.PlayerCombatState?.Energy ?? -1);
+                hc.Add(me.PlayerCombatState?.Stars ?? 0);
                 try
                 {
                     if (me.Osty is { } osty)
@@ -715,6 +716,9 @@ public sealed class AdvisorOverlay
                         hc.Add(hCards[i].Id.Entry);
                         hc.Add(hCards[i].IsUpgraded);
                         hc.Add(hCards[i].EnergyCost.GetWithModifiers(MegaCrit.Sts2.Core.Entities.Cards.CostModifiers.All));
+                        hc.Add(hCards[i].GetStarCostWithModifiers());
+                        if (hCards[i].Id.Entry == "SOVEREIGN_BLADE" && hCards[i].DynamicVars.TryGetValue("Damage", out var sbDmg))
+                            hc.Add((int)Math.Round(sbDmg.BaseValue));
                     }
                     hc.Add(me.PlayerCombatState.DrawPile.Cards.Count);
                     hc.Add(me.PlayerCombatState.DiscardPile.Cards.Count);

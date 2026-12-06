@@ -348,8 +348,36 @@ static void test_card_ban() {
     }
     e2e_v3_vec_destroy(vn);
 
-    check(ban_zero_leaks && multi_ok && unban_ok && fool_ban_ok && necro_ban_ok,
-          "4. Multi-Group Card-Pool Banning (Silent+Fool+Necro) zero-leak across rewards/shops");
+    // 4e. Regent Multi-Group Card-Pool Banning zero-leak across rewards/shops/specific rewards
+    E2Ev3VectorEnv* vr = e2e_v3_vec_create(2, 66668ULL, 10, 1, 0);
+    e2e_v3_vec_set_character(vr, 6); // Regent
+    const int32_t regent_flat[4] = {
+        static_cast<int32_t>(CardId::THE_SMITH),
+        static_cast<int32_t>(CardId::VOID_FORM),
+        static_cast<int32_t>(CardId::SEVEN_STARS),
+        static_cast<int32_t>(CardId::BLACK_HOLE),
+    };
+    const int32_t regent_gsz[2] = {2, 2};
+    e2e_v3_vec_set_card_ban_groups(vr, 1.0f, regent_flat, regent_gsz, 2);
+    e2e_v3_vec_reset_all(vr, 77773ULL);
+    bool regent_ban_ok = (vr->envs[0].character == CHAR_REGENT && vr->envs[0].ban_count == 2);
+    RunState& rr = vr->envs[0];
+    for (int t = 0; t < 200; ++t) {
+        populate_card_reward(rr, t % 3);
+        for (int i = 0; i < rr.num_card_offers; ++i) if (is_card_banned(rr, rr.card_offers[i].id)) regent_ban_ok = false;
+    }
+    for (int t = 0; t < 60; ++t) {
+        enter_shop_room(rr);
+        for (int i = 0; i < 5; ++i) if (is_card_banned(rr, rr.shop.cards[i].id)) regent_ban_ok = false;
+    }
+    for (int t = 0; t < 60; ++t) {
+        populate_specific_card_reward(rr, static_cast<uint8_t>(2 + (t % 3)), 0, 0);
+        for (int i = 0; i < rr.num_card_offers; ++i) if (is_card_banned(rr, rr.card_offers[i].id)) regent_ban_ok = false;
+    }
+    e2e_v3_vec_destroy(vr);
+
+    check(ban_zero_leaks && multi_ok && unban_ok && fool_ban_ok && necro_ban_ok && regent_ban_ok,
+          "4. Multi-Group Card-Pool Banning (Silent+Fool+Necro+Regent) zero-leak across rewards/shops");
 }
 
 int main() {

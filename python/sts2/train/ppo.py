@@ -84,7 +84,7 @@ def _ppo_v3_loss_impl(
     macro_pg_weight: float = 1.0,
     m_mcts_ovr: torch.Tensor | None = None,
     m_pi_mcts: torch.Tensor | None = None,
-    mcts_kl_coef: float = 0.0,
+    mcts_kl_coef: torch.Tensor | float = 0.0,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
@@ -143,7 +143,7 @@ def _ppo_v3_loss_impl(
     ent_weights = mmc * ent_m_t + c_mask * ent_c_t
     ent_bonus = (ent_per_step * ent_weights * pg_mask).sum() / pg_denom
 
-    if m_mcts_ovr is not None and m_pi_mcts is not None and mcts_kl_coef > 0.0:
+    if m_mcts_ovr is not None and m_pi_mcts is not None:
         pi_t = m_pi_mcts.float()
         pi_sum = pi_t.sum(dim=-1, keepdim=True)
         pi_valid = m_mcts_ovr * pi_sum.squeeze(-1).gt(1e-6).float()
@@ -151,9 +151,14 @@ def _ppo_v3_loss_impl(
         ce_m = -(pi_norm * log_probs.clamp(min=-50.0)).sum(dim=-1)
         ent_pi = -(pi_norm * pi_norm.clamp(min=1e-8).log()).sum(dim=-1)
         kl_m_per = (ce_m - ent_pi).clamp(min=0.0)
-        mcts_kl_loss = (kl_m_per * pi_valid).sum() / pi_valid.sum().clamp(min=8.0)
+        kl_m_sum = (kl_m_per * pi_valid).sum()
+        # Normalize by global microbatch size B (not pi_valid.sum()) so MCTS steps do not
+        # get amplified 1/f_m (~12x) relative to PPO PG and combat entropy bonus!
+        mcts_kl_loss = kl_m_sum / float(pi_valid.numel())
+        mcts_kl_log = kl_m_sum / pi_valid.sum().clamp(min=1.0)
     else:
         mcts_kl_loss = pg_loss.new_zeros(())
+        mcts_kl_log = mcts_kl_loss
 
     loss = (
         pg_loss + vf_coef * vf_total + aux_hp_coef * aux_hp_loss + mcts_kl_coef * mcts_kl_loss - ent_bonus
@@ -178,7 +183,7 @@ def _ppo_v3_loss_impl(
         ent_c_cnt.detach(),
         ent_m_sum.detach(),
         ent_m_cnt.detach(),
-        mcts_kl_loss.detach(),
+        mcts_kl_log.detach(),
     )
 
 
@@ -214,7 +219,7 @@ def _ppo_v3_loss_with_stats(
     macro_pg_weight: float = 1.0,
     m_mcts_ovr: torch.Tensor | None = None,
     m_pi_mcts: torch.Tensor | None = None,
-    mcts_kl_coef: float = 0.0,
+    mcts_kl_coef: torch.Tensor | float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compiled-friendly wrapper fusing all 12 detached metric scalars into one (12,) float64 vector."""
     (
@@ -284,7 +289,7 @@ def main() -> None:
     p.add_argument("--no-pile-split", action="store_true")
     p.add_argument("--no-conseq-1ply", action="store_true")
     p.add_argument("--no-pos-equivariant", action="store_true")
-    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "mixed_all"], default="ironclad")
+    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "regent", "mixed_all"], default="ironclad")
 
     p.add_argument("--n-envs", type=int, default=512)
     p.add_argument("--rollout-steps", type=int, default=128)
@@ -336,15 +341,21 @@ def main() -> None:
     p.add_argument("--mcts-rollout-p-thresh", type=float, default=0.80)
     p.add_argument("--mcts-rollout-elite-p-thresh", type=float, default=0.90)
     p.add_argument("--mcts-rollout-boss-p-cap", type=float, default=0.995)
-    p.add_argument("--mcts-rollout-unlock-wr", type=float, default=0.0, help="Min eval_wr to permanently unlock --mcts-rollout (0.0=immediate; e.g. 0.35 for from-scratch runs)")
+    p.add_argument("--mcts-rollout-env-frac", type=float, default=1.0, help="Fraction of full-run envs piloted by Direct MCTS (e.g. 0.50 keeps 50% pure 0-ply on-policy full-runs)")
+    p.add_argument("--mcts-rollout-unlock-wr", type=float, default=0.0, help="Min eval_wr to permanently unlock --mcts-rollout (0.0=immediate; e.g. 0.30 for from-scratch runs)")
+    p.add_argument("--mcts-unlock-max-lr", type=float, default=5e-5, help="Automatic LR cap once --mcts-rollout is active (0.0=disabled; default 5e-5 prevents MCTS-KL over-sharpening)")
+    p.add_argument("--mcts-unlock-min-batch", type=int, default=131072, help="Automatic global batch floor once --mcts-rollout is active (0=disabled; default 131072)")
     # 1:1 Online Dual-Stream MCTS-in-the-Loop Side Stream (0 = disabled)
     p.add_argument("--mcts-side-envs", type=int, default=0, help="Persistent per-rank SearchVecEnvV3 count for online MCTS-PPO (0=disabled, 32=recommended)")
     p.add_argument("--mcts-budget-sec", type=float, default=0.70, help="Wall-clock budget/update for online MCTS side-stream (0.70s balances 0.33s PPO rollout -> ~1:1 roll:opt)")
     p.add_argument("--mcts-worlds", type=int, default=8, help="Determinized worlds W for online MCTS side-stream (8 is Pareto-optimal on 5090)")
     p.add_argument("--mcts-sims", type=int, default=8, help="Serial PUCT sims K per world for online MCTS side-stream (W8xK8=64 sims)")
-    p.add_argument("--mcts-sharp-alpha", type=float, default=0.20, help="Policy sharpening alpha for pi_mcts = visit_dist / Q target")
+    p.add_argument("--mcts-sharp-alpha", type=float, default=0.0, help="Policy sharpening alpha for pi_mcts (default 0.0 = pure PUCT visit dist; >0 causes online self-sharpening)")
     p.add_argument("--mcts-ring-cap", type=int, default=1024, help="Per-rank sliding fresh ring buffer capacity for MCTS-solved combat states")
-    p.add_argument("--mcts-kl-coef", type=float, default=0.10, help="Weight on KL(pi_mcts || pi_theta) auxiliary loss")
+    p.add_argument("--mcts-kl-coef", type=float, default=0.15, help="Target per-sample weight on global-B-normalized KL(pi_mcts || pi_theta) (e.g. 0.50 late-stage)")
+    p.add_argument("--mcts-kl-coef-start", type=float, default=-1.0, help="Optional starting mcts_kl_coef for linear ramp (-1.0=disabled, use constant --mcts-kl-coef)")
+    p.add_argument("--mcts-kl-ramp-start-steps", type=int, default=0, help="Global step to begin ramping mcts_kl_coef from --mcts-kl-coef-start to --mcts-kl-coef")
+    p.add_argument("--mcts-kl-ramp-end-steps", type=int, default=0, help="Global step where mcts_kl_coef finishes ramping to --mcts-kl-coef")
     p.add_argument("--mcts-vwin-coef", type=float, default=0.0, help="Optional weight on BCE(V_win, ep_won) for MCTS side-stream episodes (default 0.0 to keep PPO Critic strictly on-policy)")
     p.add_argument("--mcts-batch-size", type=int, default=0, help="MCTS aux microbatch size (0 = auto match --microbatch-size for zero torch.compile recompile)")
     p.add_argument("--mcts-aux-per-epoch", type=int, default=1, help="Number of optimizer steps per PPO epoch applying MCTS aux gradient (1=last chunk, <=0=every chunk)")
@@ -859,6 +870,7 @@ def main() -> None:
     ent_c_t = torch.zeros((), dtype=torch.float32, device=device)
     ent_m_t = torch.zeros((), dtype=torch.float32, device=device)
     inv_accum_t = torch.ones((), dtype=torch.float32, device=device)
+    mcts_kl_coef_t = torch.zeros((), dtype=torch.float32, device=device)
 
     # Coalesced single-DMA H2D observation slabs + CUDA-Graph Rollout / Bootstrap / Triton GAE Engine
     gpu_slabs_h = [eh.alloc_gpu_obs_slab(device) for eh in env_halves] if device.type == "cuda" else None
@@ -1030,14 +1042,20 @@ def main() -> None:
             p_thresh=args.mcts_rollout_p_thresh,
             elite_p_thresh=args.mcts_rollout_elite_p_thresh,
             boss_p_cap=args.mcts_rollout_boss_p_cap,
+            env_frac=args.mcts_rollout_env_frac,
             use_compile=args.compile,
             use_cudagraph=use_cudagraph,
         )
         if rank == 0:
+            kl_str = (
+                f"kl_c={args.mcts_kl_coef_start:.3f}->{args.mcts_kl_coef:.3f}({args.mcts_kl_ramp_start_steps/1e9:.2f}B..{args.mcts_kl_ramp_end_steps/1e9:.2f}B)"
+                if args.mcts_kl_coef_start >= 0.0
+                else f"kl_c={args.mcts_kl_coef:.3f}"
+            )
             print(
                 f"[Direct MCTS Rollout] mode={args.mcts_rollout_combat_mode} W={args.mcts_worlds}xK={args.mcts_sims} "
                 f"trig={args.mcts_rollout_trigger}({args.mcts_rollout_p_thresh:.2f}/{args.mcts_rollout_elite_p_thresh:.2f}/{args.mcts_rollout_boss_p_cap:.3f}) "
-                f"kl_c={args.mcts_kl_coef:.3f} alpha={args.mcts_sharp_alpha:.2f} "
+                f"env_frac={args.mcts_rollout_env_frac:.2f} {kl_str} alpha={args.mcts_sharp_alpha:.2f} "
                 f"unlock_wr={args.mcts_rollout_unlock_wr*100:.1f}% unlocked={int(mcts_rollout_unlocked)} stop={args.mcts_stop_steps:,}",
                 flush=True,
             )
@@ -1133,7 +1151,19 @@ def main() -> None:
             )
 
     for upd in range(start_update + 1, total_updates + 1):
+        mcts_roll_active_upd = bool(
+            mcts_rollout_helper is not None
+            and mcts_rollout_unlocked
+            and (args.mcts_stop_steps == 0 or global_steps < args.mcts_stop_steps)
+        )
         target_global_batch, lr_now, b_stage, l_stage = scheduler.get_batch_and_lr(upd, global_steps)
+        if mcts_roll_active_upd:
+            if args.mcts_unlock_max_lr > 0.0 and lr_now > args.mcts_unlock_max_lr:
+                lr_now = float(args.mcts_unlock_max_lr)
+            if args.mcts_unlock_min_batch > 0:
+                min_b = min(int(args.mcts_unlock_min_batch), int(steps_per_update_global))
+                if target_global_batch < min_b:
+                    target_global_batch = min_b
         eff_grad_accum = max(1, target_global_batch // max(1, args.microbatch_size * world))
         eff_global_batch = args.microbatch_size * eff_grad_accum * world
         for pg_opt in optimizer.param_groups:
@@ -1189,11 +1219,6 @@ def main() -> None:
         # ------------------------------------------------------------------
         ddp_model.eval()
         t_roll0 = time.perf_counter()
-        mcts_roll_active_upd = bool(
-            mcts_rollout_helper is not None
-            and mcts_rollout_unlocked
-            and (args.mcts_stop_steps == 0 or global_steps < args.mcts_stop_steps)
-        )
         mcts_roll_searched = 0
         mcts_roll_flips = 0
         mcts_roll_sec = 0.0
@@ -1777,11 +1802,23 @@ def main() -> None:
         mcts_kl_sum = 0.0
         mcts_vw_sum = 0.0
         mcts_aux_n = 0
-        eff_mcts_roll_kl_coef = (
-            float(args.mcts_kl_coef)
-            if (args.mcts_rollout and args.mcts_rollout_combat_mode == "kl" and mcts_roll_active_upd)
-            else 0.0
-        )
+        if args.mcts_rollout and args.mcts_rollout_combat_mode == "kl" and mcts_roll_active_upd:
+            if args.mcts_kl_coef_start >= 0.0:
+                if args.mcts_kl_ramp_end_steps > args.mcts_kl_ramp_start_steps:
+                    t_kl = (global_steps - args.mcts_kl_ramp_start_steps) / float(
+                        args.mcts_kl_ramp_end_steps - args.mcts_kl_ramp_start_steps
+                    )
+                    t_kl = max(0.0, min(1.0, t_kl))
+                else:
+                    t_kl = 1.0 if global_steps >= args.mcts_kl_ramp_start_steps else 0.0
+                eff_mcts_roll_kl_coef = float(args.mcts_kl_coef_start) + t_kl * (
+                    float(args.mcts_kl_coef) - float(args.mcts_kl_coef_start)
+                )
+            else:
+                eff_mcts_roll_kl_coef = float(args.mcts_kl_coef)
+        else:
+            eff_mcts_roll_kl_coef = 0.0
+        mcts_kl_coef_t.fill_(eff_mcts_roll_kl_coef)
         use_ddp_nosync = isinstance(ddp_model, DDP) and eff_grad_accum > 1
 
         micro_bs = args.microbatch_size
@@ -1989,7 +2026,7 @@ def main() -> None:
                             cfg.mile_min, cfg.mile_max, cfg.mile_bins,
                             cfg.combat_min, cfg.combat_max, cfg.combat_bins,
                             args.macro_pg_weight,
-                            mm_ovr, m_pi, eff_mcts_roll_kl_coef,
+                            mm_ovr, m_pi, mcts_kl_coef_t,
                         )
                         loss.backward()
 
@@ -2040,7 +2077,7 @@ def main() -> None:
             if args.mcts_rollout:
                 srch_pct_u = 100.0 * float(mcts_roll_searched) / max(1.0, float(B_flat))
                 mcts_str = (
-                    f" mctsR=({mcts_roll_sec:.2f}s {srch_pct_u:.1f}%/{mcts_roll_flips}f kl={mcts_roll_kl_avg:.3f})"
+                    f" mctsR=({mcts_roll_sec:.2f}s {srch_pct_u:.1f}%/{mcts_roll_flips}f kl={mcts_roll_kl_avg:.3f}@{eff_mcts_roll_kl_coef:.2f})"
                     if mcts_roll_active_upd
                     else " mctsR=LOCKED"
                 )

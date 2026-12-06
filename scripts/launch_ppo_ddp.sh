@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Unified distributed WSD PPO training launcher (single- or multi-node via torchrun).
-# Supports ironclad | silent | fool | necrobinder | mixed | mixed_all.
+# Supports ironclad | silent | fool | necrobinder | regent | mixed | mixed_all.
 # Configure distributed topology via NNODES, NPROC_PER_NODE, NODE_RANK, MASTER_ADDR, MASTER_PORT.
 WORKDIR="${WORKDIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 TORCHRUN="${TORCHRUN:-torchrun}"
@@ -17,10 +17,10 @@ CHARACTER="${2:-ironclad}"
 shift $(( $# >= 2 ? 2 : $# ))
 
 case "${CHARACTER}" in
-  ironclad|silent|fool|necrobinder|mixed|mixed_all) ;;
+  ironclad|silent|fool|necrobinder|regent|mixed|mixed_all) ;;
   *)
-    echo "ERROR: Invalid CHARACTER='${CHARACTER}' (expected ironclad|silent|fool|necrobinder|mixed|mixed_all)." >&2
-    echo "Usage: $0 [SAVE_DIR] [CHARACTER=ironclad|silent|fool|necrobinder|mixed|mixed_all] [EXTRA_ARGS...]" >&2
+    echo "ERROR: Invalid CHARACTER='${CHARACTER}' (expected ironclad|silent|fool|necrobinder|regent|mixed|mixed_all)." >&2
+    echo "Usage: $0 [SAVE_DIR] [CHARACTER=ironclad|silent|fool|necrobinder|regent|mixed|mixed_all] [EXTRA_ARGS...]" >&2
     exit 1
     ;;
 esac

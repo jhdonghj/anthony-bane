@@ -63,7 +63,9 @@ inline void compute_root_micro_scores(
             has_playable_skl = true;
         }
         const int8_t eff_cost = get_card_cost_in_combat(s, hc);
+        const int16_t eff_scost = get_card_star_cost_in_combat(s, hc, cm);
         if (eff_cost <= 0 && !(cm.meta_flags & CMF_XCOST) &&
+            eff_scost <= 0 && !(cm.meta_flags & CMF_XSTAR) &&
             ct != CT_STATUS && ct != CT_CURSE && !is_self_dmg_card(hc.id)) {
             has_playable_0cost_clean = true;
         }
@@ -86,9 +88,12 @@ inline void compute_root_micro_scores(
             const CardType ct = get_effective_card_type(hc, cm);
 
             float sc = 0.35f;
-            // 1. Clean 0-cost play preference over EndTurn on tie
+            // 1. Clean 0-cost play preference over EndTurn on tie (exclude Star-spending & X-Star cards!)
             const int8_t eff_cost = get_card_cost_in_combat(s, hc);
-            if (eff_cost <= 0 && !(cm.meta_flags & CMF_XCOST) && ct != CT_STATUS && ct != CT_CURSE && !is_self_dmg_card(hc.id)) {
+            const int16_t eff_scost = get_card_star_cost_in_combat(s, hc, cm);
+            if (eff_cost <= 0 && !(cm.meta_flags & CMF_XCOST) &&
+                eff_scost <= 0 && !(cm.meta_flags & CMF_XSTAR) &&
+                ct != CT_STATUS && ct != CT_CURSE && !is_self_dmg_card(hc.id)) {
                 sc += 0.15f;
             }
             // 2. Setup-before-Payoff general ordering rules:
@@ -166,6 +171,16 @@ struct LoopSigV3 {
     uint8_t  osty_attacks_turn = 0;
     uint8_t  necro_turn_flags = 0;
     uint8_t  attacks_started_turn = 0;
+    uint8_t  stars = 0;
+    uint8_t  regent_turn_flags = 0;
+    uint8_t  galactic_dust_ctr = 0;
+    uint8_t  void_form_played_turn = 0;
+    uint8_t  stars_gained_turn = 0;
+    uint8_t  cards_generated_combat = 0;
+    uint8_t  orbit_inst_cnt = 0;
+    uint8_t  orbit_inst_spent[4] = {};
+    uint8_t  monologue_inst_cnt = 0;
+    uint8_t  skills_played_turn = 0;
     uint16_t relic_flags = 0;
     uint16_t cards_played_turn = 0;
     int16_t  hp = 0;
@@ -268,6 +283,16 @@ inline LoopSigV3 make_loop_sig(const RunState& r) noexcept {
         sig.osty_hp = p.osty_hp;
         sig.osty_max_hp = p.osty_max_hp;
         sig.borrowed_time_pwr = p.powers.get(PowerId::BORROWED_TIME_POWER);
+        sig.stars = p.stars;
+        sig.regent_turn_flags = p.regent_turn_flags;
+        sig.galactic_dust_ctr = p.galactic_dust_ctr;
+        sig.void_form_played_turn = p.void_form_played_turn;
+        sig.stars_gained_turn = p.stars_gained_turn;
+        sig.cards_generated_combat = p.cards_generated_combat;
+        sig.orbit_inst_cnt = p.orbit_inst_cnt;
+        for (int oi = 0; oi < 4; ++oi) sig.orbit_inst_spent[oi] = p.orbit_inst_spent[oi];
+        sig.monologue_inst_cnt = p.monologue_inst_cnt;
+        sig.skills_played_turn = p.skills_played_turn;
         sig.relic_flags = p.relic_flags;
         sig.cards_played_turn = p.cards_played_turn;
         sig.hp = p.hp;
@@ -315,7 +340,18 @@ inline bool is_verified_productive_loop(
     if (prev.attacks_started_turn == 0 && cur.attacks_started_turn > 0 && cur_cbt.player.powers.get(PowerId::LETHALITY_POWER) > 0) return false;
     if (cur.juggling_attacks != prev.juggling_attacks && cur_cbt.player.powers.get(PowerId::JUGGLING_POWER) > 0) return false;
     if (cur.piles_hash != prev.piles_hash) return false;
-    if (cur.energy < prev.energy || cur.hp < prev.hp || cur.block < prev.block) return false;
+    if (cur.energy < prev.energy || cur.stars < prev.stars || cur.hp < prev.hp || cur.block < prev.block) return false;
+    if (cur.regent_turn_flags != prev.regent_turn_flags) return false;
+    if (cur.stars_gained_turn < prev.stars_gained_turn || cur.cards_generated_combat < prev.cards_generated_combat) return false;
+    if (cur.orbit_inst_cnt != prev.orbit_inst_cnt || cur.monologue_inst_cnt != prev.monologue_inst_cnt) return false;
+    for (int oi = 0; oi < cur.orbit_inst_cnt && oi < 4; ++oi) {
+        if (cur.orbit_inst_spent[oi] < prev.orbit_inst_spent[oi]) return false; // Blocks periodic 4-energy Orbit refund!
+    }
+    if ((cur_cbt.player.regent_relic_mask & RGF_GALACTIC_DUST) && cur.galactic_dust_ctr < prev.galactic_dust_ctr) return false;
+    if (cur_cbt.player.powers.get(PowerId::VOID_FORM_POWER) > 0 && cur.void_form_played_turn != prev.void_form_played_turn) return false;
+    // Periodic mod-3 Skill guard (MakeItSo / LetterOpener): disallow cycles that cross a multiple-of-3 boundary without period 3!
+    if ((cur.skills_played_turn / 3) != (prev.skills_played_turn / 3) &&
+        ((cur.skills_played_turn - prev.skills_played_turn) % 3) != 0) return false;
     if (cur.player_str < prev.player_str) return false;
     for (int k = 0; k < LOOP_NUM_CONSUMABLE_BUFFS; ++k) {
         if (cur.consumable_buffs[k] < prev.consumable_buffs[k]) return false; // Never consumed ANY 1-shot buff!
@@ -453,7 +489,7 @@ struct WorldTreeV3 {
         return pa.cards_played_turn == pb.cards_played_turn &&
                pa.potions_used_combat == pb.potions_used_combat &&
                pa.hp == pb.hp && pa.max_hp == pb.max_hp &&
-               pa.block == pb.block && pa.energy == pb.energy &&
+               pa.block == pb.block && pa.energy == pb.energy && pa.stars == pb.stars &&
                pa.hand.count == pb.hand.count &&
                pa.draw.count == pb.draw.count &&
                pa.discard.count == pb.discard.count &&
@@ -957,6 +993,7 @@ inline void build_turn_beam_for_env(
         }
         CombatState probe = base_r.combat;
         if (!step_action(probe, 1 + h * 6 + t0)) continue;
+        if (probe.round_num != base_r.combat.round_num || probe.player.turn_num != base_r.combat.player.turn_num || (probe.end_turn_flags & 4u)) return; // Immediate end-turn card (e.g. VoidForm, incl. ExtraTurn) -> fallback to MCTS!
         if (probe.choice.mode != CHOICE_NONE) return;
         if (step_used_nondet_rng(base_r.combat, probe, alive_root)) return;
         if (!draw_pile_untouched(base_r.combat.player.draw, probe.player.draw)) return;
@@ -1000,10 +1037,14 @@ inline void build_turn_beam_for_env(
             const int16_t estr = ep.get(PowerId::STRENGTH_POWER);
             if (estr < 0) debuff_val += std::min<int32_t>(10, static_cast<int32_t>(-estr)) * 4;
         }
+        const int32_t regent_stack = (cs.player.character == CHAR_REGENT)
+            ? (static_cast<int32_t>(cs.player.stars) * 4 + static_cast<int32_t>(std::min<uint16_t>(200, cs.player.forge_total_combat)) * 2)
+            : 0;
         const int32_t fool_stack = std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::AIM_POWER))) * 2 +
                                    std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::STRETCH_POWER))) * 2 +
                                    std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::EXTRA_TURN_POWER))) * 75 +
-                                   (cs.player.osty_alive ? (static_cast<int32_t>(cs.player.osty_hp) * 2) : 0);
+                                   (cs.player.osty_alive ? (static_cast<int32_t>(cs.player.osty_hp) * 2) : 0) +
+                                   regent_stack;
         return edmg * 3 + static_cast<int32_t>(cs.player.block) * 2 + pw_gain * 18 + debuff_val + fool_stack - hpl * 5;
     };
 
@@ -1082,6 +1123,7 @@ inline void build_turn_beam_for_env(
                     if (nxt_r.combat.won && nxt_r.combat.player.hp > 0) return;
                     continue;
                 }
+                if (nxt_r.combat.round_num != cs.round_num || nxt_r.combat.player.turn_num != cs.player.turn_num || (nxt_r.combat.end_turn_flags & 4u)) return; // Immediate end-turn card (VoidForm, incl. ExtraTurn) -> fallback to MCTS!
                 if (nxt_r.combat.choice.mode != CHOICE_NONE) return; // Non-det choice appeared mid-turn -> fallback to MCTS!
                 if (step_used_nondet_rng(cs, nxt_r.combat, alive_c)) return;
                 if (!draw_pile_untouched(cs.player.draw, nxt_r.combat.player.draw)) return;

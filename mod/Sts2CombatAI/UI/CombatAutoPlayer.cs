@@ -281,6 +281,7 @@ public sealed class CombatAutoPlayer
             "IRONCLAD" => E2Ev3Loc.T("铁甲战士", "Ironclad"),
             "FOOL" => E2Ev3Loc.T("愚者", "Fool"),
             "NECROBINDER" => E2Ev3Loc.T("亡灵契约师", "Necrobinder"),
+            "REGENT" => E2Ev3Loc.T("储君", "Regent"),
             _ => E2Ev3Loc.T("静默猎手", "Silent"),
         };
         string ascTag = LoopAscension >= 0 ? $" A{LoopAscension}" : "";

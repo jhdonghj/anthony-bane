@@ -1134,11 +1134,14 @@ inline bool exact_execute_enemy_move(CombatState& s, int enemy_idx) noexcept {
                        cid == CardId::STRIKE_SILENT || cid == CardId::DEFEND_SILENT ||
                        cid == CardId::NEUTRALIZE || cid == CardId::SURVIVOR ||
                        cid == CardId::STRIKE_NECROBINDER || cid == CardId::DEFEND_NECROBINDER ||
-                       cid == CardId::BODYGUARD || cid == CardId::UNLEASH;
+                       cid == CardId::BODYGUARD || cid == CardId::UNLEASH ||
+                       cid == CardId::STRIKE_REGENT || cid == CardId::DEFEND_REGENT ||
+                       cid == CardId::FALLING_STAR || cid == CardId::VENERATE;
             };
             auto is_uncommon = [](CardId cid) {
                 if (is_silent_uncommon_card(cid)) return true;
                 if (is_necro_uncommon_card(cid)) return true;
+                if (is_regent_uncommon_card(cid)) return true;
                 switch (cid) {
                     case CardId::ASHEN_STRIKE: case CardId::BATTLE_TRANCE: case CardId::BLOODLETTING:
                     case CardId::BLUDGEON: case CardId::BULLY: case CardId::BURNING_PACT:
@@ -1160,8 +1163,9 @@ inline bool exact_execute_enemy_move(CombatState& s, int enemy_idx) noexcept {
                 switch (cid) {
                     case CardId::ABUNDANCE: case CardId::APOTHEOSIS: case CardId::APPARITION:
                     case CardId::BREAK_ID: case CardId::BRIGHTEST_FLAME: case CardId::CORRUPTION:
-                    case CardId::FORBIDDEN_GRIMOIRE: case CardId::MAUL: case CardId::NEOWS_FURY:
-                    case CardId::PROTECTOR: case CardId::RELAX: case CardId::SUPPRESS:
+                    case CardId::FORBIDDEN_GRIMOIRE: case CardId::MAUL: case CardId::METEOR_SHOWER:
+                    case CardId::NEOWS_FURY: case CardId::PROTECTOR: case CardId::RELAX:
+                    case CardId::SUPPRESS: case CardId::THE_SEALED_THRONE:
                     case CardId::WHISTLE: case CardId::WISH: case CardId::WRAITH_FORM:
                         return true;
                     default: return false;

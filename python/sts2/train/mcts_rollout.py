@@ -137,6 +137,7 @@ class DirectMctsRolloutHelper:
         p_thresh: float = 0.80,
         elite_p_thresh: float = 0.90,
         boss_p_cap: float = 0.995,
+        env_frac: float = 1.0,
         use_compile: bool = True,
         use_cudagraph: bool = True,
         use_pingpong: bool = False,
@@ -158,6 +159,7 @@ class DirectMctsRolloutHelper:
         self.p_thresh = float(p_thresh)
         self.elite_p_thresh = float(elite_p_thresh)
         self.boss_p_cap = float(boss_p_cap)
+        self.env_frac = max(0.0, min(1.0, float(env_frac)))
 
         d20 = (ctypes.c_int32 * 20)()
         self.lib.s3_get_schema_dims(d20)
@@ -239,6 +241,9 @@ class DirectMctsRolloutHelper:
         top1: np.ndarray,
     ) -> np.ndarray:
         base = (is_fc != 0) & (nleg > 1)
+        if self.env_frac < 1.0:
+            n_keep = int(round(base.shape[0] * self.env_frac))
+            base[n_keep:] = False
         if self.trigger == "boss_elite":
             e_th = max(self.p_thresh, self.elite_p_thresh)
             m1 = (rk == 1) & (top1 < e_th)

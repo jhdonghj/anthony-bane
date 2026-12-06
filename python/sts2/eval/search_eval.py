@@ -103,6 +103,7 @@ class MicroPlayTracker:
                 "ASSASSINATE", "EXPOSE",
                 "WAH_TOUCH", "HOBBLING_SHOT", "UPROOT", "NAIL", "THE_EMPRESS",
                 "FEAR", "HIGH_FIVE", "PUTREFY",
+                "FALLING_STAR", "KNOW_THY_PLACE", "METEOR_SHOWER", "COMET",
             )
         }
         self.VULN_CIDS.discard(-1)
@@ -121,6 +122,10 @@ class MicroPlayTracker:
                 "DEVOUR_LIFE", "HAUNT", "LETHALITY", "NECRO_MASTERY",
                 "NEUROSURGE", "PAGESTORM", "REAPER_FORM", "SENTRY_MODE", "SHROUD",
                 "SLEIGHT_OF_FLESH", "SPIRIT_OF_ASH", "FORBIDDEN_GRIMOIRE",
+                "ARSENAL", "BLACK_HOLE", "CHILD_OF_THE_STARS", "FURNACE", "GENESIS",
+                "MONARCHS_GAZE", "NEUTRON_AEGIS", "ORBIT", "PALE_BLUE_DOT", "PARRY",
+                "PILLAR_OF_CREATION", "ROYALTIES", "SEEKING_EDGE", "SPECTRUM_SHIFT",
+                "SWORD_SAGE", "THE_SEALED_THRONE", "TYRANNY", "VOID_FORM",
             )
         }
         self.KEY_POWERS.discard(-1)
@@ -203,7 +208,8 @@ class MicroPlayTracker:
                         if 0 <= sidx < at.shape[1] and at[i, sidx] == TOK_HAND_CARD:
                             cost = float(af[i, sidx, 3]) * 5.0
                             is_sc = af[i, sidx, 10] > 0.5
-                            if cost <= 0.01 and not is_sc:
+                            costs_stars = (af[i, sidx, 22] < -0.01) or (af[i, sidx, 23] < -0.5)
+                            if cost <= 0.01 and not is_sc and not costs_stars:
                                 has_0cost = True
                                 break
                 if has_0cost:
@@ -1185,7 +1191,7 @@ def main() -> None:
     p.add_argument("--eps-per-seed", type=int, default=512)
     p.add_argument("--n-envs", type=int, default=256)
     p.add_argument("--ascension", type=int, default=10)
-    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "mixed_all"], default="ironclad")
+    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "regent", "mixed_all"], default="ironclad")
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--out-json", default="")
     p.add_argument("--name", default="")

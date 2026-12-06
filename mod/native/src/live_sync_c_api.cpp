@@ -36,6 +36,9 @@ static inline uint16_t find_relic_catalog_idx_by_id(RelicId rid) noexcept {
     for (uint16_t i = 0; i < kNumNecroRelics; ++i) {
         if (kNecroRelicCatalog[i].id == rid) return static_cast<uint16_t>(kNecroRelicCatBase + i);
     }
+    for (uint16_t i = 0; i < kNumRegentRelics; ++i) {
+        if (kRegentRelicCatalog[i].id == rid) return static_cast<uint16_t>(kRegentRelicCatBase + i);
+    }
     return 0xFFFF;
 }
 
@@ -373,6 +376,28 @@ struct LiveNecroExtra {
     uint8_t  disc_played_turn_mask[10];
 };
 static_assert(sizeof(LiveNecroExtra) == 540, "LiveNecroExtra ABI size must be 540 bytes");
+
+// Regent combat/run state sync struct (9th ABI, zero break to Ironclad/Silent/Fool/Necro!)
+struct LiveRegentExtra {
+    uint8_t  stars;
+    uint8_t  stars_gained_turn;
+    uint8_t  stars_spent_turn;
+    uint8_t  cards_generated_combat;
+    uint8_t  galactic_dust_ctr;
+    uint8_t  regent_turn_flags;
+    uint8_t  void_form_played_turn;
+    uint8_t  orbit_inst_cnt;
+    uint8_t  orbit_inst_spent[4];
+    uint8_t  monologue_inst_cnt;
+    uint8_t  _pad0;
+    uint16_t forge_total_combat;
+    int16_t  monologue_inst_applied[4];
+    uint8_t  enemy_atk_hits_turn[6];
+    uint8_t  _pad1[2];
+    int8_t   hand_star_cost_ov[10];
+    uint8_t  _pad2[2];
+};
+static_assert(sizeof(LiveRegentExtra) == 44, "LiveRegentExtra ABI size must be 44 bytes");
 
 struct LockStepCombatOut {
     int32_t ok, done, choice_mode;
@@ -836,6 +861,7 @@ STS2_API int32_t e2e_v3_live_v31_extra_size() { return static_cast<int32_t>(size
 STS2_API int32_t e2e_v3_live_silent_extra_size() { return static_cast<int32_t>(sizeof(LiveSilentExtra)); }
 STS2_API int32_t e2e_v3_live_fool_extra_size() { return static_cast<int32_t>(sizeof(LiveFoolExtra)); }
 STS2_API int32_t e2e_v3_live_necro_extra_size() { return static_cast<int32_t>(sizeof(LiveNecroExtra)); }
+STS2_API int32_t e2e_v3_live_regent_extra_size() { return static_cast<int32_t>(sizeof(LiveRegentExtra)); }
 
 STS2_API RunState* e2e_v2_run_state_create() { return new RunState(); }
 STS2_API void e2e_v2_run_state_destroy(RunState* r) { delete r; }
@@ -888,11 +914,12 @@ STS2_API void e2e_v2_sync_live_run(
     r->elites_killed = static_cast<uint8_t>(std::clamp<int32_t>(d->elites_killed, 0, 255));
     r->combats_won_act = static_cast<uint8_t>(std::clamp<int32_t>(d->combats_won_act, 0, 255));
 
-    // Sync relics — handles kRelicCatalog, kSilentRelicCatalog, kFoolRelicCatalog, AND kNecroRelicCatalog cleanly!
+    // Sync relics — handles kRelicCatalog, kSilentRelicCatalog, kFoolRelicCatalog, kNecroRelicCatalog, AND kRegentRelicCatalog cleanly!
     r->num_relics = 0;
     bool detected_silent = false;
     bool detected_fool = false;
     bool detected_necro = false;
+    bool detected_regent = false;
     const int n_rel = std::clamp<int32_t>(d->num_relics, 0, MAX_RUN_RELICS);
     for (int i = 0; i < n_rel; ++i) {
         int32_t raw_id = d->relic_ids[i];
@@ -913,15 +940,20 @@ STS2_API void e2e_v2_sync_live_run(
             run_mark_catalog_relic(*r, cat);
             r->fool_relic_mask |= kFoolRelicCatalog[cat - kFoolRelicCatBase].fool_flag;
             detected_fool = true;
-        } else if (cat < kNumAllRelicCatalog) {
+        } else if (cat < kRegentRelicCatBase) {
             run_mark_catalog_relic(*r, cat);
             r->necro_relic_mask |= kNecroRelicCatalog[cat - kNecroRelicCatBase].necro_flag;
             detected_necro = true;
+        } else if (cat < kNumAllRelicCatalog) {
+            run_mark_catalog_relic(*r, cat);
+            r->regent_relic_mask |= kRegentRelicCatalog[cat - kRegentRelicCatBase].regent_flag;
+            detected_regent = true;
         }
         if (rid == RelicId::BURNING_BLOOD) r->has_burning_blood = 1;
         if (rid == RelicId::RING_OF_THE_SNAKE || rid == RelicId::RING_OF_THE_DRAKE) detected_silent = true;
         if (rid == RelicId::SONG_BOW || rid == RelicId::STORYTELLER) detected_fool = true;
         if (rid == RelicId::BOUND_PHYLACTERY || rid == RelicId::PHYLACTERY_UNBOUND) detected_necro = true;
+        if (rid == RelicId::DIVINE_RIGHT || rid == RelicId::DIVINE_DESTINY) detected_regent = true;
     }
 
     if (r->potion_slots == 0) {
@@ -950,6 +982,9 @@ STS2_API void e2e_v2_sync_live_run(
         if (c == CardId::STRIKE_NECROBINDER || c == CardId::DEFEND_NECROBINDER || c == CardId::BODYGUARD || c == CardId::UNLEASH) {
             detected_necro = true;
         }
+        if (c == CardId::STRIKE_REGENT || c == CardId::DEFEND_REGENT || c == CardId::FALLING_STAR || c == CardId::VENERATE) {
+            detected_regent = true;
+        }
         r->deck[r->deck_count++] = {
             c,
             d->deck_upg[i] ? uint8_t(1) : uint8_t(0),
@@ -958,7 +993,8 @@ STS2_API void e2e_v2_sync_live_run(
             0
         };
     }
-    if (detected_necro) r->character = CHAR_NECROBINDER;
+    if (detected_regent) r->character = CHAR_REGENT;
+    else if (detected_necro) r->character = CHAR_NECROBINDER;
     else if (detected_fool) r->character = CHAR_FOOL;
     else if (detected_silent) r->character = CHAR_SILENT;
 
@@ -1188,6 +1224,8 @@ STS2_API void e2e_v2_sync_live_run(
                 if (r->deck[k].id == CardId::MAD_SCIENCE && r->deck[k].misc == 0) r->deck[k].misc = ms_miscs[ms_i++];
         }
         cp.necro_relic_mask = r->necro_relic_mask;
+        cp.regent_relic_mask = r->regent_relic_mask;
+        cp.galactic_dust_ctr = r->galactic_dust_ctr;
         if (r->has_burning_blood && !cp.has_relic(RelicId::BURNING_BLOOD)) {
             cp.relics[0] = RelicId::BURNING_BLOOD; cp.relic_count = 1;
         } else if (cp.has_relic(RelicId::BURNING_BLOOD)) {
@@ -1351,7 +1389,8 @@ STS2_API void e2e_v3_set_v31_extra(RunState* r, const LiveRunV31Extra* x) {
 
 STS2_API void e2e_v3_set_silent_extra(RunState* r, const LiveSilentExtra* s) {
     if (!r || !s) return;
-    const uint8_t ch = (s->character == CHAR_NECROBINDER) ? CHAR_NECROBINDER :
+    const uint8_t ch = (s->character == CHAR_REGENT) ? CHAR_REGENT :
+                       (s->character == CHAR_NECROBINDER) ? CHAR_NECROBINDER :
                        (s->character == CHAR_FOOL) ? CHAR_FOOL :
                        (s->character == CHAR_SILENT) ? CHAR_SILENT : CHAR_IRONCLAD;
     r->character = ch;
@@ -1360,6 +1399,7 @@ STS2_API void e2e_v3_set_silent_extra(RunState* r, const LiveSilentExtra* s) {
     p.silent_relic_mask = r->silent_relic_mask;
     p.fool_relic_mask = r->fool_relic_mask;
     p.necro_relic_mask = r->necro_relic_mask;
+    p.regent_relic_mask = r->regent_relic_mask;
     p.cards_drawn_combat = s->cards_drawn_combat;
     p.shivs_played_turn = s->shivs_played_turn;
     p.discards_this_turn = s->discards_this_turn;
@@ -1505,6 +1545,52 @@ STS2_API void e2e_v3_set_necro_extra(RunState* r, const LiveNecroExtra* n) {
     }
 }
 
+STS2_API void e2e_v3_set_regent_extra(RunState* r, const LiveRegentExtra* reg) {
+    if (!r || !reg) return;
+    PlayerState& p = r->combat.player;
+    p.regent_relic_mask      = r->regent_relic_mask;
+    r->galactic_dust_ctr     = static_cast<uint8_t>(reg->galactic_dust_ctr % 10);
+    p.galactic_dust_ctr      = r->galactic_dust_ctr;
+    p.stars                  = reg->stars;
+    p.stars_gained_turn      = reg->stars_gained_turn;
+    p.stars_spent_turn       = reg->stars_spent_turn;
+    p.cards_generated_combat = reg->cards_generated_combat;
+    p.regent_turn_flags      = reg->regent_turn_flags;
+    p.void_form_played_turn  = reg->void_form_played_turn;
+    p.forge_total_combat     = reg->forge_total_combat;
+    p.orbit_inst_cnt         = std::min<uint8_t>(reg->orbit_inst_cnt, 4);
+    for (int i = 0; i < 4; ++i) {
+        p.orbit_inst_spent[i] = (i < p.orbit_inst_cnt) ? static_cast<uint8_t>(reg->orbit_inst_spent[i] % 4) : uint8_t(0);
+    }
+    p.monologue_inst_cnt = std::min<uint8_t>(reg->monologue_inst_cnt, 4);
+    for (int i = 0; i < 4; ++i) {
+        p.monologue_inst_applied[i] = (i < p.monologue_inst_cnt)
+            ? static_cast<uint8_t>(std::clamp<int16_t>(reg->monologue_inst_applied[i], 0, 255))
+            : uint8_t(0);
+    }
+    for (int ei = 0; ei < MAX_ENEMIES; ++ei) {
+        r->combat.enemies[ei].atk_hits_taken_turn = reg->enemy_atk_hits_turn[ei];
+    }
+    if (reg->forge_total_combat > 0) {
+        const int16_t blade_misc = static_cast<int16_t>(std::min<uint16_t>(9999, reg->forge_total_combat));
+        for (int i = 0; i < p.exhaust.count && i < MAX_PILE; ++i) {
+            if (p.exhaust.cards[i].id == CardId::SOVEREIGN_BLADE) {
+                p.exhaust.cards[i].misc = blade_misc;
+            }
+        }
+    }
+    for (int i = 0; i < p.hand.count && i < 10; ++i) {
+        if (reg->hand_star_cost_ov[i] == 0) {
+            const CardMeta cm = get_card_meta(p.hand.cards[i].id);
+            if (cm.star_cost > 0 && !(cm.meta_flags & CMF_XSTAR) &&
+                get_card_star_cost_in_combat(r->combat, p.hand.cards[i], cm) > 0) {
+                // Independent star_free_flags never clobbers energy cost (even under Snecko/Transfigure)!
+                p.hand.cards[i].star_free_flags |= SFF_FREE_TURN;
+            }
+        }
+    }
+}
+
 STS2_API int32_t e2e_v2_get_deck_group(
     const RunState* r, int32_t group_idx, int32_t* out_card_id, int32_t* out_upgraded,
     int32_t* out_ench_id, int32_t* out_ench_amt, int32_t* out_count, int32_t* out_first_deck_idx)
@@ -1538,6 +1624,7 @@ STS2_API int32_t e2e_v2_eval_run_state(
     eval_single_run_state(net_h, *r, cm, cea, csem, lg, &vw, &vm, &vc);
 
     auto is_supported = [&](CardId cid) noexcept -> bool {
+        if (r->character == CHAR_REGENT) return is_regent_supported_card(cid);
         if (r->character == CHAR_NECROBINDER) return is_necrobinder_supported_card(cid);
         if (r->character == CHAR_FOOL) return is_fool_supported_card(cid);
         if (r->character == CHAR_SILENT) return is_silent_supported_card(cid);

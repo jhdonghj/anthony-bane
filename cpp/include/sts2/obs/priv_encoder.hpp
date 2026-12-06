@@ -57,9 +57,12 @@ inline void encode_privileged_state(
             const CardType ct = get_effective_card_type(c, cm);
             const bool upg = (c.flags & CF_UPGRADED) != 0;
             int8_t cost = get_card_cost_in_combat(s_copy, c, /*apply_hand_overrides=*/false);
-            const int32_t dmg = (c.id == CardId::MAD_SCIENCE && (c.misc & 0x4000))
+            int32_t dmg = (c.id == CardId::MAD_SCIENCE && (c.misc & 0x4000))
                 ? ((ct == CT_ATTACK) ? (c.misc & 0xFF) : 0)
                 : (upg ? cm.upg_dmg : cm.base_dmg);
+            if (c.id == CardId::SOVEREIGN_BLADE || c.id == CardId::KINGLY_PUNCH) {
+                dmg += std::max<int32_t>(0, c.misc);
+            }
             const int32_t blk = (c.id == CardId::MAD_SCIENCE && (c.misc & 0x4000))
                 ? ((ct == CT_SKILL) ? (c.misc & 0xFF) : 0)
                 : (upg ? cm.upg_blk : cm.base_blk);
@@ -106,7 +109,11 @@ inline void encode_privileged_state(
                     c.id == CardId::THE_SUN || c.id == CardId::STEADY_CADENCE ||
                     c.id == CardId::SOUL || c.id == CardId::PARSE ||
                     c.id == CardId::SCOURGE || c.id == CardId::FETCH ||
-                    c.id == CardId::NEUROSURGE) {
+                    c.id == CardId::NEUROSURGE ||
+                    c.id == CardId::BIG_BANG || c.id == CardId::DECISIONS_DECISIONS ||
+                    c.id == CardId::GLIMMER || c.id == CardId::GLOW ||
+                    c.id == CardId::PHOTON_CUT || c.id == CardId::PROPHESIZE ||
+                    c.id == CardId::MINION_STRIKE || c.id == CardId::SPOILS_OF_BATTLE) {
                     top5_draw++;
                 }
             }

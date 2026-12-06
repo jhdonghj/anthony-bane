@@ -134,6 +134,7 @@ CHARACTER_MODE_MAP: dict[str, int] = {
     "fool": 3,
     "mixed_all": 4,
     "necrobinder": 5,
+    "regent": 6,
 }
 
 CHARACTER_MEMBER_SETS: dict[str, frozenset[str]] = {
@@ -142,7 +143,8 @@ CHARACTER_MEMBER_SETS: dict[str, frozenset[str]] = {
     "mixed": frozenset({"ironclad", "silent"}),
     "fool": frozenset({"fool"}),
     "necrobinder": frozenset({"necrobinder"}),
-    "mixed_all": frozenset({"ironclad", "silent", "fool", "necrobinder"}),
+    "regent": frozenset({"regent"}),
+    "mixed_all": frozenset({"ironclad", "silent", "fool", "necrobinder", "regent"}),
 }
 
 

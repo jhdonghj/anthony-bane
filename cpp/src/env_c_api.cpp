@@ -34,6 +34,7 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
     bool any_vuln = false;
     bool any_dislike = false;
     bool any_debilitate = false;
+    bool any_conqueror = false;
     for (int e = 0; e < c.num_enemies && e < MAX_ENEMIES; ++e) {
         const EnemyState& en = c.enemies[e];
         if (!en.alive || (en.flags & EF_REVIVING)) continue;
@@ -41,6 +42,7 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
         if (en.powers.get(PowerId::VULNERABLE_POWER) > 0) any_vuln = true;
         if (en.powers.get(PowerId::DISLIKE_YOU_POWER) > 0) any_dislike = true;
         if (en.powers.get(PowerId::DEBILITATE_POWER) > 0) any_debilitate = true;
+        if (en.powers.get(PowerId::CONQUEROR_POWER) > 0) any_conqueror = true;
         int32_t eh = std::max<int32_t>(0, static_cast<int32_t>(en.powers.get(PowerId::HANG_POWER)));
         if (eh > max_enemy_hang) max_enemy_hang = eh;
         int32_t ed = std::max<int32_t>(0, static_cast<int32_t>(en.powers.get(PowerId::DOOM_POWER)));
@@ -57,14 +59,17 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
     const int32_t serrated = std::max<int32_t>(0, c.player.powers.get(PowerId::SERRATED_ARROWS_POWER));
     const int32_t calcify = std::max<int32_t>(0, c.player.powers.get(PowerId::CALCIFY_POWER));
     const int32_t lethality = std::max<int32_t>(0, c.player.powers.get(PowerId::LETHALITY_POWER));
+    const int32_t black_hole = std::max<int32_t>(0, c.player.powers.get(PowerId::BLACK_HOLE_POWER));
+    const int32_t sword_sage = std::max<int32_t>(0, c.player.powers.get(PowerId::SWORD_SAGE_POWER));
     bool any_playable = false;
     bool has_vuln_card = any_vuln;
     bool has_burst = (c.player.powers.get(PowerId::BURST_POWER) > 0 || c.player.powers.get(PowerId::KI_VERSE_POWER) > 0 ||
                       c.player.powers.get(PowerId::GIGANTIFICATION_POWER) > 0 || c.player.powers.get(PowerId::DOUBLE_DAMAGE_POWER) > 0 ||
-                      quietus > 0 || honing > 0 || serrated > 0 || lethality > 0 || any_dislike || any_debilitate);
+                      quietus > 0 || honing > 0 || serrated > 0 || lethality > 0 || any_dislike || any_debilitate ||
+                      any_conqueror || sword_sage > 0 || (c.player.regent_relic_mask & RGF_VITRUVIAN_MINION) != 0);
     bool has_high_burst_card = false;
     bool has_end_of_days = false;
-    int32_t dmg_ub = 24; // cushion for relics/powers (Panache/LetterOpener/Tingsha/Thorns/etc.)
+    int32_t dmg_ub = 24 + black_hole * 8 * std::max<int32_t>(1, c.num_enemies); // cushion for relics/powers (Panache/LetterOpener/Tingsha/Thorns/BlackHole)
 
     for (int h = 0; h < c.player.hand.count; ++h) {
         const CardInstance& hc = c.player.hand.cards[h];
@@ -73,7 +78,7 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
         if (search::is_vuln_card(cid)) has_vuln_card = true;
         if (cid == CardId::BURST || cid == CardId::ONE_TWO_PUNCH || cid == CardId::KI_VERSE ||
             cid == CardId::QUIETUS || cid == CardId::DISLIKE_YOU || cid == CardId::LETHALITY ||
-            cid == CardId::DEBILITATE) has_burst = true;
+            cid == CardId::DEBILITATE || cid == CardId::CONQUEROR || cid == CardId::SWORD_SAGE) has_burst = true;
         if (cid == CardId::END_OF_DAYS) has_end_of_days = true;
         if (cid == CardId::GRAND_FINALE || cid == CardId::FINISHER || cid == CardId::SKEWER ||
             cid == CardId::MURDER || cid == CardId::FLECHETTES || cid == CardId::OUTBREAK ||
@@ -92,6 +97,13 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
             cid == CardId::RATTLE || cid == CardId::SOUL_STORM || cid == CardId::PULL_FROM_BELOW ||
             cid == CardId::THE_SCYTHE || cid == CardId::HANG || cid == CardId::EIDOLON ||
             cid == CardId::DEATH_MARCH ||
+            cid == CardId::SOVEREIGN_BLADE || cid == CardId::THE_SMITH || cid == CardId::SUMMON_FORTH ||
+            cid == CardId::CONQUEROR || cid == CardId::SEVEN_STARS || cid == CardId::COMET ||
+            cid == CardId::DEVASTATE || cid == CardId::STARDUST || cid == CardId::HEAVENLY_DRILL ||
+            cid == CardId::LUNAR_BLAST || cid == CardId::RADIATE || cid == CardId::BOMBARDMENT ||
+            cid == CardId::SUPERMASSIVE || cid == CardId::CRESCENT_SPEAR || cid == CardId::KINGLY_KICK ||
+            cid == CardId::KINGLY_PUNCH || cid == CardId::DECISIONS_DECISIONS || cid == CardId::BLACK_HOLE ||
+            cid == CardId::MONOLOGUE ||
             (c.player.powers.get(PowerId::NECRO_MASTERY_POWER) > 0 && (cid == CardId::SACRIFICE || cid == CardId::BONE_SHARDS))) {
             has_high_burst_card = true;
         }
@@ -99,15 +111,25 @@ inline bool lethal_fast_plausible(const sts2::CombatState& c) noexcept {
         const CardType ct = get_effective_card_type(hc, m);
         if (ct == CT_ATTACK) {
             int32_t bd = std::max<int32_t>({static_cast<int32_t>(m.base_dmg), static_cast<int32_t>(m.upg_dmg), 12});
-            if (cid == CardId::THE_SCYTHE) bd += std::max<int32_t>(0, hc.misc);
+            if (cid == CardId::THE_SCYTHE || cid == CardId::SOVEREIGN_BLADE || cid == CardId::KINGLY_PUNCH) {
+                bd += std::max<int32_t>(0, hc.misc);
+            }
+            if (cid == CardId::SUPERMASSIVE) bd += 4 * static_cast<int32_t>(c.player.cards_generated_combat);
+            if (cid == CardId::CRESCENT_SPEAR) bd += 3 * count_star_cost_cards_in_combat(c, true);
             if (cid == CardId::TIMES_UP) bd = std::max<int32_t>(bd, max_enemy_doom);
             if (cid == CardId::DEATH_MARCH) bd += 6 * static_cast<int32_t>(c.player.non_initial_draws_turn);
             if (cid == CardId::SOUL_STORM) bd += 3 * static_cast<int32_t>(c.player.exhaust.count);
+            int32_t hits_ub = 3;
+            if (cid == CardId::STARDUST) hits_ub = std::max<int32_t>(3, static_cast<int32_t>(c.player.stars) + 4);
+            else if (cid == CardId::RADIATE) hits_ub = std::max<int32_t>(3, static_cast<int32_t>(c.player.stars_gained_turn) + 6);
+            else if (cid == CardId::LUNAR_BLAST) hits_ub = std::max<int32_t>(3, static_cast<int32_t>(c.player.skills_played_turn) + 4);
+            else if (cid == CardId::HEAVENLY_DRILL) hits_ub = std::max<int32_t>(3, 2 * (static_cast<int32_t>(c.player.energy) + 2));
+            else if (cid == CardId::SEVEN_STARS) hits_ub = 8;
             int32_t aim_b = is_shoot_card(cid) ? (cid == CardId::HEAVY_SHOT ? aim * 4 : aim) : 0;
             int32_t osty_b = is_osty_attack_card(cid) ? (calcify + c.player.osty_max_hp) : 0;
             int32_t q_mult = is_shoot_card(cid) ? std::max<int32_t>(1, quietus)
                            : ((cid == CardId::HANG && max_enemy_hang > 1) ? std::min<int32_t>(32, max_enemy_hang) : 1);
-            dmg_ub += (bd + str + acc + aim_b + osty_b) * 3 * q_mult;
+            dmg_ub += (bd + str + acc + aim_b + osty_b) * hits_ub * q_mult;
         } else {
             dmg_ub += (cid == CardId::END_OF_DAYS) ? (sum_enemy_doom + 80) : 28;
         }
@@ -216,7 +238,7 @@ STS2_API void e2e_v3_vec_set_curriculum(
 
 STS2_API void e2e_v3_vec_set_character(E2Ev3VectorEnv* v, int32_t character_mode) {
     if (!v) return;
-    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 5));
+    v->character_mode = static_cast<uint8_t>(std::clamp(character_mode, 0, 6));
     for (int p = 0; p < 4; ++p) {
         v->pools[p].clear();
     }

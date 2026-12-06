@@ -57,7 +57,8 @@ inline void run_clone_determinized_strict_v3(const RunState& src, RunState& dst,
         const int n = static_cast<int>(draw.count);
         if (n > 1) {
             if (dst.combat.choice.mode == CHOICE_DROPLET_PRECOG || dst.combat.choice.mode == CHOICE_LOCKED_IN ||
-                dst.combat.choice.mode == CHOICE_CLEANSE || dst.combat.choice.mode == CHOICE_SEANCE) {
+                dst.combat.choice.mode == CHOICE_CLEANSE || dst.combat.choice.mode == CHOICE_SEANCE ||
+                dst.combat.choice.mode == CHOICE_CHARGE || dst.combat.choice.mode == CHOICE_FOREGONE_CONCLUSION) {
                 uint8_t order[MAX_PILE];
                 uint8_t inv_perm[MAX_PILE];
                 for (int i = 0; i < n; ++i) order[i] = static_cast<uint8_t>(i);
@@ -150,7 +151,8 @@ inline uint64_t hash_card_canonical(const CardInstance& c) noexcept {
         (static_cast<uint64_t>(static_cast<uint16_t>(c.enchant_extra)) << 32) |
         (static_cast<uint64_t>(c.cost_override_base_cnt) << 48) |
         (static_cast<uint64_t>(static_cast<uint8_t>(c.cost_delta_combat)) << 56);
-    return smix64(w0 ^ smix64(w1 ^ 0x517CC1B727220A95ULL));
+    const uint64_t w2 = static_cast<uint64_t>(c.star_free_flags);
+    return smix64(w0 ^ smix64(w1 ^ 0x517CC1B727220A95ULL) ^ smix64(w2 ^ 0x9E3779B97F4A7C15ULL));
 }
 
 inline bool card_canonical_eq(const CardInstance& a, const CardInstance& b) noexcept {
@@ -161,6 +163,7 @@ inline bool card_canonical_eq(const CardInstance& a, const CardInstance& b) noex
            a.cost_delta_until_played == b.cost_delta_until_played &&
            a.cost_delta_combat == b.cost_delta_combat &&
            a.flags == b.flags &&
+           a.star_free_flags == b.star_free_flags &&
            a.enchant_id == b.enchant_id &&
            a.enchant_amt == b.enchant_amt &&
            a.enchant_flags == b.enchant_flags &&
@@ -266,7 +269,8 @@ inline uint64_t hash_combat_enemies(const CombatState& s) noexcept {
             (static_cast<uint64_t>(static_cast<uint16_t>(e.stolen_stat)) << 16) |
             (static_cast<uint64_t>(e.slot_idx) << 32) |
             (static_cast<uint64_t>(e.impaled_arrows) << 40) |
-            (static_cast<uint64_t>(e.impaled_hit_ctr) << 48);
+            (static_cast<uint64_t>(e.impaled_hit_ctr) << 48) |
+            (static_cast<uint64_t>(e.atk_hits_taken_turn) << 56);
         hash_combine(h, e0);
         hash_combine(h, e1);
         hash_combine(h, e2);
@@ -466,6 +470,36 @@ inline uint64_t hash_combat_state_full(const RunState& r) noexcept {
             hash_combine(h, ew ^ (static_cast<uint64_t>(ek + 1) * 0x9E3779B97F4A7C15ULL));
         }
     }
+    if (p.character == CHAR_REGENT || p.regent_relic_mask != 0 || p.stars > 0 ||
+        p.stars_gained_turn > 0 || p.stars_spent_turn > 0 || p.cards_generated_combat > 0 ||
+        p.regent_turn_flags != 0 || p.void_form_played_turn > 0 ||
+        p.orbit_inst_cnt > 0 || p.monologue_inst_cnt > 0) {
+        const uint64_t pr0 =
+            static_cast<uint64_t>(p.regent_relic_mask) |
+            (static_cast<uint64_t>(p.galactic_dust_ctr) << 16) |
+            (static_cast<uint64_t>(p.stars_gained_turn) << 24) |
+            (static_cast<uint64_t>(p.stars_spent_turn) << 32) |
+            (static_cast<uint64_t>(p.cards_generated_combat) << 40) |
+            (static_cast<uint64_t>(p.regent_turn_flags) << 48) |
+            (static_cast<uint64_t>(p.void_form_played_turn) << 56);
+        const uint64_t pr1 =
+            static_cast<uint64_t>(p.orbit_inst_cnt) |
+            (static_cast<uint64_t>(p.orbit_inst_spent[0]) << 8) |
+            (static_cast<uint64_t>(p.orbit_inst_spent[1]) << 16) |
+            (static_cast<uint64_t>(p.orbit_inst_spent[2]) << 24) |
+            (static_cast<uint64_t>(p.orbit_inst_spent[3]) << 32) |
+            (static_cast<uint64_t>(p.monologue_inst_cnt) << 40) |
+            (static_cast<uint64_t>(p.monologue_inst_applied[0]) << 48) |
+            (static_cast<uint64_t>(p.monologue_inst_applied[1]) << 56);
+        const uint64_t pr2 =
+            static_cast<uint64_t>(p.monologue_inst_applied[2]) |
+            (static_cast<uint64_t>(p.monologue_inst_applied[3]) << 8) |
+            (static_cast<uint64_t>(p.forge_total_combat) << 16) |
+            (static_cast<uint64_t>(s.turn_start_draw_n) << 32);
+        hash_combine(h, pr0 ^ 0x510E527FADE682D1ULL);
+        hash_combine(h, pr1 ^ 0x9B05688C2B3E6C1FULL);
+        hash_combine(h, pr2 ^ 0x1F83D9ABFB41BD6BULL);
+    }
     return h;
 }
 
@@ -509,7 +543,8 @@ inline uint64_t hash_lethal_state(const CombatState& s) noexcept {
         static_cast<uint64_t>(p.paels_legion_cd) |
         (static_cast<uint64_t>(p.manual_cards_played_turn) << 8) |
         (static_cast<uint64_t>(static_cast<uint8_t>(p.facing_enemy)) << 16) |
-        (static_cast<uint64_t>(p.draw.count) << 24);
+        (static_cast<uint64_t>(p.draw.count) << 24) |
+        (static_cast<uint64_t>(p.stars) << 32);
     hash_combine(h, p0);
     hash_combine(h, p1);
     hash_combine(h, p2);
@@ -606,6 +641,36 @@ inline uint64_t hash_lethal_state(const CombatState& s) noexcept {
             hash_combine(h, ew ^ (static_cast<uint64_t>(ek + 1) * 0x9E3779B97F4A7C15ULL));
         }
     }
+    if (p.character == CHAR_REGENT || p.regent_relic_mask != 0 || p.stars > 0 ||
+        p.stars_gained_turn > 0 || p.stars_spent_turn > 0 || p.cards_generated_combat > 0 ||
+        p.regent_turn_flags != 0 || p.void_form_played_turn > 0 ||
+        p.orbit_inst_cnt > 0 || p.monologue_inst_cnt > 0) {
+        const uint64_t pr0 =
+            static_cast<uint64_t>(p.regent_relic_mask) |
+            (static_cast<uint64_t>(p.galactic_dust_ctr) << 16) |
+            (static_cast<uint64_t>(p.stars_gained_turn) << 24) |
+            (static_cast<uint64_t>(p.stars_spent_turn) << 32) |
+            (static_cast<uint64_t>(p.cards_generated_combat) << 40) |
+            (static_cast<uint64_t>(p.regent_turn_flags) << 48) |
+            (static_cast<uint64_t>(p.void_form_played_turn) << 56);
+        const uint64_t pr1 =
+            static_cast<uint64_t>(p.orbit_inst_cnt) |
+            (static_cast<uint64_t>(p.orbit_inst_spent[0]) << 8) |
+            (static_cast<uint64_t>(p.orbit_inst_spent[1]) << 16) |
+            (static_cast<uint64_t>(p.orbit_inst_spent[2]) << 24) |
+            (static_cast<uint64_t>(p.orbit_inst_spent[3]) << 32) |
+            (static_cast<uint64_t>(p.monologue_inst_cnt) << 40) |
+            (static_cast<uint64_t>(p.monologue_inst_applied[0]) << 48) |
+            (static_cast<uint64_t>(p.monologue_inst_applied[1]) << 56);
+        const uint64_t pr2 =
+            static_cast<uint64_t>(p.monologue_inst_applied[2]) |
+            (static_cast<uint64_t>(p.monologue_inst_applied[3]) << 8) |
+            (static_cast<uint64_t>(p.forge_total_combat) << 16) |
+            (static_cast<uint64_t>(s.turn_start_draw_n) << 32);
+        hash_combine(h, pr0 ^ 0x510E527FADE682D1ULL);
+        hash_combine(h, pr1 ^ 0x9B05688C2B3E6C1FULL);
+        hash_combine(h, pr2 ^ 0x1F83D9ABFB41BD6BULL);
+    }
     return h;
 }
 
@@ -692,15 +757,74 @@ inline bool has_anti_infinite_mechanic(const CombatState& s) noexcept {
 // Exact Strict No-S/L Deterministic Non-Draw / Non-Random Step Verification
 // ============================================================================
 inline bool draw_pile_untouched(const CardPile<MAX_PILE>& prev, const CardPile<MAX_PILE>& next) noexcept {
-    if (next.count < prev.count) return false;
     if (prev.count == 0) return true;
-    const size_t bytes = static_cast<size_t>(prev.count) * sizeof(CardInstance);
+    // Strict No-S/L invariant: allow (1) identical per-slot (id, sort_key) with optional prepended/appended
+    // cards (in-place Forge/SwordSage/Apotheosis/Melancholy updates), AND (2) strictly order-independent
+    // full-ID extractions (SummonForth pulling ALL SovereignBlades, MakeItSo pulling ALL MakeItSos on 3rd Skill)
+    // where zero copies of the extracted CardId remain in `next` and remaining cards stay in exact order!
+    auto match_at = [&](int off) noexcept -> bool {
+        for (int i = 0; i < prev.count; ++i) {
+            if (prev.cards[i].id != next.cards[i + off].id ||
+                prev.cards[i].sort_key != next.cards[i + off].sort_key) return false;
+        }
+        return true;
+    };
     if (next.count == prev.count) {
-        return std::memcmp(prev.cards, next.cards, bytes) == 0;
+        if (match_at(0)) return true;
+    } else if (next.count > prev.count) {
+        const int delta = static_cast<int>(next.count) - static_cast<int>(prev.count);
+        if (match_at(delta) || match_at(0)) return true;
     }
-    const int delta = static_cast<int>(next.count) - static_cast<int>(prev.count);
-    return (std::memcmp(prev.cards, next.cards + delta, bytes) == 0) ||
-           (std::memcmp(prev.cards, next.cards, bytes) == 0);
+    // Check order-independent full-ID extraction (only SOVEREIGN_BLADE or MAKE_IT_SO):
+    auto check_subseq_with_pull = [&](int next_off, int rem_len) noexcept -> bool {
+        if (rem_len < 0 || next_off < 0 || next_off + rem_len > static_cast<int>(next.count)) return false;
+        bool pulled_sb = false, pulled_mis = false;
+        int j = 0;
+        for (int i = 0; i < prev.count; ++i) {
+            if (j < rem_len &&
+                prev.cards[i].id == next.cards[next_off + j].id &&
+                prev.cards[i].sort_key == next.cards[next_off + j].sort_key) {
+                ++j;
+            } else if (prev.cards[i].id == CardId::SOVEREIGN_BLADE) {
+                pulled_sb = true;
+            } else if (prev.cards[i].id == CardId::MAKE_IT_SO) {
+                pulled_mis = true;
+            } else {
+                return false;
+            }
+        }
+        if (j != rem_len || (!pulled_sb && !pulled_mis)) return false;
+        // Order-independence holds ONLY if ALL copies of each pulled ID left the draw pile!
+        for (int k = 0; k < next.count; ++k) {
+            if (pulled_sb && next.cards[k].id == CardId::SOVEREIGN_BLADE) return false;
+            if (pulled_mis && next.cards[k].id == CardId::MAKE_IT_SO) return false;
+        }
+        return true;
+    };
+    int non_pull_cnt = 0;
+    for (int i = 0; i < prev.count; ++i) {
+        if (prev.cards[i].id != CardId::SOVEREIGN_BLADE && prev.cards[i].id != CardId::MAKE_IT_SO) non_pull_cnt++;
+    }
+    // Try exact remaining count (either only SB pulled, only MIS pulled, or both), with optional prepend/append!
+    int sb_cnt = 0, mis_cnt = 0;
+    for (int i = 0; i < prev.count; ++i) {
+        if (prev.cards[i].id == CardId::SOVEREIGN_BLADE) sb_cnt++;
+        else if (prev.cards[i].id == CardId::MAKE_IT_SO) mis_cnt++;
+    }
+    if (sb_cnt == 0 && mis_cnt == 0) return false;
+    const int rem_cands[3] = {
+        sb_cnt > 0 ? (static_cast<int>(prev.count) - sb_cnt) : -1,
+        mis_cnt > 0 ? (static_cast<int>(prev.count) - mis_cnt) : -1,
+        (sb_cnt > 0 && mis_cnt > 0) ? non_pull_cnt : -1
+    };
+    for (int rem_len : rem_cands) {
+        if (rem_len < 0 || static_cast<int>(next.count) < rem_len) continue;
+        const int extra = static_cast<int>(next.count) - rem_len;
+        if (check_subseq_with_pull(0, rem_len) || (extra > 0 && check_subseq_with_pull(extra, rem_len))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 inline bool step_used_nondet_rng(const CombatState& prev, const CombatState& next, int alive_before) noexcept {

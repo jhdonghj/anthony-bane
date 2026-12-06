@@ -238,6 +238,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         }
         catch { }
         hc.Add(me.PlayerCombatState?.Energy ?? -1);
+        hc.Add(me.PlayerCombatState?.Stars ?? 0);
         hc.Add(CombatManager.Instance?.History?.Entries?.Count() ?? 0);
         for (int i = 0; i < me.PotionSlots.Count; i++)
             hc.Add(me.PotionSlots[i]?.Id.Entry ?? "");
@@ -250,6 +251,9 @@ public static unsafe partial class E2Ev3ModAdvisor
                 hc.Add(hand[i].Id.Entry);
                 hc.Add(hand[i].IsUpgraded);
                 hc.Add(hand[i].EnergyCost.GetWithModifiers(CostModifiers.All));
+                hc.Add(hand[i].GetStarCostWithModifiers());
+                if (hand[i].Id.Entry == "SOVEREIGN_BLADE" && hand[i].DynamicVars.TryGetValue("Damage", out var sbDmg))
+                    hc.Add((int)Math.Round(sbDmg.BaseValue));
             }
             hc.Add(me.PlayerCombatState.DrawPile.Cards.Count);
             hc.Add(me.PlayerCombatState.DiscardPile.Cards.Count);

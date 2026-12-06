@@ -79,7 +79,9 @@ inline bool is_vuln_card(CardId cid) noexcept {
            cid == CardId::EXPOSE ||
            cid == CardId::WAH_TOUCH || cid == CardId::HOBBLING_SHOT || cid == CardId::UPROOT ||
            cid == CardId::NAIL || cid == CardId::THE_EMPRESS ||
-           cid == CardId::FEAR || cid == CardId::HIGH_FIVE || cid == CardId::PUTREFY;
+           cid == CardId::FEAR || cid == CardId::HIGH_FIVE || cid == CardId::PUTREFY ||
+           cid == CardId::COMET || cid == CardId::FALLING_STAR || cid == CardId::GAMMA_BLAST ||
+           cid == CardId::KNOW_THY_PLACE || cid == CardId::METEOR_SHOWER;
 }
 
 inline bool is_vuln_payoff_card(CardId cid) noexcept {
@@ -95,9 +97,13 @@ inline int lethal_move_priority(const CombatState& s, int hand_idx) noexcept {
         c.id == CardId::ADRENALINE || c.id == CardId::TACTICIAN ||
         c.id == CardId::JOY || c.id == CardId::THE_EMPEROR || c.id == CardId::EPIC_RETRIEVAL ||
         c.id == CardId::RECALL || c.id == CardId::UPROOT || c.id == CardId::WREST || c.id == CardId::BOW_SMACK ||
-        c.id == CardId::WISP || c.id == CardId::BORROWED_TIME || c.id == CardId::NEUROSURGE) return 90;
+        c.id == CardId::WISP || c.id == CardId::BORROWED_TIME || c.id == CardId::NEUROSURGE ||
+        c.id == CardId::ALIGNMENT || c.id == CardId::BIG_BANG || c.id == CardId::VENERATE ||
+        c.id == CardId::GLOW || c.id == CardId::ROYAL_GAMBLE || c.id == CardId::GATHER_LIGHT ||
+        c.id == CardId::HIDDEN_CACHE || c.id == CardId::SOLAR_STRIKE || c.id == CardId::SHINING_STRIKE) return 90;
     if (c.id == CardId::FEED || c.id == CardId::THE_HUNT || c.id == CardId::HAND_OF_GREED ||
-        c.id == CardId::SHOW_OFF || c.id == CardId::THE_SCYTHE || c.id == CardId::FORBIDDEN_GRIMOIRE) return 85;
+        c.id == CardId::SHOW_OFF || c.id == CardId::THE_SCYTHE || c.id == CardId::FORBIDDEN_GRIMOIRE ||
+        c.id == CardId::ROYALTIES) return 85;
     if (is_vuln_card(c.id) || c.id == CardId::DEBILITATE) return 80;
     if (ct == CT_POWER) return 75;
     if (c.enchant_id == static_cast<uint8_t>(EnchantId::GOOPY)) return 74;
@@ -114,7 +120,16 @@ inline int lethal_move_priority(const CombatState& s, int hand_idx) noexcept {
         c.id == CardId::HANG || c.id == CardId::VEILPIERCER ||
         c.id == CardId::NO_ESCAPE || c.id == CardId::DEATHBRINGER || c.id == CardId::SCOURGE ||
         c.id == CardId::REANIMATE || c.id == CardId::BODYGUARD || c.id == CardId::SPUR ||
-        c.id == CardId::PULL_AGGRO || c.id == CardId::DIRGE || c.id == CardId::AFTERLIFE) return 72;
+        c.id == CardId::PULL_AGGRO || c.id == CardId::DIRGE || c.id == CardId::AFTERLIFE ||
+        c.id == CardId::THE_SMITH || c.id == CardId::SUMMON_FORTH || c.id == CardId::BULWARK ||
+        c.id == CardId::SPOILS_OF_BATTLE || c.id == CardId::REFINE_BLADE || c.id == CardId::CONQUEROR ||
+        c.id == CardId::SEEKING_EDGE || c.id == CardId::SWORD_SAGE || c.id == CardId::BLACK_HOLE ||
+        c.id == CardId::MONOLOGUE || c.id == CardId::SOVEREIGN_BLADE || c.id == CardId::SEVEN_STARS ||
+        c.id == CardId::COMET || c.id == CardId::DEVASTATE || c.id == CardId::STARDUST ||
+        c.id == CardId::HEAVENLY_DRILL || c.id == CardId::LUNAR_BLAST || c.id == CardId::RADIATE ||
+        c.id == CardId::BOMBARDMENT || c.id == CardId::SUPERMASSIVE || c.id == CardId::CRESCENT_SPEAR ||
+        c.id == CardId::KINGLY_KICK || c.id == CardId::KINGLY_PUNCH || c.id == CardId::KNOCKOUT_BLOW ||
+        c.id == CardId::BEAT_INTO_SHAPE) return 72;
     if (ct == CT_ATTACK) return 65;
     if (m.base_blk > 0 || m.upg_blk > 0) return 45;
     return 30;
@@ -140,6 +155,7 @@ inline int32_t solve_deterministic_lethal_1turn(
     bool has_hog_in_hand = false;
     bool has_goopy_in_hand = false;
     bool has_grimoire_in_hand = false;
+    bool has_royalties_in_hand = false;
     bool has_doom_kill_in_hand = (root.eidolon_rem_cnt > 0);
     bool has_alchemize_in_hand = false;
     bool has_heal_in_hand = false;
@@ -151,6 +167,7 @@ inline int32_t solve_deterministic_lethal_1turn(
         if (hc.id == CardId::HAND_OF_GREED) has_hog_in_hand = true;
         if (hc.enchant_id == static_cast<uint8_t>(EnchantId::GOOPY)) has_goopy_in_hand = true;
         if (hc.id == CardId::FORBIDDEN_GRIMOIRE) has_grimoire_in_hand = true;
+        if (hc.id == CardId::ROYALTIES) has_royalties_in_hand = true;
         if (hc.id == CardId::END_OF_DAYS || hc.id == CardId::EIDOLON) has_doom_kill_in_hand = true;
         if (hc.id == CardId::ALCHEMIZE) has_alchemize_in_hand = true;
         if (hc.id == CardId::NOT_YET && root.player.hp < root.player.max_hp) has_heal_in_hand = true;
@@ -164,6 +181,7 @@ inline int32_t solve_deterministic_lethal_1turn(
                                 (!r.map.has_second_boss || r.boss_stage >= 1));
     const bool grimoire_useful = !is_final_boss && run_has_removable_card(r);
     if (!grimoire_useful) has_grimoire_in_hand = false;
+    if (is_final_boss) has_royalties_in_hand = false;
     if (has_alchemize_in_hand && !is_final_boss && !(root.player.relic_mask2 & RF2_SOZU)) {
         bool has_open_slot = false;
         const int n_slots = std::min<int>(root.player.potion_slots, MAX_POTIONS);
@@ -194,6 +212,7 @@ inline int32_t solve_deterministic_lethal_1turn(
     const int32_t root_max_hp = root.player.max_hp;
     const int32_t root_hunt = root.player.powers.get(PowerId::THE_HUNT_POWER);
     const int32_t root_grimoire = root.player.powers.get(PowerId::FORBIDDEN_GRIMOIRE_POWER);
+    const int32_t root_royalties = root.player.powers.get(PowerId::ROYALTIES_POWER);
     const int32_t root_showoff_misc = has_showoff_in_hand ? sum_showoff_misc(root) : 0;
     const int32_t root_hog_gold = static_cast<int32_t>(root.hand_of_greed_gold);
     const int32_t root_goopy = has_goopy_in_hand ? sum_goopy_amt(root) : 0;
@@ -287,6 +306,9 @@ inline int32_t solve_deterministic_lethal_1turn(
             CombatState nxt = cur;
             if (!step_action(nxt, act)) continue;
 
+            // Reject immediate end-of-turn cards (e.g. VoidForm, incl. under ExtraTurnPower) inside 1-turn lethal DFS!
+            if (nxt.round_num != cur.round_num || nxt.player.turn_num != cur.player.turn_num || (nxt.end_turn_flags & 4u)) continue;
+
             // Never accept player death or Fairy/Lizard Tail consumption
             if (nxt.player.hp <= 0) continue;
             if (nxt.player.potions_used_combat != root_potions_used) continue;
@@ -305,6 +327,7 @@ inline int32_t solve_deterministic_lethal_1turn(
                     CombatState nodraw = cur;
                     nodraw.player.powers.add(PowerId::NO_DRAW_POWER, 1);
                     if (!step_action(nodraw, act)) continue;
+                    if (nodraw.round_num != cur.round_num || nodraw.player.turn_num != cur.player.turn_num || (nodraw.end_turn_flags & 4u)) continue;
                     if (!nodraw.done || !nodraw.won || nodraw.player.hp <= 0) continue;
                     if (nodraw.player.potions_used_combat != root_potions_used) continue;
                     if ((nodraw.player.relic_flags & RRF_LIZARD_TAIL_USD) != root_lt_flag) continue;
@@ -318,7 +341,9 @@ inline int32_t solve_deterministic_lethal_1turn(
                 const int32_t hunt_gain = std::max<int32_t>(0, static_cast<int32_t>(nxt.player.powers.get(PowerId::THE_HUNT_POWER)) - root_hunt);
                 const int32_t fg_gain = grimoire_useful ? std::max<int32_t>(0, static_cast<int32_t>(nxt.player.powers.get(PowerId::FORBIDDEN_GRIMOIRE_POWER)) - root_grimoire) : 0;
                 const int32_t so_gain = has_showoff_in_hand ? std::max<int32_t>(0, sum_showoff_misc(nxt) - root_showoff_misc) : 0;
-                const int32_t gold_gain = std::max<int32_t>(0, static_cast<int32_t>(nxt.hand_of_greed_gold) - root_hog_gold);
+                const int32_t roy_gain = (!is_final_boss) ? std::max<int32_t>(0, static_cast<int32_t>(nxt.player.powers.get(PowerId::ROYALTIES_POWER)) - root_royalties) : 0;
+                const int32_t hog_gain = std::max<int32_t>(0, static_cast<int32_t>(nxt.hand_of_greed_gold) - root_hog_gold);
+                const int32_t gold_gain = hog_gain + roy_gain;
                 const int32_t goopy_gain = has_goopy_in_hand ? std::max<int32_t>(0, sum_goopy_amt(nxt) - root_goopy) : 0;
                 const int32_t fhp = static_cast<int32_t>(nxt.player.hp);
                 LethalScoreV3 sc{};
@@ -343,7 +368,8 @@ inline int32_t solve_deterministic_lethal_1turn(
                         (!has_hunt_in_hand || hunt_gain > 0) &&
                         (!has_grimoire_in_hand || fg_gain > 0) &&
                         (!has_showoff_in_hand || so_gain > 0) &&
-                        (!has_hog_in_hand || gold_gain > 0) &&
+                        (!has_hog_in_hand || hog_gain > 0) &&
+                        (!has_royalties_in_hand || roy_gain > 0) &&
                         (!has_goopy_in_hand || goopy_gain > 0) &&
                         (!has_heal_in_hand || fhp >= nxt.player.max_hp) &&
                         fhp >= clean_hp_target && sd == 0) {
