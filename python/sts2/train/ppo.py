@@ -284,7 +284,7 @@ def main() -> None:
     p.add_argument("--no-pile-split", action="store_true")
     p.add_argument("--no-conseq-1ply", action="store_true")
     p.add_argument("--no-pos-equivariant", action="store_true")
-    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "mixed_all"], default="ironclad")
+    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "regent", "mixed_all"], default="ironclad")
 
     p.add_argument("--n-envs", type=int, default=512)
     p.add_argument("--rollout-steps", type=int, default=128)
@@ -368,6 +368,7 @@ def main() -> None:
     p.add_argument("--no-compile", dest="compile", action="store_false")
     p.add_argument("--cudagraph", action="store_true", default=True)
     p.add_argument("--no-cudagraph", dest="cudagraph", action="store_false")
+    p.add_argument("--cudagraph-opt", action="store_true", default=False, help="Capture fixed-shape PPO microbatch fwd+bwd in a CUDA Graph (world==1)")
     p.add_argument("--seed", type=int, default=701)
     p.add_argument("--save-dir", type=str, default="logs/e2e_v3_run")
     p.add_argument("--save-every-updates", type=int, default=200)
@@ -379,6 +380,13 @@ def main() -> None:
     p.add_argument("--eval-ema", action="store_true", help="Evaluate ema_model instead of raw_model (aligns with SpireNet EMA eval)")
     p.add_argument("--init-ckpt", type=str, default="", help="Initialize model/ema/pool_wr from an existing checkpoint into a fresh save_dir (fresh optimizer/LR schedule)")
     p.add_argument("--resume", type=str, default="auto")
+    p.add_argument("--adapter-warmup-updates", type=int, default=0, help="Freeze transformer blocks & scorers for first N updates when warm-starting")
+    p.add_argument("--wandb", action="store_true", default=False, help="Enable live Weights & Biases logging on rank 0")
+    p.add_argument("--wandb-entity", type=str, default="2038855322-no")
+    p.add_argument("--wandb-project", type=str, default="SlayTheSpire2")
+    p.add_argument("--wandb-run-name", type=str, default="")
+    p.add_argument("--wandb-proxy", type=str, default="http://127.0.0.1:7897")
+    p.add_argument("--wandb-step-offset", type=int, default=0)
     p.add_argument("--smoke-test", action="store_true")
     args = p.parse_args()
 
@@ -584,10 +592,10 @@ def main() -> None:
         ckpt_char = ckpt.get("character")
         if ckpt_char is None and isinstance(ckpt.get("args"), dict):
             ckpt_char = ckpt["args"].get("character")
-        if ckpt_char is not None and str(ckpt_char) != args.character:
-            raise ValueError(
-                f"Character mismatch on --init-ckpt: checkpoint {init_path} has character={ckpt_char!r}, "
-                f"but --character={args.character!r} was requested."
+        if ckpt_char is not None and str(ckpt_char) != args.character and rank == 0:
+            print(
+                f"[WARN] --init-ckpt {init_path} has character={ckpt_char!r}, adapting for --character={args.character!r}.",
+                flush=True,
             )
         if ckpt_char is None and args.character != "ironclad" and rank == 0:
             print(
@@ -682,6 +690,25 @@ def main() -> None:
                     if isinstance(v, torch.Tensor):
                         state[k] = v.to(device)
 
+    def set_adapter_warmup_freeze(m: nn.Module, freeze: bool) -> int:
+        cnt = 0
+        for raw_name, param in m.named_parameters():
+            pname = raw_name.replace("module.", "").replace("_orig_mod.", "")
+            if pname.startswith(("blocks.", "final_norm.", "mq_pool.", "combat_scorer.", "macro_scorer.")):
+                param.requires_grad_(not freeze)
+                cnt += 1
+        return cnt
+
+    adapter_frozen = False
+    if args.adapter_warmup_updates > 0 and start_update < args.adapter_warmup_updates:
+        n_frz = set_adapter_warmup_freeze(ddp_model, True)
+        adapter_frozen = True
+        if rank == 0:
+            print(
+                f"[Adapter Warmup] Froze {n_frz} backbone+scorer tensors until update {args.adapter_warmup_updates}",
+                flush=True,
+            )
+
     n_params = sum(param.numel() for param in model.parameters())
     T = args.rollout_steps
     N = args.n_envs
@@ -712,7 +739,7 @@ def main() -> None:
     pin_buf = (not use_gpu_buf) and (device.type == "cuda")
     n_halves = len(env_halves)
     half_n = int(env_halves[0].n_envs)
-    use_gpu_fast = bool(use_gpu_buf and device.type == "cuda" and HAS_TRITON)
+    use_gpu_fast = bool(use_gpu_buf and device.type == "cuda")
     use_cudagraph = bool(use_gpu_fast and args.cudagraph)
 
     ban_card_groups: list[list[int]] = []
@@ -1003,8 +1030,123 @@ def main() -> None:
         else:
             s_mcts_ovr = s_mcts_ovr_f = s_pi_mcts = None
 
+    use_cudagraph_opt = bool(args.cudagraph_opt and world == 1 and device.type == "cuda" and use_preshuffle and not args.compile and not args.mcts_rollout)
+    opt_graph: torch.cuda.CUDAGraph | None = None
+    opt_graph_frozen_state: bool | None = None
+    opt_graph_mb = int(args.microbatch_size)
+    if use_cudagraph_opt:
+        mb = opt_graph_mb
+        og_g = torch.empty((mb, env.global_f), dtype=feat_dtype, device=device)
+        og_rl = torch.empty((mb, env.relic_bits), dtype=torch.uint8, device=device)
+        og_at = torch.empty((mb, env.max_active), dtype=torch.uint8, device=device)
+        og_ae = torch.empty((mb, env.max_active), dtype=torch.int16, device=device)
+        og_af = torch.empty((mb, env.max_active, env.token_f), dtype=feat_dtype, device=device)
+        og_de = torch.empty((mb, env.max_deck_bag), dtype=torch.int16, device=device)
+        og_dc = torch.empty((mb, env.max_deck_bag, 3), dtype=torch.uint8, device=device)
+        og_dm = torch.empty((mb, env.max_deck_bag, 2), dtype=torch.uint8, device=device)
+        og_re = torch.empty((mb, env.max_relic_bag), dtype=torch.int16, device=device)
+        og_ppi = torch.empty((mb, env.max_powers), dtype=torch.int16, device=device)
+        og_ppa = torch.empty((mb, env.max_powers), dtype=torch.int16, device=device)
+        og_ept = torch.empty((mb, env.max_enemies), dtype=torch.uint8, device=device)
+        og_epi = torch.empty((mb, env.max_enemies, env.max_powers), dtype=torch.int16, device=device)
+        og_epa = torch.empty((mb, env.max_enemies, env.max_powers), dtype=torch.int16, device=device)
+        og_cm = torch.empty((mb, env.max_cands), dtype=torch.uint8, device=device)
+        og_cs = torch.empty((mb, env.max_cands), dtype=torch.uint8, device=device)
+        og_cd = torch.empty((mb, env.max_cands), dtype=torch.uint8, device=device)
+        og_csem = torch.empty((mb, env.max_cands), dtype=torch.uint8, device=device)
+        og_cf = torch.empty((mb, env.max_cands, env.cand_f), dtype=feat_dtype, device=device)
+        og_mc_u8 = torch.empty((mb,), dtype=torch.uint8, device=device)
+        og_ac = torch.empty((mb,), dtype=torch.long, device=device)
+        og_lp = torch.empty((mb,), dtype=torch.float32, device=device)
+        og_adv = torch.empty((mb,), dtype=torch.float32, device=device)
+        og_rw = torch.empty((mb,), dtype=torch.float32, device=device)
+        og_rm = torch.empty((mb,), dtype=torch.float32, device=device)
+        og_rc = torch.empty((mb,), dtype=torch.float32, device=device)
+        og_hpt = torch.empty((mb,), dtype=torch.float32, device=device)
+        og_hpm = torch.empty((mb,), dtype=torch.float32, device=device)
+        og_pr = torch.empty((mb,), dtype=torch.float32, device=device)
+        og_lo = torch.empty((mb,), dtype=torch.float32, device=device)
+        og_mc = torch.empty((mb,), dtype=torch.float32, device=device)
+        og_stats = torch.zeros((12,), dtype=torch.float64, device=device)
+        if emit_priv_train:
+            og_pg = torch.empty((mb, env.priv_global_f), dtype=feat_dtype, device=device)
+            og_ptt = torch.empty((mb, env.priv_max_tokens), dtype=torch.uint8, device=device)
+            og_pte = torch.empty((mb, env.priv_max_tokens), dtype=torch.int16, device=device)
+            og_ptf = torch.empty((mb, env.priv_max_tokens, env.priv_tok_f), dtype=feat_dtype, device=device)
+            og_hp = torch.empty((mb,), dtype=torch.float32, device=device)
+        else:
+            og_pg = og_ptt = og_pte = og_ptf = og_hp = None
+
+        def _opt_fwd_bwd_static() -> None:
+            if amp_dtype is not None:
+                with torch.autocast(device_type="cuda", dtype=amp_dtype):
+                    logits, vw_l, vm_l, vc_l, hp_l = ddp_model(
+                        og_g, og_rl, og_at, og_ae, og_af, og_de, og_dc, og_dm, og_re,
+                        og_ppi, og_ppa, og_ept, og_epi, og_epa,
+                        og_cm, og_cs, og_cd, og_csem, og_cf, og_mc_u8,
+                        og_pg, og_ptt, og_pte, og_ptf, og_hp,
+                    )
+            else:
+                logits, vw_l, vm_l, vc_l, hp_l = ddp_model(
+                    og_g, og_rl, og_at, og_ae, og_af, og_de, og_dc, og_dm, og_re,
+                    og_ppi, og_ppa, og_ept, og_epi, og_epa,
+                    og_cm, og_cs, og_cd, og_csem, og_cf, og_mc_u8,
+                    og_pg, og_ptt, og_pte, og_ptf, og_hp,
+                )
+            loss_s, mb_stats_s = ppo_loss_fn(
+                logits, vw_l, vm_l, vc_l, hp_l,
+                og_ac, og_lp, og_adv, og_rw, og_rm, og_rc, og_hpt, og_hpm, og_pr, og_lo, og_mc,
+                args.clip_coef, args.vf_coef, eff_aux_hp_coef,
+                ent_c_t, ent_m_t, inv_accum_t,
+                cfg.mile_min, cfg.mile_max, cfg.mile_bins,
+                cfg.combat_min, cfg.combat_max, cfg.combat_bins,
+                args.macro_pg_weight,
+            )
+            loss_s.backward()
+            og_stats.copy_(mb_stats_s)
+
+        def _ensure_opt_graph_captured(frozen_now: bool) -> torch.cuda.CUDAGraph:
+            nonlocal opt_graph, opt_graph_frozen_state
+            if opt_graph is not None and opt_graph_frozen_state == frozen_now:
+                return opt_graph
+            torch.autograd.graph.set_override_stale_capture_stream(True)
+            for param in ddp_model.parameters():
+                if param.requires_grad and param.grad is None:
+                    param.grad = torch.zeros_like(param)
+            s_opt = torch.cuda.Stream(device=device)
+            s_opt.wait_stream(torch.cuda.current_stream(device))
+            with torch.cuda.stream(s_opt):
+                for _ in range(3):
+                    optimizer.zero_grad(set_to_none=False)
+                    _opt_fwd_bwd_static()
+            torch.cuda.current_stream(device).wait_stream(s_opt)
+            torch.cuda.synchronize(device)
+            g_cap = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(g_cap):
+                _opt_fwd_bwd_static()
+            torch.cuda.synchronize(device)
+            optimizer.zero_grad(set_to_none=False)
+            opt_graph = g_cap
+            opt_graph_frozen_state = frozen_now
+            return g_cap
+
     obs_h = [eh.obs_dict() for eh in env_halves]
     metrics_path = save_dir / "metrics.jsonl"
+    wb_logger = None
+    if rank == 0 and args.wandb:
+        from sts2.train.wandb_sync import WandbMetricLogger  # noqa: PLC0415
+
+        wb_name = args.wandb_run_name or save_dir.name
+        wb_logger = WandbMetricLogger(
+            entity=args.wandb_entity,
+            project=args.wandb_project,
+            run_name=wb_name,
+            run_id=wb_name.replace("_", "-"),
+            proxy=args.wandb_proxy,
+            step_offset=args.wandb_step_offset,
+            config={**vars(args), "n_params": n_params, "model_cfg": cfg.__dict__},
+        )
+        print(f"[W&B] Live logging enabled: {wb_logger.url}", flush=True)
     session_start_steps = global_steps
     t_start = time.perf_counter()
     ep_wins_window: list[float] = []
@@ -1133,6 +1275,16 @@ def main() -> None:
             )
 
     for upd in range(start_update + 1, total_updates + 1):
+        if adapter_frozen and upd > args.adapter_warmup_updates:
+            n_unfrz = set_adapter_warmup_freeze(ddp_model, False)
+            adapter_frozen = False
+            opt_graph = None
+            if rank == 0:
+                print(
+                    f"[Adapter Warmup] Unfroze {n_unfrz} backbone+scorer tensors at update {upd}",
+                    flush=True,
+                )
+
         target_global_batch, lr_now, b_stage, l_stage = scheduler.get_batch_and_lr(upd, global_steps)
         eff_grad_accum = max(1, target_global_batch // max(1, args.microbatch_size * world))
         eff_global_batch = args.microbatch_size * eff_grad_accum * world
@@ -1834,7 +1986,7 @@ def main() -> None:
             )
 
             for chunk_idx, chunk_start in enumerate(range(0, usable_B, macro_chunk)):
-                optimizer.zero_grad(set_to_none=True)
+                optimizer.zero_grad(set_to_none=(not use_cudagraph_opt))
                 chunk_end = min(chunk_start + macro_chunk, B_flat)
                 actual_steps = max(1, math.ceil((chunk_end - chunk_start) / micro_bs))
                 inv_accum_t.fill_(1.0 / float(actual_steps))
@@ -1959,43 +2111,63 @@ def main() -> None:
                         else:
                             mm_ovr = m_pi = None
 
-                    sync_ctx = (
-                        ddp_model.no_sync()
-                        if (use_ddp_nosync and acc_i < actual_steps - 1)
-                        else contextlib.nullcontext()
-                    )
-                    with sync_ctx:
-                        if amp_dtype is not None and device.type == "cuda":
-                            with torch.autocast(device_type="cuda", dtype=amp_dtype):
+                    if use_cudagraph_opt and (s1 - s0) == opt_graph_mb:
+                        og_g.copy_(mg); og_rl.copy_(mrl)
+                        og_at.copy_(mat); og_ae.copy_(mae); og_af.copy_(maf)
+                        og_de.copy_(mde); og_dc.copy_(mdc); og_dm.copy_(mdm); og_re.copy_(mre)
+                        og_ppi.copy_(mppi); og_ppa.copy_(mppa)
+                        og_ept.copy_(mept); og_epi.copy_(mepi); og_epa.copy_(mepa)
+                        og_cm.copy_(mcm); og_cs.copy_(mcs); og_cd.copy_(mcd); og_csem.copy_(mcsem); og_cf.copy_(mcf)
+                        og_mc_u8.copy_(mmc_u8); og_ac.copy_(mac); og_lp.copy_(mlp); og_adv.copy_(madv)
+                        og_rw.copy_(mrw); og_rm.copy_(mrm); og_rc.copy_(mrc)
+                        og_hpt.copy_(mhpt); og_hpm.copy_(mhpm); og_pr.copy_(mpr); og_lo.copy_(mlo); og_mc.copy_(mmc)
+                        if emit_priv_train:
+                            assert og_pg is not None and og_ptt is not None and og_pte is not None and og_ptf is not None and og_hp is not None
+                            assert mpg is not None and mptt is not None and mpte is not None and mptf is not None and m_has_priv is not None
+                            og_pg.copy_(mpg); og_ptt.copy_(mptt); og_pte.copy_(mpte); og_ptf.copy_(mptf); og_hp.copy_(m_has_priv)
+                        g_opt = _ensure_opt_graph_captured(adapter_frozen)
+                        g_opt.replay()
+                        with torch.no_grad():
+                            acc_stats.add_(og_stats)
+                            n_mb += 1
+                    else:
+                        sync_ctx = (
+                            ddp_model.no_sync()
+                            if (use_ddp_nosync and acc_i < actual_steps - 1)
+                            else contextlib.nullcontext()
+                        )
+                        with sync_ctx:
+                            if amp_dtype is not None and device.type == "cuda":
+                                with torch.autocast(device_type="cuda", dtype=amp_dtype):
+                                    logits, vw_l, vm_l, vc_l, hp_l = ddp_model(
+                                        mg, mrl, mat, mae, maf, mde, mdc, mdm, mre,
+                                        mppi, mppa, mept, mepi, mepa,
+                                        mcm, mcs, mcd, mcsem, mcf, mmc_u8,
+                                        mpg, mptt, mpte, mptf, m_has_priv,
+                                    )
+                            else:
                                 logits, vw_l, vm_l, vc_l, hp_l = ddp_model(
                                     mg, mrl, mat, mae, maf, mde, mdc, mdm, mre,
                                     mppi, mppa, mept, mepi, mepa,
                                     mcm, mcs, mcd, mcsem, mcf, mmc_u8,
                                     mpg, mptt, mpte, mptf, m_has_priv,
                                 )
-                        else:
-                            logits, vw_l, vm_l, vc_l, hp_l = ddp_model(
-                                mg, mrl, mat, mae, maf, mde, mdc, mdm, mre,
-                                mppi, mppa, mept, mepi, mepa,
-                                mcm, mcs, mcd, mcsem, mcf, mmc_u8,
-                                mpg, mptt, mpte, mptf, m_has_priv,
+
+                            loss, mb_stats = ppo_loss_fn(
+                                logits, vw_l, vm_l, vc_l, hp_l,
+                                mac, mlp, madv, mrw, mrm, mrc, mhpt, mhpm, mpr, mlo, mmc,
+                                args.clip_coef, args.vf_coef, eff_aux_hp_coef,
+                                ent_c_t, ent_m_t, inv_accum_t,
+                                cfg.mile_min, cfg.mile_max, cfg.mile_bins,
+                                cfg.combat_min, cfg.combat_max, cfg.combat_bins,
+                                args.macro_pg_weight,
+                                mm_ovr, m_pi, eff_mcts_roll_kl_coef,
                             )
+                            loss.backward()
 
-                        loss, mb_stats = ppo_loss_fn(
-                            logits, vw_l, vm_l, vc_l, hp_l,
-                            mac, mlp, madv, mrw, mrm, mrc, mhpt, mhpm, mpr, mlo, mmc,
-                            args.clip_coef, args.vf_coef, eff_aux_hp_coef,
-                            ent_c_t, ent_m_t, inv_accum_t,
-                            cfg.mile_min, cfg.mile_max, cfg.mile_bins,
-                            cfg.combat_min, cfg.combat_max, cfg.combat_bins,
-                            args.macro_pg_weight,
-                            mm_ovr, m_pi, eff_mcts_roll_kl_coef,
-                        )
-                        loss.backward()
-
-                    with torch.no_grad():
-                        acc_stats.add_(mb_stats)
-                        n_mb += 1
+                        with torch.no_grad():
+                            acc_stats.add_(mb_stats)
+                            n_mb += 1
 
                 nn.utils.clip_grad_norm_(ddp_model.parameters(), args.max_grad_norm)
                 optimizer.step()
@@ -2057,9 +2229,7 @@ def main() -> None:
                 f"pWR={[round(float(x)*100, 1) for x in pool_wr]} lr={lr_now:.2e}",
                 flush=True,
             )
-            append_jsonl(
-                metrics_path,
-                {
+            train_rec = {
                     "type": "train",
                     "character": args.character,
                     "ts": time.time(),
@@ -2108,8 +2278,10 @@ def main() -> None:
                     "mcts_rollout_active": int(mcts_roll_active_upd),
                     "macro_pg_weight": float(args.macro_pg_weight),
                     "lr": lr_now,
-                },
-            )
+                }
+            append_jsonl(metrics_path, train_rec)
+            if wb_logger is not None:
+                wb_logger.log_raw(train_rec)
 
         # ------------------------------------------------------------------
         # 4. Periodic Deterministic A10 Evaluation (100% Strict No-S/L!)
@@ -2163,9 +2335,7 @@ def main() -> None:
                     + (f" | {sched_event}" if sched_event else ""),
                     flush=True,
                 )
-                append_jsonl(
-                    metrics_path,
-                    {
+                eval_rec = {
                         "type": "eval",
                         "character": args.character,
                         "ts": time.time(),
@@ -2174,8 +2344,10 @@ def main() -> None:
                         "ascension": args.ascension,
                         "best_eval_wr": round(best_eval_wr, 5),
                         **ev,
-                    },
-                )
+                    }
+                append_jsonl(metrics_path, eval_rec)
+                if wb_logger is not None:
+                    wb_logger.log_raw(eval_rec)
                 if is_best:
                     atomic_torch_save(
                         {
@@ -2219,6 +2391,8 @@ def main() -> None:
             if (args.save_every_updates > 0 and upd % (args.save_every_updates * 5) == 0) or upd == total_updates:
                 atomic_torch_save(payload, save_dir / f"ckpt_upd{upd:06d}.pt")
 
+    if wb_logger is not None:
+        wb_logger.finish()
     if mcts_rollout_helper is not None:
         mcts_rollout_helper.close()
     if mcts_stream is not None:

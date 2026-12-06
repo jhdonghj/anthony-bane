@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import os
 import platform
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +22,30 @@ def default_search_lib_path(root: str | Path | None = None) -> str:
     return str(base / "build" / name)
 
 
+def _register_win_dll_dirs(lib_path: str) -> None:
+    if platform.system() != "Windows" or not hasattr(os, "add_dll_directory"):
+        return
+    dirs: list[Path] = [Path(lib_path).resolve().parent]
+    gxx = shutil.which("g++")
+    if gxx:
+        dirs.append(Path(gxx).resolve().parent)
+    for cand in (Path(r"C:\mingw64\bin"), Path(r"C:\msys64\mingw64\bin")):
+        if cand.is_dir():
+            dirs.append(cand)
+    seen: set[str] = set()
+    for d in dirs:
+        s = str(d)
+        if s not in seen and d.is_dir():
+            seen.add(s)
+            try:
+                os.add_dll_directory(s)
+            except OSError:
+                pass
+
+
 def load_search_v3_lib(lib_path: str | None = None) -> ctypes.CDLL:
     path = lib_path or default_search_lib_path()
+    _register_win_dll_dirs(path)
     lib = ctypes.CDLL(path)
 
     vp = ctypes.c_void_p
@@ -72,6 +95,16 @@ def load_search_v3_lib(lib_path: str | None = None) -> ctypes.CDLL:
         u8_p, u8_p, u8_p, u8_p, i16_p, i16_p,
     ]
     lib.s3_vec_get_obs_subset.restype = None
+
+    if hasattr(lib, "s3_vec_get_priv_subset"):
+        lib.s3_vec_get_priv_subset.argtypes = [vp, i32_p, i32] + priv_args
+        lib.s3_vec_get_priv_subset.restype = None
+
+    if hasattr(lib, "s3_vec_step_train_batch"):
+        lib.s3_vec_step_train_batch.argtypes = [
+            vp, i32_p, i32, u64, f32_p, f32_p, u8_p, u8_p, u8_p, u8_p, u8_p, u8_p, f32_p,
+        ]
+        lib.s3_vec_step_train_batch.restype = None
 
     lib.s3_vec_step_subset.argtypes = [
         vp, i32_p, i32_p, i32,

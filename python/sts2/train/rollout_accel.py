@@ -261,6 +261,190 @@ if HAS_TRITON:
         tl.store(out_block_stats_ptr + blk_idx + 5, tl.sum(acc_cnt_p, axis=0))
 
 
+@torch.jit.script
+def _semimdp_dual_gae_aux_hp_torchscript(
+    is_macro: torch.Tensor,
+    was_practice: torch.Tensor,
+    dones: torch.Tensor,
+    combat_ended: torch.Tensor,
+    combat_end_hp_frac: torch.Tensor,
+    rew_win: torch.Tensor,
+    rew_mile: torch.Tensor,
+    rew_combat: torch.Tensor,
+    v_win: torch.Tensor,
+    v_mile: torch.Tensor,
+    v_combat: torch.Tensor,
+    boot_v_win: torch.Tensor,
+    boot_v_mile: torch.Tensor,
+    boot_v_combat: torch.Tensor,
+    out_adv_win: torch.Tensor,
+    out_adv_mile: torch.Tensor,
+    out_adv_prac: torch.Tensor,
+    out_ret_win: torch.Tensor,
+    out_ret_mile: torch.Tensor,
+    out_ret_combat: torch.Tensor,
+    out_hp_tgt: torch.Tensor,
+    out_hp_mask: torch.Tensor,
+    out_is_prac: torch.Tensor,
+    out_raw_adv_full: torch.Tensor,
+    out_block_stats: torch.Tensor,
+    gamma_macro: float,
+    lam_macro: float,
+    lam_combat: float,
+    alpha_mile: float,
+    mile_min: float,
+    mile_max: float,
+    combat_min: float,
+    combat_max: float,
+) -> None:
+    H, T, half_n = is_macro.shape
+    dev = is_macro.device
+    out_is_prac.copy_(was_practice)
+
+    next_vw = boot_v_win.to(torch.float32)
+    next_vm = boot_v_mile.to(torch.float32)
+    next_vc = boot_v_combat.to(torch.float32)
+
+    next_m_vwin = next_vw.clone()
+    next_m_vmile = next_vm.clone()
+    m_nonterm = torch.ones((H, half_n), dtype=torch.float32, device=dev)
+    gae_m_win = torch.zeros((H, half_n), dtype=torch.float32, device=dev)
+    gae_m_mile = torch.zeros((H, half_n), dtype=torch.float32, device=dev)
+    cum_r_win = torch.zeros((H, half_n), dtype=torch.float32, device=dev)
+    cum_r_mile = torch.zeros((H, half_n), dtype=torch.float32, device=dev)
+
+    gae_c_win = torch.zeros((H, half_n), dtype=torch.float32, device=dev)
+    gae_c_mile = torch.zeros((H, half_n), dtype=torch.float32, device=dev)
+    gae_p = torch.zeros((H, half_n), dtype=torch.float32, device=dev)
+
+    cur_hp_tgt = torch.zeros((H, half_n), dtype=torch.float32, device=dev)
+    has_hp_tgt = torch.zeros((H, half_n), dtype=torch.bool, device=dev)
+
+    acc_s1_f = torch.zeros((), dtype=torch.float64, device=dev)
+    acc_s2_f = torch.zeros((), dtype=torch.float64, device=dev)
+    acc_cnt_f = torch.zeros((), dtype=torch.float64, device=dev)
+    acc_s1_p = torch.zeros((), dtype=torch.float64, device=dev)
+    acc_s2_p = torch.zeros((), dtype=torch.float64, device=dev)
+    acc_cnt_p = torch.zeros((), dtype=torch.float64, device=dev)
+
+    zero_f = torch.zeros((H, half_n), dtype=torch.float32, device=dev)
+    one_f = torch.ones((H, half_n), dtype=torch.float32, device=dev)
+
+    for rev_i in range(T):
+        t = T - 1 - rev_i
+        is_prac = was_practice[:, t, :] != 0
+        is_full = ~is_prac
+        is_mac = is_macro[:, t, :] != 0
+        is_cbt = ~is_mac
+        is_full_mac = is_full & is_mac
+        is_full_cmb = is_full & is_cbt
+
+        done_b = dones[:, t, :] != 0
+        nonterm = torch.where(done_b, zero_f, one_f)
+        cend_b = combat_ended[:, t, :] != 0
+        chp_f = combat_end_hp_frac[:, t, :].to(torch.float32)
+
+        rw = rew_win[:, t, :].to(torch.float32)
+        rm = rew_mile[:, t, :].to(torch.float32)
+        rc = rew_combat[:, t, :].to(torch.float32)
+        vw = v_win[:, t, :].to(torch.float32)
+        vm = v_mile[:, t, :].to(torch.float32)
+        vc = v_combat[:, t, :].to(torch.float32)
+
+        m_nonterm = torch.where(done_b, zero_f, m_nonterm)
+        gae_m_win = torch.where(done_b, zero_f, gae_m_win)
+        gae_m_mile = torch.where(done_b, zero_f, gae_m_mile)
+        cum_r_win = torch.where(done_b, zero_f, cum_r_win)
+        cum_r_mile = torch.where(done_b, zero_f, cum_r_mile)
+        next_m_vwin = torch.where(done_b, zero_f, next_m_vwin)
+        next_m_vmile = torch.where(done_b, zero_f, next_m_vmile)
+        gae_c_win = torch.where(done_b, zero_f, gae_c_win)
+        gae_c_mile = torch.where(done_b, zero_f, gae_c_mile)
+        gae_p = torch.where(done_b, zero_f, gae_p)
+
+        d_mw = (rw + cum_r_win) + gamma_macro * next_m_vwin * m_nonterm - vw
+        d_mm = (rm + cum_r_mile) + gamma_macro * next_m_vmile * m_nonterm - vm
+        new_gae_mw = d_mw + gamma_macro * lam_macro * m_nonterm * gae_m_win
+        new_gae_mm = d_mm + gamma_macro * lam_macro * m_nonterm * gae_m_mile
+
+        carry_c = torch.where((~done_b) & (~cend_b), one_f, zero_f)
+        d_cw = rw + next_vw * nonterm - vw
+        d_cm = rm + next_vm * nonterm - vm
+        new_gae_cw = d_cw + lam_combat * carry_c * gae_c_win
+        new_gae_cm = d_cm + lam_combat * carry_c * gae_c_mile
+
+        d_p = rc + next_vc * nonterm - vc
+        new_gae_p = d_p + lam_combat * nonterm * gae_p
+
+        out_aw = torch.where(is_full_mac, new_gae_mw, torch.where(is_full_cmb, new_gae_cw, zero_f))
+        out_am = torch.where(is_full_mac, new_gae_mm, torch.where(is_full_cmb, new_gae_cm, zero_f))
+        out_ap = torch.where(is_prac, new_gae_p, zero_f)
+
+        ret_mw = (new_gae_mw + vw).clamp(0.0, 1.0)
+        ret_cw = (new_gae_cw + vw).clamp(0.0, 1.0)
+        out_rw = torch.where(is_full_mac, ret_mw, torch.where(is_full_cmb, ret_cw, zero_f))
+
+        ret_mm = (new_gae_mm + vm).clamp(mile_min, mile_max)
+        ret_cm = (new_gae_cm + vm).clamp(mile_min, mile_max)
+        out_rm = torch.where(is_full_mac, ret_mm, torch.where(is_full_cmb, ret_cm, zero_f))
+
+        ret_pc = (new_gae_p + vc).clamp(combat_min, combat_max)
+        out_rc = torch.where(is_prac, ret_pc, zero_f)
+
+        gae_m_win = torch.where(is_full_mac, new_gae_mw, gae_m_win)
+        gae_m_mile = torch.where(is_full_mac, new_gae_mm, gae_m_mile)
+        next_m_vwin = torch.where(is_full_mac, vw, next_m_vwin)
+        next_m_vmile = torch.where(is_full_mac, vm, next_m_vmile)
+        m_nonterm = torch.where(is_full_mac, one_f, m_nonterm)
+
+        cum_r_win = torch.where(is_full_mac, zero_f, torch.where(is_full_cmb, cum_r_win + rw, cum_r_win))
+        cum_r_mile = torch.where(is_full_mac, zero_f, torch.where(is_full_cmb, cum_r_mile + rm, cum_r_mile))
+        gae_c_win = torch.where(is_full_mac, zero_f, torch.where(is_full_cmb, new_gae_cw, gae_c_win))
+        gae_c_mile = torch.where(is_full_mac, zero_f, torch.where(is_full_cmb, new_gae_cm, gae_c_mile))
+        gae_p = torch.where(is_prac, new_gae_p, gae_p)
+
+        next_vw = vw
+        next_vm = vm
+        next_vc = vc
+
+        has_hp_tgt = has_hp_tgt & (~done_b)
+        valid_hp = cend_b & (chp_f >= 0.0)
+        cur_hp_tgt = torch.where(valid_hp, chp_f.clamp(0.0, 1.0), cur_hp_tgt)
+        has_hp_tgt = has_hp_tgt | valid_hp
+        assign_m = is_cbt & has_hp_tgt
+        out_hpt = torch.where(assign_m, cur_hp_tgt, zero_f)
+        out_hpm = torch.where(assign_m, one_f, zero_f)
+        has_hp_tgt = has_hp_tgt & (~is_mac)
+
+        raw_af = out_aw + alpha_mile * out_am
+        out_adv_win[:, t, :].copy_(out_aw)
+        out_adv_mile[:, t, :].copy_(out_am)
+        out_adv_prac[:, t, :].copy_(out_ap)
+        out_ret_win[:, t, :].copy_(out_rw)
+        out_ret_mile[:, t, :].copy_(out_rm)
+        out_ret_combat[:, t, :].copy_(out_rc)
+        out_hp_tgt[:, t, :].copy_(out_hpt)
+        out_hp_mask[:, t, :].copy_(out_hpm)
+        out_raw_adv_full[:, t, :].copy_(raw_af)
+
+        af_d = raw_af.to(torch.float64) * is_full.to(torch.float64)
+        ap_d = out_ap.to(torch.float64) * is_prac.to(torch.float64)
+        acc_s1_f = acc_s1_f + af_d.sum()
+        acc_s2_f = acc_s2_f + (af_d * af_d).sum()
+        acc_cnt_f = acc_cnt_f + is_full.to(torch.float64).sum()
+        acc_s1_p = acc_s1_p + ap_d.sum()
+        acc_s2_p = acc_s2_p + (ap_d * ap_d).sum()
+        acc_cnt_p = acc_cnt_p + is_prac.to(torch.float64).sum()
+
+    out_block_stats.zero_()
+    out_block_stats[0, 0] = acc_s1_f
+    out_block_stats[0, 1] = acc_s2_f
+    out_block_stats[0, 2] = acc_cnt_f
+    out_block_stats[0, 3] = acc_s1_p
+    out_block_stats[0, 4] = acc_s2_p
+    out_block_stats[0, 5] = acc_cnt_p
+
+
 def semimdp_dual_gae_and_aux_hp_gpu(
     is_macro: torch.Tensor,          # (H, T, half_n) uint8 (stride(-1)==1)
     was_practice: torch.Tensor,      # (H, T, half_n) uint8
@@ -288,19 +472,17 @@ def semimdp_dual_gae_and_aux_hp_gpu(
     out_bufs: dict[str, torch.Tensor] | None = None,
 ) -> dict[str, torch.Tensor]:
     """
-    Fused Triton GPU implementation of `compute_semimdp_dual_gae` + `compute_combat_end_hp_targets`
-    + fp64 masked advantage normalization partial sums (single kernel launch, ~0.03 ms!).
-    Accepts `(H, T, half_n)` tensors (last dim contiguous; arbitrary H/T strides allowed so zero-copy
-    views into `gpu_info_slabs` work directly without extra copies).
+    GPU implementation of `compute_semimdp_dual_gae` + `compute_combat_end_hp_targets`
+    + fp64 masked advantage normalization partial sums (Triton kernel when available,
+    fast TorchScript GPU fallback otherwise).
     """
-    assert HAS_TRITON and is_macro.is_cuda, "Triton GPU GAE requires CUDA + triton"
     H, T, half_n = is_macro.shape
     dev = is_macro.device
     boot_v_win = boot_v_win.contiguous()
     boot_v_mile = boot_v_mile.contiguous()
     boot_v_combat = boot_v_combat.contiguous()
     block_n = 128 if half_n <= 128 else 256
-    n_nblocks = triton.cdiv(half_n, block_n)
+    n_nblocks = (half_n + block_n - 1) // block_n
 
     if out_bufs is None:
         out_bufs = {
@@ -316,6 +498,20 @@ def semimdp_dual_gae_and_aux_hp_gpu(
             "raw_adv_full": torch.empty((H, T, half_n), dtype=torch.float32, device=dev),
             "block_stats": torch.empty((H * n_nblocks, 6), dtype=torch.float64, device=dev),
         }
+
+    if not (HAS_TRITON and is_macro.is_cuda):
+        _semimdp_dual_gae_aux_hp_torchscript(
+            is_macro, was_practice, dones, combat_ended, combat_end_hp_frac,
+            rew_win, rew_mile, rew_combat, v_win, v_mile, v_combat,
+            boot_v_win, boot_v_mile, boot_v_combat,
+            out_bufs["adv_win"], out_bufs["adv_mile"], out_bufs["adv_prac"],
+            out_bufs["ret_win"], out_bufs["ret_mile"], out_bufs["ret_combat"],
+            out_bufs["hp_tgt"], out_bufs["hp_mask"], out_bufs["is_prac"],
+            out_bufs["raw_adv_full"], out_bufs["block_stats"],
+            float(gamma_macro), float(lam_macro), float(lam_combat), float(alpha_mile),
+            float(mile_min), float(mile_max), float(combat_min), float(combat_max),
+        )
+        return out_bufs
 
     grid = (H, n_nblocks)
     _semimdp_dual_gae_aux_hp_kernel[grid](
@@ -466,6 +662,18 @@ def compute_rew_combat_base_gpu(
     hd = info_views_gpu["prac_hp_delta_frac"]
     es = info_views_gpu["prac_enemy_stripped"]
     db = info_views_gpu["prac_double_boss_win"]
+    if not (HAS_TRITON and dn.is_cuda):
+        wn_f = wn.float()
+        pp_i = pp.long().clamp(0, 3)
+        bl = pool_blends_gpu[pp_i].float()
+        r_shaped = torch.where(wn_f > 0.5, 1.0 + 0.5 * hd.float(), -1.0 + 0.5 * hd.float() + 0.5 * es.float())
+        r_boot = db.ne(0).float()
+        r_prac = (1.0 - bl) * r_shaped + bl * r_boot
+        rc = torch.where(dn.eq(1) & wp.eq(1), r_prac, 0.0)
+        out_rc.copy_(rc)
+        out_rshaped.copy_(r_shaped)
+        out_blends.copy_(bl)
+        return
     H, T, half_n = dn.shape
     block_n = 128 if half_n <= 128 else 256
     grid = (H, T, triton.cdiv(half_n, block_n))
@@ -496,6 +704,11 @@ def finalize_normalized_adv_gpu(
     valid_p: bool,
 ) -> torch.Tensor:
     """Single-kernel Triton advantage normalization & full/practice merge."""
+    if not (HAS_TRITON and out_adv.is_cuda):
+        nf = ((raw_adv_full.float() - float(mean_f)) * float(inv_std_f)) if valid_f else torch.zeros_like(raw_adv_full, dtype=torch.float32)
+        np_ = ((raw_adv_prac.float() - float(mean_p)) * float(inv_std_p)) if valid_p else torch.zeros_like(raw_adv_prac, dtype=torch.float32)
+        torch.where(is_prac_u8.ne(0), np_, nf, out=out_adv)
+        return out_adv
     n_elem = int(out_adv.numel())
     block = 1024
     _finalize_adv_kernel[(triton.cdiv(n_elem, block),)](
@@ -520,6 +733,12 @@ def apply_ema_boot_rew_gpu(
     """Single-kernel Triton scatter of blended EMA post-combat bootstrap rewards."""
     n_pc = int(pc_idx_gpu.numel())
     if n_pc <= 0:
+        return
+    if not (HAS_TRITON and rew_combat_flat.is_cuda):
+        idx = pc_idx_gpu.long()
+        v_mac = (ema_vw.float() + float(alpha_mile) * (ema_vm.float() * 0.25)).clamp(0.01, 1.50)
+        r_final = (1.0 - blends_flat[idx].float()) * rshaped_flat[idx].float() + blends_flat[idx].float() * v_mac
+        rew_combat_flat.index_copy_(0, idx, r_final)
         return
     block = 256
     _apply_ema_boot_rew_kernel[(triton.cdiv(n_pc, block),)](
