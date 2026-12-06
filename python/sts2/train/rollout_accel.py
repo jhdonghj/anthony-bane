@@ -681,6 +681,7 @@ class CUDAGraphRolloutEngine:
         use_async_h2d_stream: bool,
         ema_chunk_sz: int,
         device: torch.device,
+        capture_mcts_root: bool = False,
     ) -> None:
         self.orig_model = orig_model
         self.ema_model = ema_model
@@ -703,10 +704,30 @@ class CUDAGraphRolloutEngine:
         self.use_async_h2d_stream = bool(use_async_h2d_stream and self.n_halves == 2)
         self.ema_chunk_sz = int(ema_chunk_sz)
         self.device = device
+        self.capture_mcts_root = bool(capture_mcts_root)
 
         half_n = int(env_halves[0].n_envs)
+        max_cands = int(env_halves[0].max_cands)
         self.t_idx_h = [torch.zeros((1,), dtype=torch.int64, device=device) for _ in range(self.n_halves)]
         self.out_acts_gpu_h = [torch.empty((half_n,), dtype=torch.int32, device=device) for _ in range(self.n_halves)]
+        if self.capture_mcts_root:
+            self.out_logits_gpu_h: list[torch.Tensor | None] = [
+                torch.empty((half_n, max_cands), dtype=torch.float32, device=device) for _ in range(self.n_halves)
+            ]
+            self.out_top1_gpu_h: list[torch.Tensor | None] = [
+                torch.empty((half_n,), dtype=torch.float32, device=device) for _ in range(self.n_halves)
+            ]
+            self.out_vw_gpu_h: list[torch.Tensor | None] = [
+                torch.empty((half_n,), dtype=torch.float32, device=device) for _ in range(self.n_halves)
+            ]
+            self.top1_cpu_h: list[torch.Tensor | None] = [
+                torch.empty((half_n,), dtype=torch.float32).pin_memory() for _ in range(self.n_halves)
+            ]
+        else:
+            self.out_logits_gpu_h = [None] * self.n_halves
+            self.out_top1_gpu_h = [None] * self.n_halves
+            self.out_vw_gpu_h = [None] * self.n_halves
+            self.top1_cpu_h = [None] * self.n_halves
 
         # Overlap H2D obs_slab on dedicated copy stream when using 2-half ping-pong
         self.h2d_stream = torch.cuda.Stream(device=device) if self.use_async_h2d_stream else None
@@ -742,6 +763,7 @@ class CUDAGraphRolloutEngine:
             dst_pg: torch.Tensor | None, dst_ptt: torch.Tensor | None, dst_pte: torch.Tensor | None, dst_ptf: torch.Tensor | None,
             dst_act: torch.Tensor, dst_lp: torch.Tensor, dst_vw: torch.Tensor, dst_vm: torch.Tensor, dst_vc: torch.Tensor,
             out_act: torch.Tensor, t_idx: torch.Tensor,
+            out_logits: torch.Tensor | None, out_top1: torch.Tensor | None, out_vw: torch.Tensor | None,
         ) -> None:
             g = raw_g.to(feat_dtype)
             rl = raw_rl.to(torch.uint8)
@@ -820,6 +842,10 @@ class CUDAGraphRolloutEngine:
                 dst_vm.index_copy_(0, t_idx, v_mile.unsqueeze(0))
                 dst_vc.index_copy_(0, t_idx, v_combat.unsqueeze(0))
                 out_act.copy_(actions_i32)
+                if out_logits is not None and out_top1 is not None and out_vw is not None:
+                    out_logits.copy_(logits_f)
+                    out_top1.copy_(probs.max(dim=-1).values)
+                    out_vw.copy_(v_win)
                 t_idx.add_(1)
 
         def _boot_core(
@@ -950,6 +976,7 @@ class CUDAGraphRolloutEngine:
             b_ptf[h] if (ep and b_ptf is not None) else None,
             b["actions"][h], b["logp"][h], b["vwin"][h], b["vmile"][h], b["vcombat"][h],
             self.out_acts_gpu_h[h], self.t_idx_h[h],
+            self.out_logits_gpu_h[h], self.out_top1_gpu_h[h], self.out_vw_gpu_h[h],
         )
 
     def _boot_args(self, h: int) -> tuple[Any, ...]:
@@ -1075,6 +1102,11 @@ class CUDAGraphRolloutEngine:
         else:
             self._rollout_fn(*self._rollout_args(h))
 
+        if self.capture_mcts_root:
+            top1_cpu = self.top1_cpu_h[h]
+            top1_gpu = self.out_top1_gpu_h[h]
+            assert top1_cpu is not None and top1_gpu is not None
+            top1_cpu.copy_(top1_gpu, non_blocking=True)
         self.acts_cpu_h[h].copy_(self.out_acts_gpu_h[h], non_blocking=not sync_d2h)
 
     def run_boot_sT(self) -> None:

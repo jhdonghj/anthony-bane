@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include "sts2/env/vec_env.hpp"
 #include "sts2/search/mcts_tree.hpp"
 
 #ifdef _WIN32
@@ -679,15 +680,18 @@ STS2_API void s3_turn_beam_get_actions(
     }
 }
 
-STS2_API void s3_search_init_roots(
+static void s3_search_init_roots_impl(
     SearchVecEnvV3* v,
+    const RunState* src_envs,
+    const uint8_t* src_cand_masks,
+    const int32_t* src_cand_env_acts,
     const int32_t* search_env_ids,
     int32_t n_search,
     const float* root_logits,
     const float* root_values,
     uint64_t step_seed)
 {
-    if (!v || n_search <= 0) {
+    if (!v || !src_envs || !src_cand_masks || !src_cand_env_acts || n_search <= 0) {
         if (v) v->active_n_search = 0;
         return;
     }
@@ -703,8 +707,8 @@ STS2_API void s3_search_init_roots(
     for (int e = 0; e < n_search; ++e) {
         const int env_i = search_env_ids[e];
         const size_t base_c = static_cast<size_t>(env_i) * OBS_MAX_CANDS;
-        const uint8_t* mk = v->cur_cand_masks.data() + base_c;
-        const int32_t* ea_arr = v->cur_cand_env_acts.data() + base_c;
+        const uint8_t* mk = src_cand_masks + base_c;
+        const int32_t* ea_arr = src_cand_env_acts + base_c;
         const float* lg = root_logits + static_cast<size_t>(e) * OBS_MAX_CANDS;
         float* rp_out = v->search_raw_probs.data() + static_cast<size_t>(e) * OBS_MAX_CANDS;
         std::memset(rp_out, 0, sizeof(float) * OBS_MAX_CANDS);
@@ -734,7 +738,7 @@ STS2_API void s3_search_init_roots(
                 }
             }
             const float inv_sum = (sum_exp > 1e-12f) ? (1.0f / sum_exp) : (1.0f / static_cast<float>(legal_cnt));
-            const RunState& r_env = v->envs[env_i];
+            const RunState& r_env = src_envs[env_i];
             const bool can_dedup = (r_env.phase == PHASE_COMBAT && r_env.combat.choice.mode == CHOICE_NONE);
             const bool can_dedup_hc = (r_env.phase == PHASE_COMBAT && r_env.combat.choice.mode != CHOICE_NONE &&
                                        is_hand_choice_mode(r_env.combat.choice.mode));
@@ -793,7 +797,7 @@ STS2_API void s3_search_init_roots(
 
         if (use_micro) {
             compute_root_micro_scores(
-                v->envs[env_i],
+                src_envs[env_i],
                 mk,
                 ea_arr,
                 v->search_micro_scores.data() + static_cast<size_t>(e) * OBS_MAX_CANDS);
@@ -805,7 +809,7 @@ STS2_API void s3_search_init_roots(
             const int e_local = idx / W;
             const int w = idx % W;
             const int env_i = v->search_env_ids[e_local];
-            const RunState& src = v->envs[env_i];
+            const RunState& src = src_envs[env_i];
 
             WorldTreeV3& tr = v->trees[idx];
             tr.nodes.clear();
@@ -852,12 +856,44 @@ STS2_API void s3_search_init_roots(
                     0,
                     root_logits + static_cast<size_t>(e_local) * OBS_MAX_CANDS,
                     root_values[e_local],
-                    v->cur_cand_masks.data() + base_c,
-                    v->cur_cand_env_acts.data() + base_c,
+                    src_cand_masks + base_c,
+                    src_cand_env_acts + base_c,
                     v->scfg);
             }
         }
     });
+}
+
+STS2_API void s3_search_init_roots(
+    SearchVecEnvV3* v,
+    const int32_t* search_env_ids,
+    int32_t n_search,
+    const float* root_logits,
+    const float* root_values,
+    uint64_t step_seed)
+{
+    if (!v) return;
+    s3_search_init_roots_impl(
+        v, v->envs.data(), v->cur_cand_masks.data(), v->cur_cand_env_acts.data(),
+        search_env_ids, n_search, root_logits, root_values, step_seed);
+}
+
+STS2_API void s3_search_init_roots_from_env(
+    SearchVecEnvV3* v,
+    const E2Ev3VectorEnv* ev,
+    const int32_t* search_env_ids,
+    int32_t n_search,
+    const float* root_logits,
+    const float* root_values,
+    uint64_t step_seed)
+{
+    if (!v || !ev) {
+        if (v) v->active_n_search = 0;
+        return;
+    }
+    s3_search_init_roots_impl(
+        v, ev->envs.data(), ev->cur_cand_masks.data(), ev->cur_cand_env_acts.data(),
+        search_env_ids, n_search, root_logits, root_values, step_seed);
 }
 
 // Run 1 PUCT selection step across all `active_n_search * n_worlds` trees in parallel.

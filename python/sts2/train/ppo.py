@@ -82,9 +82,13 @@ def _ppo_v3_loss_impl(
     combat_bins: int,
     m_lethal_ovr: torch.Tensor | None = None,
     macro_pg_weight: float = 1.0,
+    m_mcts_ovr: torch.Tensor | None = None,
+    m_pi_mcts: torch.Tensor | None = None,
+    mcts_kl_coef: float = 0.0,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
+    torch.Tensor,
 ]:
     logits_f = logits.float()
     vw_f = vw_logit.float()
@@ -95,14 +99,15 @@ def _ppo_v3_loss_impl(
     new_logp = log_probs.gather(-1, mac.unsqueeze(-1)).squeeze(-1)
     ent_per_step = -(probs * log_probs.clamp(min=-1e4)).sum(dim=-1)
 
-    # Mask PPO policy gradient strictly on lethal-overridden steps (never reward wrong sampled actions!),
-    # while keeping ALL critic heads (V_win, V_mile, V_combat, aux_hp) 100% unmasked on lethal trajectories!
+    # Mask PPO policy gradient strictly on lethal-overridden and MCTS-overridden steps
+    # (never reward off-policy overrides with PPO ratio!), while keeping ALL critic heads
+    # (V_win, V_mile, V_combat, aux_hp) 100% unmasked on those trajectories!
+    pg_mask = torch.ones_like(mmc)
     if m_lethal_ovr is not None:
-        pg_mask = 1.0 - m_lethal_ovr
-        pg_denom = pg_mask.sum().clamp(min=1.0)
-    else:
-        pg_mask = torch.ones_like(mmc)
-        pg_denom = pg_mask.sum().clamp(min=1.0)
+        pg_mask = pg_mask * (1.0 - m_lethal_ovr)
+    if m_mcts_ovr is not None:
+        pg_mask = pg_mask * (1.0 - m_mcts_ovr)
+    pg_denom = pg_mask.sum().clamp(min=1.0)
 
     log_ratio = (new_logp - mlp).clamp(-20.0, 20.0)
     ratio = log_ratio.exp()
@@ -138,7 +143,21 @@ def _ppo_v3_loss_impl(
     ent_weights = mmc * ent_m_t + c_mask * ent_c_t
     ent_bonus = (ent_per_step * ent_weights * pg_mask).sum() / pg_denom
 
-    loss = (pg_loss + vf_coef * vf_total + aux_hp_coef * aux_hp_loss - ent_bonus) * inv_accum_t
+    if m_mcts_ovr is not None and m_pi_mcts is not None and mcts_kl_coef > 0.0:
+        pi_t = m_pi_mcts.float()
+        pi_sum = pi_t.sum(dim=-1, keepdim=True)
+        pi_valid = m_mcts_ovr * pi_sum.squeeze(-1).gt(1e-6).float()
+        pi_norm = pi_t / pi_sum.clamp(min=1e-8)
+        ce_m = -(pi_norm * log_probs.clamp(min=-50.0)).sum(dim=-1)
+        ent_pi = -(pi_norm * pi_norm.clamp(min=1e-8).log()).sum(dim=-1)
+        kl_m_per = (ce_m - ent_pi).clamp(min=0.0)
+        mcts_kl_loss = (kl_m_per * pi_valid).sum() / pi_valid.sum().clamp(min=8.0)
+    else:
+        mcts_kl_loss = pg_loss.new_zeros(())
+
+    loss = (
+        pg_loss + vf_coef * vf_total + aux_hp_coef * aux_hp_loss + mcts_kl_coef * mcts_kl_loss - ent_bonus
+    ) * inv_accum_t
 
     approx_kl = (((ratio - 1.0) - log_ratio) * pg_mask).sum() / pg_denom
     clipfrac = (((ratio - 1.0).abs() > clip_coef).float() * pg_mask).sum() / pg_denom
@@ -159,6 +178,7 @@ def _ppo_v3_loss_impl(
         ent_c_cnt.detach(),
         ent_m_sum.detach(),
         ent_m_cnt.detach(),
+        mcts_kl_loss.detach(),
     )
 
 
@@ -192,8 +212,11 @@ def _ppo_v3_loss_with_stats(
     combat_max: float,
     combat_bins: int,
     macro_pg_weight: float = 1.0,
+    m_mcts_ovr: torch.Tensor | None = None,
+    m_pi_mcts: torch.Tensor | None = None,
+    mcts_kl_coef: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compiled-friendly wrapper fusing all 11 detached metric scalars into one (11,) float64 vector."""
+    """Compiled-friendly wrapper fusing all 12 detached metric scalars into one (12,) float64 vector."""
     (
         loss,
         pg_loss,
@@ -207,6 +230,7 @@ def _ppo_v3_loss_with_stats(
         ent_c_cnt,
         ent_m_sum,
         ent_m_cnt,
+        mcts_kl_loss,
     ) = _ppo_v3_loss_impl(
         logits, vw_logit, vm_logits, vc_logits, aux_hp_logit,
         mac, mlp, madv, mret_w, mret_m, mret_c, m_hp_tgt, m_hp_mask, m_is_prac, mmc,
@@ -214,6 +238,9 @@ def _ppo_v3_loss_with_stats(
         mile_min, mile_max, mile_bins, combat_min, combat_max, combat_bins,
         m_lethal_ovr=m_lethal_ovr,
         macro_pg_weight=macro_pg_weight,
+        m_mcts_ovr=m_mcts_ovr,
+        m_pi_mcts=m_pi_mcts,
+        mcts_kl_coef=mcts_kl_coef,
     )
     stats = torch.stack(
         [
@@ -228,6 +255,7 @@ def _ppo_v3_loss_with_stats(
             ent_c_cnt,
             ent_m_sum,
             ent_m_cnt,
+            mcts_kl_loss,
         ]
     ).double()
     return loss, stats
@@ -301,6 +329,14 @@ def main() -> None:
     p.add_argument("--macro-pg-weight", type=float, default=1.0, help="Relative PG loss weight on macro (draft/map/shop) steps (1.0=uniform, e.g. 2.5 to boost macro learning)")
     p.add_argument("--init-macro-logit-scale", type=float, default=1.0, help="One-shot scale on macro_scorer.out.{weight,bias} when loading --init-ckpt (e.g. 0.50 to softly re-open macro entropy while preserving greedy rankings)")
     p.add_argument("--init-combat-logit-scale", type=float, default=1.0, help="One-shot scale on combat_scorer.out.{weight,bias} when loading --init-ckpt (e.g. 0.75 to softly re-open combat entropy)")
+    # Native Direct MCTS Rollout in Main PPO Loop (Full-Run combat piloted by MCTS; Practice stays 0-ply!)
+    p.add_argument("--mcts-rollout", action="store_true", help="Enable native Direct MCTS Rollout on Full-Run combat steps inside main PPO rollout")
+    p.add_argument("--mcts-rollout-combat-mode", choices=["kl", "mask_only"], default="kl", help="'kl': mask MCTS steps from PPO PG and train combat prior via KL(pi_mcts || pi_theta); 'mask_only': mask PG only")
+    p.add_argument("--mcts-rollout-trigger", choices=["sel_tiered", "boss_elite", "boss", "all"], default="sel_tiered")
+    p.add_argument("--mcts-rollout-p-thresh", type=float, default=0.80)
+    p.add_argument("--mcts-rollout-elite-p-thresh", type=float, default=0.90)
+    p.add_argument("--mcts-rollout-boss-p-cap", type=float, default=0.995)
+    p.add_argument("--mcts-rollout-unlock-wr", type=float, default=0.0, help="Min eval_wr to permanently unlock --mcts-rollout (0.0=immediate; e.g. 0.35 for from-scratch runs)")
     # 1:1 Online Dual-Stream MCTS-in-the-Loop Side Stream (0 = disabled)
     p.add_argument("--mcts-side-envs", type=int, default=0, help="Persistent per-rank SearchVecEnvV3 count for online MCTS-PPO (0=disabled, 32=recommended)")
     p.add_argument("--mcts-budget-sec", type=float, default=0.70, help="Wall-clock budget/update for online MCTS side-stream (0.70s balances 0.33s PPO rollout -> ~1:1 roll:opt)")
@@ -508,6 +544,7 @@ def main() -> None:
     dense_unlock_upd = (
         0 if (args.dense_reward_shaping and args.dense_reward_unlock_wr <= 0.0) else -1
     )
+    mcts_rollout_unlocked = bool(args.mcts_rollout and args.mcts_rollout_unlock_wr <= 0.0)
     pool_wr = np.zeros(4, dtype=np.float64)
     if resume_path is not None:
         ckpt = torch.load(resume_path, map_location=device, weights_only=False)
@@ -533,6 +570,8 @@ def main() -> None:
         last_eval_wr = max(0.0, float(ckpt.get("last_eval_wr", best_eval_wr)))
         if args.dense_reward_shaping and "dense_unlock_upd" in ckpt:
             dense_unlock_upd = int(ckpt["dense_unlock_upd"])
+        if args.mcts_rollout and "mcts_rollout_unlocked" in ckpt:
+            mcts_rollout_unlocked = bool(ckpt["mcts_rollout_unlocked"])
         if "pool_wr" in ckpt:
             pool_wr = np.asarray(ckpt["pool_wr"], dtype=np.float64)
         if "scheduler" in ckpt:
@@ -776,6 +815,12 @@ def main() -> None:
     b_is_macro = alloc_buf(lead_shape, torch.uint8)
     b_actions = alloc_buf(lead_shape, torch.int32)
     b_logp = alloc_buf(lead_shape, torch.float32)
+    if args.mcts_rollout:
+        b_mcts_ovr: torch.Tensor | None = alloc_buf(lead_shape, torch.uint8)
+        b_pi_mcts: torch.Tensor | None = alloc_buf((*lead_shape, env.max_cands), feat_dtype)
+    else:
+        b_mcts_ovr = None
+        b_pi_mcts = None
 
     if emit_priv_train:
         b_pg = alloc_buf((*lead_shape, env.priv_global_f), feat_dtype)
@@ -904,10 +949,11 @@ def main() -> None:
             use_async_h2d_stream=use_async_rollout,
             ema_chunk_sz=ema_chunk_sz,
             device=device,
+            capture_mcts_root=args.mcts_rollout,
         )
 
     # Pre-allocated contiguous epoch-shuffle buffers on GPU (eliminates 3,584 scattered gathers/update!)
-    use_preshuffle = bool(use_gpu_buf and est_gpu_buf_bytes < 1024**3)
+    use_preshuffle = bool(use_gpu_buf and est_gpu_buf_bytes < 2 * 1024**3)
     if use_preshuffle:
         s_g = torch.empty((B_flat, env.global_f), dtype=feat_dtype, device=buf_dev)
         s_rl = torch.empty((B_flat, env.relic_bits), dtype=torch.uint8, device=buf_dev)
@@ -950,6 +996,12 @@ def main() -> None:
         s_mc_f = torch.empty((B_flat,), dtype=torch.float32, device=buf_dev)
         s_is_prac_f = torch.empty((B_flat,), dtype=torch.float32, device=buf_dev)
         s_lethal_ovr_f = torch.empty((B_flat,), dtype=torch.float32, device=buf_dev)
+        if args.mcts_rollout:
+            s_mcts_ovr: torch.Tensor | None = torch.empty((B_flat,), dtype=torch.uint8, device=buf_dev)
+            s_mcts_ovr_f: torch.Tensor | None = torch.empty((B_flat,), dtype=torch.float32, device=buf_dev)
+            s_pi_mcts: torch.Tensor | None = torch.empty((B_flat, env.max_cands), dtype=feat_dtype, device=buf_dev)
+        else:
+            s_mcts_ovr = s_mcts_ovr_f = s_pi_mcts = None
 
     obs_h = [eh.obs_dict() for eh in env_halves]
     metrics_path = save_dir / "metrics.jsonl"
@@ -960,6 +1012,35 @@ def main() -> None:
     ep_acts_window: list[float] = []
 
     raw_model = ddp_model.module if hasattr(ddp_model, "module") else ddp_model
+
+    # Optional Native Direct MCTS Rollout Helper (runs directly on E2Ev3VectorEnv Full-Run combat states!)
+    mcts_rollout_helper = None
+    if args.mcts_rollout:
+        from sts2.train.mcts_rollout import DirectMctsRolloutHelper
+
+        mcts_rollout_helper = DirectMctsRolloutHelper(
+            max_envs=half_n if use_gpu_fast else N,
+            orig_model=orig_model,
+            device=device,
+            amp_dtype=amp_dtype,
+            n_worlds=args.mcts_worlds,
+            sims_per_world=args.mcts_sims,
+            sharp_alpha=args.mcts_sharp_alpha,
+            trigger=args.mcts_rollout_trigger,
+            p_thresh=args.mcts_rollout_p_thresh,
+            elite_p_thresh=args.mcts_rollout_elite_p_thresh,
+            boss_p_cap=args.mcts_rollout_boss_p_cap,
+            use_compile=args.compile,
+            use_cudagraph=use_cudagraph,
+        )
+        if rank == 0:
+            print(
+                f"[Direct MCTS Rollout] mode={args.mcts_rollout_combat_mode} W={args.mcts_worlds}xK={args.mcts_sims} "
+                f"trig={args.mcts_rollout_trigger}({args.mcts_rollout_p_thresh:.2f}/{args.mcts_rollout_elite_p_thresh:.2f}/{args.mcts_rollout_boss_p_cap:.3f}) "
+                f"kl_c={args.mcts_kl_coef:.3f} alpha={args.mcts_sharp_alpha:.2f} "
+                f"unlock_wr={args.mcts_rollout_unlock_wr*100:.1f}% unlocked={int(mcts_rollout_unlocked)} stop={args.mcts_stop_steps:,}",
+                flush=True,
+            )
 
     # Optional 1:1 Online Dual-Stream MCTS Side-Stream (lazy import so standard PPO never loads libsts2_search.so)
     mcts_stream = None
@@ -1026,6 +1107,8 @@ def main() -> None:
             dense_unlock_upd = 0
             for eh in env_halves:
                 eh.set_dense_reward(True)
+        if args.mcts_rollout and (not mcts_rollout_unlocked) and last_eval_wr >= args.mcts_rollout_unlock_wr:
+            mcts_rollout_unlocked = True
         if rank == 0:
             print(
                 f"[v3 EVAL A{args.ascension} Upd     0] ({'EMA' if args.eval_ema else 'RAW'} baseline) "
@@ -1106,6 +1189,16 @@ def main() -> None:
         # ------------------------------------------------------------------
         ddp_model.eval()
         t_roll0 = time.perf_counter()
+        mcts_roll_active_upd = bool(
+            mcts_rollout_helper is not None
+            and mcts_rollout_unlocked
+            and (args.mcts_stop_steps == 0 or global_steps < args.mcts_stop_steps)
+        )
+        mcts_roll_searched = 0
+        mcts_roll_flips = 0
+        mcts_roll_sec = 0.0
+        if b_mcts_ovr is not None:
+            b_mcts_ovr.zero_()
 
         if use_gpu_fast:
             assert rollout_engine is not None and pc_collector is not None and d2h_events is not None
@@ -1118,7 +1211,7 @@ def main() -> None:
 
             stride_h = T * half_n
             pending_fut: list[Future[Any] | None] = [None] * n_halves
-            use_async_d2h = bool(step_pool is not None and n_halves == 2)
+            use_async_d2h = bool(step_pool is not None and n_halves == 2 and (not mcts_roll_active_upd))
             pending_d2h = [False] * n_halves
             pending_d2h_t = [-1] * n_halves
 
@@ -1149,6 +1242,29 @@ def main() -> None:
                 for h in range(n_halves):
                     _finish_half(h)
                     rollout_engine.run_rollout_step(h, sync_d2h=not use_async_d2h)
+                    if mcts_roll_active_upd:
+                        assert mcts_rollout_helper is not None and b_mcts_ovr is not None and b_pi_mcts is not None
+                        out_lg = rollout_engine.out_logits_gpu_h[h]
+                        out_vw = rollout_engine.out_vw_gpu_h[h]
+                        top1_cpu = rollout_engine.top1_cpu_h[h]
+                        assert out_lg is not None and out_vw is not None and top1_cpu is not None
+                        t_m0 = time.perf_counter()
+                        step_seed = (
+                            (args.seed + rank * 100003)
+                            ^ (upd * 0x9E3779B97F4A7C15)
+                            ^ ((t * 2 + h) * 1000003)
+                        ) & 0xFFFFFFFFFFFFFFFF
+                        s_loc, s_acts, s_pi, ns, nf = mcts_rollout_helper.override_step(
+                            env_halves[h], out_lg, out_vw, top1_cpu.numpy(), acts_cpu_h[h], step_seed
+                        )
+                        mcts_roll_sec += time.perf_counter() - t_m0
+                        if ns > 0:
+                            sl_gpu = torch.from_numpy(s_loc).to(device=device, dtype=torch.long, non_blocking=True)
+                            b_actions[h, t].index_copy_(0, sl_gpu, s_acts.to(device, non_blocking=True))
+                            b_mcts_ovr[h, t].index_fill_(0, sl_gpu, 1)
+                            b_pi_mcts[h, t].index_copy_(0, sl_gpu, s_pi.to(device=device, dtype=feat_dtype, non_blocking=True))
+                            mcts_roll_searched += ns
+                            mcts_roll_flips += nf
                     if use_async_d2h:
                         d2h_events[h].record()
                         pending_d2h[h] = True
@@ -1219,8 +1335,11 @@ def main() -> None:
             raw_adv_full = gae_out_gpu["raw_adv_full"].view(B_flat)
             raw_adv_prac = gae_out_gpu["adv_prac"].view(B_flat)
             f_lethal_ovr = info_views_gpu["lethal_overridden"].reshape(B_flat)
-            if args.lethal_assist_prob > 0.0:
+            f_mcts_ovr = b_mcts_ovr.view(B_flat) if b_mcts_ovr is not None else None
+            if args.lethal_assist_prob > 0.0 or (mcts_roll_active_upd and f_mcts_ovr is not None):
                 non_ovr_b = f_lethal_ovr.eq(0)
+                if mcts_roll_active_upd and f_mcts_ovr is not None:
+                    non_ovr_b = non_ovr_b & f_mcts_ovr.eq(0)
                 mf_b = f_is_prac.eq(0) & non_ovr_b
                 mp_b = f_is_prac.ne(0) & non_ovr_b
                 mf_f = mf_b.float()
@@ -1587,6 +1706,7 @@ def main() -> None:
             f_hp_m = hp_mask_cpu.view(B_flat).to(buf_dev, non_blocking=use_gpu_buf)
             f_is_prac = b_was_prac_cpu.view(B_flat).to(buf_dev, non_blocking=use_gpu_buf)
             f_lethal_ovr = b_lethal_ovr_cpu.view(B_flat).to(buf_dev, non_blocking=use_gpu_buf)
+            f_mcts_ovr = b_mcts_ovr.view(B_flat) if b_mcts_ovr is not None else None
             leth_ovr_frac = float(b_lethal_ovr_cpu.float().mean().item()) if args.lethal_assist_prob > 0.0 else 0.0
             leth_fnd_frac = float(b_lethal_fnd_cpu.float().mean().item()) if args.lethal_assist_prob > 0.0 else 0.0
 
@@ -1641,6 +1761,7 @@ def main() -> None:
         f_mc = b_is_macro.view(B_flat)
         f_ac = b_actions.view(B_flat)
         f_lp = b_logp.view(B_flat)
+        f_pi_mcts = b_pi_mcts.view(B_flat, env.max_cands) if b_pi_mcts is not None else None
 
         if emit_priv_train:
             assert b_pg is not None and b_ptt is not None and b_pte is not None and b_ptf is not None
@@ -1651,11 +1772,16 @@ def main() -> None:
         else:
             f_pg = f_ptt = f_pte = f_ptf = None
 
-        acc_stats = torch.zeros((11,), dtype=torch.float64, device=device)
+        acc_stats = torch.zeros((12,), dtype=torch.float64, device=device)
         n_mb = 0
         mcts_kl_sum = 0.0
         mcts_vw_sum = 0.0
         mcts_aux_n = 0
+        eff_mcts_roll_kl_coef = (
+            float(args.mcts_kl_coef)
+            if (args.mcts_rollout and args.mcts_rollout_combat_mode == "kl" and mcts_roll_active_upd)
+            else 0.0
+        )
         use_ddp_nosync = isinstance(ddp_model, DDP) and eff_grad_accum > 1
 
         micro_bs = args.microbatch_size
@@ -1683,6 +1809,11 @@ def main() -> None:
                 assert s_pg is not None and s_ptt is not None and s_pte is not None and s_ptf is not None
                 flat_all.extend([f_pg, f_ptt, f_pte, f_ptf])
                 shuf_all.extend([s_pg, s_ptt, s_pte, s_ptf])
+            if args.mcts_rollout:
+                assert f_mcts_ovr is not None and f_pi_mcts is not None
+                assert s_mcts_ovr is not None and s_pi_mcts is not None
+                flat_all.extend([f_mcts_ovr, f_pi_mcts])
+                shuf_all.extend([s_mcts_ovr, s_pi_mcts])
 
         for _ in range(args.ppo_epochs):
             perm = torch.randperm(B_flat, device=buf_dev)
@@ -1693,6 +1824,9 @@ def main() -> None:
                 s_mc_f.copy_(s_mc)
                 s_is_prac_f.copy_(s_is_prac)
                 s_lethal_ovr_f.copy_(s_lethal_ovr)
+                if args.mcts_rollout:
+                    assert s_mcts_ovr_f is not None and s_mcts_ovr is not None
+                    s_mcts_ovr_f.copy_(s_mcts_ovr)
             epoch_has_priv = (
                 (torch.rand(B_flat, device=device) >= args.priv_dropout).float()
                 if emit_priv_train
@@ -1784,6 +1918,12 @@ def main() -> None:
                             m_has_priv = epoch_has_priv[s0:s1]
                         else:
                             mpg = mptt = mpte = mptf = m_has_priv = None
+                        if args.mcts_rollout:
+                            assert s_mcts_ovr_f is not None and s_pi_mcts is not None
+                            mm_ovr = s_mcts_ovr_f[s0:s1]
+                            m_pi = s_pi_mcts[s0:s1]
+                        else:
+                            mm_ovr = m_pi = None
                     else:
                         mb = perm[s0:s1]
 
@@ -1813,6 +1953,11 @@ def main() -> None:
                             m_has_priv = epoch_has_priv[s0:s1]
                         else:
                             mpg = mptt = mpte = mptf = m_has_priv = None
+                        if args.mcts_rollout and f_mcts_ovr is not None and f_pi_mcts is not None:
+                            mm_ovr = _get(f_mcts_ovr).float()
+                            m_pi = _get(f_pi_mcts)
+                        else:
+                            mm_ovr = m_pi = None
 
                     sync_ctx = (
                         ddp_model.no_sync()
@@ -1844,6 +1989,7 @@ def main() -> None:
                             cfg.mile_min, cfg.mile_max, cfg.mile_bins,
                             cfg.combat_min, cfg.combat_max, cfg.combat_bins,
                             args.macro_pg_weight,
+                            mm_ovr, m_pi, eff_mcts_roll_kl_coef,
                         )
                         loss.backward()
 
@@ -1879,6 +2025,7 @@ def main() -> None:
             clip_avg = float(st[6]) * inv_n_mb
             ent_c_avg = float(st[7]) / max(1.0, float(st[8]))
             ent_m_avg = float(st[9]) / max(1.0, float(st[10]))
+            mcts_roll_kl_avg = float(st[11]) * inv_n_mb
             peak_gb = (torch.cuda.max_memory_allocated(device) / 1e9) if device.type == "cuda" else 0.0
             p_cnts = [0, 0, 0, 0]
             p_fcnts = [0, 0, 0, 0]
@@ -1888,13 +2035,19 @@ def main() -> None:
                     p_cnts[pp] += c_h[pp]
                     p_fcnts[pp] += fc_h[pp]
             leth_str = f" leth={leth_fnd_frac*100:.1f}%/{leth_ovr_frac*100:.1f}%o" if args.lethal_assist_prob > 0.0 else ""
-            mcts_kl_avg = mcts_kl_sum / max(1, mcts_aux_n)
+            mcts_kl_avg = mcts_roll_kl_avg if args.mcts_rollout else (mcts_kl_sum / max(1, mcts_aux_n))
             mcts_vw_avg = mcts_vw_sum / max(1, mcts_aux_n)
-            mcts_str = (
-                f" mcts=({dt_mcts_roll:.2f}s +{int(mcts_added)}/{int(mcts_flips)}f R={mcts_ring_cnt} kl={mcts_kl_avg:.3f})"
-                if mcts_stream is not None
-                else ""
-            )
+            if args.mcts_rollout:
+                srch_pct_u = 100.0 * float(mcts_roll_searched) / max(1.0, float(B_flat))
+                mcts_str = (
+                    f" mctsR=({mcts_roll_sec:.2f}s {srch_pct_u:.1f}%/{mcts_roll_flips}f kl={mcts_roll_kl_avg:.3f})"
+                    if mcts_roll_active_upd
+                    else " mctsR=LOCKED"
+                )
+            elif mcts_stream is not None:
+                mcts_str = f" mcts=({dt_mcts_roll:.2f}s +{int(mcts_added)}/{int(mcts_flips)}f R={mcts_ring_cnt} kl={mcts_kl_avg:.3f})"
+            else:
+                mcts_str = ""
             print(
                 f"[v3 Upd {upd:5d}/{total_updates}] steps={global_steps:,} sps={sps:,.0f} "
                 f"(roll={dt_roll:.2f}s opt={dt_opt:.2f}s vram={peak_gb:.1f}G B={eff_global_batch//1024}K) | "
@@ -1946,12 +2099,13 @@ def main() -> None:
                     "pool_counts": p_cnts,
                     "pool_fail_counts": p_fcnts,
                     "pool_wr": [round(float(x), 4) for x in pool_wr],
-                    "mcts_roll_sec": round(dt_mcts_roll, 4),
-                    "mcts_added": int(mcts_added),
-                    "mcts_flips": int(mcts_flips),
+                    "mcts_roll_sec": round(mcts_roll_sec if args.mcts_rollout else dt_mcts_roll, 4),
+                    "mcts_added": int(mcts_roll_searched if args.mcts_rollout else mcts_added),
+                    "mcts_flips": int(mcts_roll_flips if args.mcts_rollout else mcts_flips),
                     "mcts_ring": int(mcts_ring_cnt),
                     "mcts_kl": round(mcts_kl_avg, 5),
                     "mcts_vw_bce": round(mcts_vw_avg, 5),
+                    "mcts_rollout_active": int(mcts_roll_active_upd),
                     "macro_pg_weight": float(args.macro_pg_weight),
                     "lr": lr_now,
                 },
@@ -1984,6 +2138,15 @@ def main() -> None:
                         f"{args.dense_reward_unlock_wr*100:.1f}%! Enabling SpireNet dense shaping + "
                         f"V_mile recalibration (alpha_mile=0 for {args.alpha_mile_warmup_updates} upd, "
                         f"then ramp over {2*args.alpha_mile_warmup_updates} upd).",
+                        flush=True,
+                    )
+            if args.mcts_rollout and (not mcts_rollout_unlocked) and last_eval_wr >= args.mcts_rollout_unlock_wr:
+                mcts_rollout_unlocked = True
+                if rank == 0:
+                    print(
+                        f"[Direct-MCTS-Rollout UNLOCKED at Upd {upd}] eval_wr={last_eval_wr*100:.2f}% >= "
+                        f"{args.mcts_rollout_unlock_wr*100:.1f}%! Enabling W={args.mcts_worlds}xK={args.mcts_sims} "
+                        f"Direct MCTS Rollout (mode={args.mcts_rollout_combat_mode}).",
                         flush=True,
                     )
             sched_event = scheduler.on_eval(last_eval_wr, global_steps)
@@ -2048,6 +2211,7 @@ def main() -> None:
                 "best_eval_wr": best_eval_wr,
                 "last_eval_wr": last_eval_wr,
                 "dense_unlock_upd": dense_unlock_upd,
+                "mcts_rollout_unlocked": mcts_rollout_unlocked,
                 "pool_wr": pool_wr.tolist(),
                 "args": vars(args),
             }
@@ -2055,6 +2219,8 @@ def main() -> None:
             if (args.save_every_updates > 0 and upd % (args.save_every_updates * 5) == 0) or upd == total_updates:
                 atomic_torch_save(payload, save_dir / f"ckpt_upd{upd:06d}.pt")
 
+    if mcts_rollout_helper is not None:
+        mcts_rollout_helper.close()
     if mcts_stream is not None:
         mcts_stream.close()
     if step_pool is not None:

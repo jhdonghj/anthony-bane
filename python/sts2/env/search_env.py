@@ -120,6 +120,10 @@ def load_search_v3_lib(lib_path: str | None = None) -> ctypes.CDLL:
     lib.s3_search_init_roots.argtypes = [vp, i32_p, i32, f32_p, f32_p, u64]
     lib.s3_search_init_roots.restype = None
 
+    if hasattr(lib, "s3_search_init_roots_from_env"):
+        lib.s3_search_init_roots_from_env.argtypes = [vp, vp, i32_p, i32, f32_p, f32_p, u64]
+        lib.s3_search_init_roots_from_env.restype = None
+
     lib.s3_search_select_leaves.argtypes = [vp, i32] + obs_args + priv_args + [u8_p, f32_p]
     lib.s3_search_select_leaves.restype = i32
 
