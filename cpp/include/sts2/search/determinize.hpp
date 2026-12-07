@@ -500,6 +500,24 @@ inline uint64_t hash_combat_state_full(const RunState& r) noexcept {
         hash_combine(h, pr1 ^ 0x9B05688C2B3E6C1FULL);
         hash_combine(h, pr2 ^ 0x1F83D9ABFB41BD6BULL);
     }
+    if (p.character == CHAR_DEFECT || p.defect_relic_mask != 0 || p.defect_turn_flags != 0 ||
+        p.metronome_orbs_channeled > 0 || p.lightning_channeled_combat > 0 ||
+        p.energy_spent_turn > 0 || p.first_in_series_plays_turn > 0 ||
+        p.feral_zero_atks_turn > 0 || p.status_drawn_turn > 0 || p.orbs_channeled_combat > 0) {
+        const uint64_t pd0 =
+            static_cast<uint64_t>(p.defect_relic_mask) |
+            (static_cast<uint64_t>(p.defect_turn_flags) << 16) |
+            (static_cast<uint64_t>(p.metronome_orbs_channeled) << 24) |
+            (static_cast<uint64_t>(p.lightning_channeled_combat) << 32) |
+            (static_cast<uint64_t>(p.energy_spent_turn) << 40) |
+            (static_cast<uint64_t>(p.first_in_series_plays_turn) << 48) |
+            (static_cast<uint64_t>(p.feral_zero_atks_turn) << 56);
+        const uint64_t pd1 =
+            static_cast<uint64_t>(p.status_drawn_turn) |
+            (static_cast<uint64_t>(p.orbs_channeled_combat) << 8);
+        hash_combine(h, pd0 ^ 0x5BE0CD19137E2179ULL);
+        hash_combine(h, pd1 ^ 0xA54FF53A5F1D36F1ULL);
+    }
     return h;
 }
 
@@ -671,6 +689,24 @@ inline uint64_t hash_lethal_state(const CombatState& s) noexcept {
         hash_combine(h, pr1 ^ 0x9B05688C2B3E6C1FULL);
         hash_combine(h, pr2 ^ 0x1F83D9ABFB41BD6BULL);
     }
+    if (p.character == CHAR_DEFECT || p.defect_relic_mask != 0 || p.defect_turn_flags != 0 ||
+        p.metronome_orbs_channeled > 0 || p.lightning_channeled_combat > 0 ||
+        p.energy_spent_turn > 0 || p.first_in_series_plays_turn > 0 ||
+        p.feral_zero_atks_turn > 0 || p.status_drawn_turn > 0 || p.orbs_channeled_combat > 0) {
+        const uint64_t pd0 =
+            static_cast<uint64_t>(p.defect_relic_mask) |
+            (static_cast<uint64_t>(p.defect_turn_flags) << 16) |
+            (static_cast<uint64_t>(p.metronome_orbs_channeled) << 24) |
+            (static_cast<uint64_t>(p.lightning_channeled_combat) << 32) |
+            (static_cast<uint64_t>(p.energy_spent_turn) << 40) |
+            (static_cast<uint64_t>(p.first_in_series_plays_turn) << 48) |
+            (static_cast<uint64_t>(p.feral_zero_atks_turn) << 56);
+        const uint64_t pd1 =
+            static_cast<uint64_t>(p.status_drawn_turn) |
+            (static_cast<uint64_t>(p.orbs_channeled_combat) << 8);
+        hash_combine(h, pd0 ^ 0x5BE0CD19137E2179ULL);
+        hash_combine(h, pd1 ^ 0xA54FF53A5F1D36F1ULL);
+    }
     return h;
 }
 
@@ -756,12 +792,13 @@ inline bool has_anti_infinite_mechanic(const CombatState& s) noexcept {
 // ============================================================================
 // Exact Strict No-S/L Deterministic Non-Draw / Non-Random Step Verification
 // ============================================================================
-inline bool draw_pile_untouched(const CardPile<MAX_PILE>& prev, const CardPile<MAX_PILE>& next) noexcept {
+inline bool draw_pile_untouched(const CardPile<MAX_PILE>& prev, const CardPile<MAX_PILE>& next, bool allow_status_pull = false) noexcept {
     if (prev.count == 0) return true;
     // Strict No-S/L invariant: allow (1) identical per-slot (id, sort_key) with optional prepended/appended
     // cards (in-place Forge/SwordSage/Apotheosis/Melancholy updates), AND (2) strictly order-independent
-    // full-ID extractions (SummonForth pulling ALL SovereignBlades, MakeItSo pulling ALL MakeItSos on 3rd Skill)
-    // where zero copies of the extracted CardId remain in `next` and remaining cards stay in exact order!
+    // full-ID extractions (SummonForth pulling ALL SovereignBlades, MakeItSo pulling ALL MakeItSos on 3rd Skill,
+    // and FlakCannon when allow_status_pull=true pulling ALL true CT_STATUS cards)
+    // where zero copies of the extracted class remain in `next` and remaining cards stay in exact order!
     auto match_at = [&](int off) noexcept -> bool {
         for (int i = 0; i < prev.count; ++i) {
             if (prev.cards[i].id != next.cards[i + off].id ||
@@ -775,10 +812,15 @@ inline bool draw_pile_untouched(const CardPile<MAX_PILE>& prev, const CardPile<M
         const int delta = static_cast<int>(next.count) - static_cast<int>(prev.count);
         if (match_at(delta) || match_at(0)) return true;
     }
-    // Check order-independent full-ID extraction (only SOVEREIGN_BLADE or MAKE_IT_SO):
+    // Check order-independent full-ID/type extraction (SOVEREIGN_BLADE, MAKE_IT_SO, or FlakCannon true CT_STATUS):
+    auto is_true_status = [](const CardInstance& sc) noexcept -> bool {
+        if (sc.id == CardId::DOWSING || sc.id == CardId::SPOILS_MAP ||
+            sc.id == CardId::BYRDONIS_EGG || sc.id == CardId::LANTERN_KEY) return false;
+        return get_effective_card_type(sc, get_card_meta(sc.id)) == CT_STATUS;
+    };
     auto check_subseq_with_pull = [&](int next_off, int rem_len) noexcept -> bool {
         if (rem_len < 0 || next_off < 0 || next_off + rem_len > static_cast<int>(next.count)) return false;
-        bool pulled_sb = false, pulled_mis = false;
+        bool pulled_sb = false, pulled_mis = false, pulled_st = false;
         int j = 0;
         for (int i = 0; i < prev.count; ++i) {
             if (j < rem_len &&
@@ -789,35 +831,33 @@ inline bool draw_pile_untouched(const CardPile<MAX_PILE>& prev, const CardPile<M
                 pulled_sb = true;
             } else if (prev.cards[i].id == CardId::MAKE_IT_SO) {
                 pulled_mis = true;
+            } else if (allow_status_pull && is_true_status(prev.cards[i])) {
+                pulled_st = true;
             } else {
                 return false;
             }
         }
-        if (j != rem_len || (!pulled_sb && !pulled_mis)) return false;
-        // Order-independence holds ONLY if ALL copies of each pulled ID left the draw pile!
+        if (j != rem_len || (!pulled_sb && !pulled_mis && !pulled_st)) return false;
+        // Order-independence holds ONLY if ALL copies of each pulled class left the draw pile!
         for (int k = 0; k < next.count; ++k) {
             if (pulled_sb && next.cards[k].id == CardId::SOVEREIGN_BLADE) return false;
             if (pulled_mis && next.cards[k].id == CardId::MAKE_IT_SO) return false;
+            if (pulled_st && is_true_status(next.cards[k])) return false;
         }
         return true;
     };
-    int non_pull_cnt = 0;
-    for (int i = 0; i < prev.count; ++i) {
-        if (prev.cards[i].id != CardId::SOVEREIGN_BLADE && prev.cards[i].id != CardId::MAKE_IT_SO) non_pull_cnt++;
-    }
-    // Try exact remaining count (either only SB pulled, only MIS pulled, or both), with optional prepend/append!
-    int sb_cnt = 0, mis_cnt = 0;
+    int sb_cnt = 0, mis_cnt = 0, st_cnt = 0;
     for (int i = 0; i < prev.count; ++i) {
         if (prev.cards[i].id == CardId::SOVEREIGN_BLADE) sb_cnt++;
         else if (prev.cards[i].id == CardId::MAKE_IT_SO) mis_cnt++;
+        else if (allow_status_pull && is_true_status(prev.cards[i])) st_cnt++;
     }
-    if (sb_cnt == 0 && mis_cnt == 0) return false;
-    const int rem_cands[3] = {
-        sb_cnt > 0 ? (static_cast<int>(prev.count) - sb_cnt) : -1,
-        mis_cnt > 0 ? (static_cast<int>(prev.count) - mis_cnt) : -1,
-        (sb_cnt > 0 && mis_cnt > 0) ? non_pull_cnt : -1
-    };
-    for (int rem_len : rem_cands) {
+    if (sb_cnt == 0 && mis_cnt == 0 && st_cnt == 0) return false;
+    for (int mask = 1; mask < 8; ++mask) {
+        if ((mask & 1) && sb_cnt == 0) continue;
+        if ((mask & 2) && mis_cnt == 0) continue;
+        if ((mask & 4) && st_cnt == 0) continue;
+        const int rem_len = static_cast<int>(prev.count) - ((mask & 1) ? sb_cnt : 0) - ((mask & 2) ? mis_cnt : 0) - ((mask & 4) ? st_cnt : 0);
         if (rem_len < 0 || static_cast<int>(next.count) < rem_len) continue;
         const int extra = static_cast<int>(next.count) - rem_len;
         if (check_subseq_with_pull(0, rem_len) || (extra > 0 && check_subseq_with_pull(extra, rem_len))) {

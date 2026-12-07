@@ -719,6 +719,10 @@ public sealed class AdvisorOverlay
                         hc.Add(hCards[i].GetStarCostWithModifiers());
                         if (hCards[i].Id.Entry == "SOVEREIGN_BLADE" && hCards[i].DynamicVars.TryGetValue("Damage", out var sbDmg))
                             hc.Add((int)Math.Round(sbDmg.BaseValue));
+                        if (hCards[i].Id.Entry == "CLAW" && hCards[i].DynamicVars.TryGetValue("Damage", out var clDmg))
+                            hc.Add((int)Math.Round(clDmg.BaseValue));
+                        if (hCards[i].Id.Entry == "GENETIC_ALGORITHM" && hCards[i].DynamicVars.TryGetValue("Block", out var gaBlk))
+                            hc.Add((int)Math.Round(gaBlk.BaseValue));
                     }
                     hc.Add(me.PlayerCombatState.DrawPile.Cards.Count);
                     hc.Add(me.PlayerCombatState.DiscardPile.Cards.Count);
@@ -728,6 +732,14 @@ public sealed class AdvisorOverlay
                     {
                         hc.Add(me.PlayerCombatState.OrbQueue.Capacity);
                         hc.Add(me.PlayerCombatState.OrbQueue.Orbs.Count);
+                        foreach (var orb in me.PlayerCombatState.OrbQueue.Orbs)
+                        {
+                            hc.Add(orb.Id.Entry);
+                            if (orb is MegaCrit.Sts2.Core.Models.Orbs.DarkOrb dorb)
+                                hc.Add((int)Math.Round(dorb.EvokeVal));
+                            else if (orb is MegaCrit.Sts2.Core.Models.Orbs.GlassOrb gorb)
+                                hc.Add((int)Math.Round(gorb.PassiveVal));
+                        }
                     }
                 }
                 foreach (var en in cs.Enemies)

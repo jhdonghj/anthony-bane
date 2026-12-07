@@ -179,6 +179,7 @@ public static class E2Ev3Loc
         29 => T("置于抽牌堆顶", "Put on Draw Top"),
         30 => T("传家宝锤(复制)", "Heirloom Hammer"),
         31 => T("抉择抉择(重放3次)", "Decisions, Decisions"),
+        33 => T("拾荒(消耗换能量)", "Scavenge"),
         _ => T("手牌选择", "Hand Choice"),
     };
 
@@ -195,6 +196,7 @@ public static class E2Ev3Loc
         22 => T("招魂变身", "Seance"),
         27 => T("冲锋(变仆从俯冲)", "Charge!!"),
         32 => T("既定结局(取牌)", "Foregone Conclusion"),
+        34 => T("全息影像(弃牌堆取牌)", "Hologram"),
         _ => T("牌堆选牌", "Pile Choice"),
     };
 }

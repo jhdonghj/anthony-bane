@@ -39,6 +39,9 @@ static inline uint16_t find_relic_catalog_idx_by_id(RelicId rid) noexcept {
     for (uint16_t i = 0; i < kNumRegentRelics; ++i) {
         if (kRegentRelicCatalog[i].id == rid) return static_cast<uint16_t>(kRegentRelicCatBase + i);
     }
+    for (uint16_t i = 0; i < kNumDefectRelics; ++i) {
+        if (kDefectRelicCatalog[i].id == rid) return static_cast<uint16_t>(kDefectRelicCatBase + i);
+    }
     return 0xFFFF;
 }
 
@@ -398,6 +401,22 @@ struct LiveRegentExtra {
     uint8_t  _pad2[2];
 };
 static_assert(sizeof(LiveRegentExtra) == 44, "LiveRegentExtra ABI size must be 44 bytes");
+
+// Defect combat/run state sync struct (10th ABI, zero break to chars 0..4!)
+struct LiveDefectExtra {
+    uint8_t  defect_turn_flags;
+    uint8_t  metronome_orbs_channeled;
+    uint8_t  lightning_channeled_combat;
+    uint8_t  energy_spent_turn;
+    uint8_t  first_in_series_plays_turn;
+    uint8_t  feral_zero_atks_turn;
+    uint8_t  status_drawn_turn;
+    uint8_t  _pad0;
+    uint16_t orbs_channeled_combat;
+    uint16_t _reserved0;
+    uint32_t _reserved1;
+};
+static_assert(sizeof(LiveDefectExtra) == 16, "LiveDefectExtra ABI size must be 16 bytes");
 
 struct LockStepCombatOut {
     int32_t ok, done, choice_mode;
@@ -862,6 +881,7 @@ STS2_API int32_t e2e_v3_live_silent_extra_size() { return static_cast<int32_t>(s
 STS2_API int32_t e2e_v3_live_fool_extra_size() { return static_cast<int32_t>(sizeof(LiveFoolExtra)); }
 STS2_API int32_t e2e_v3_live_necro_extra_size() { return static_cast<int32_t>(sizeof(LiveNecroExtra)); }
 STS2_API int32_t e2e_v3_live_regent_extra_size() { return static_cast<int32_t>(sizeof(LiveRegentExtra)); }
+STS2_API int32_t e2e_v3_live_defect_extra_size() { return static_cast<int32_t>(sizeof(LiveDefectExtra)); }
 
 STS2_API RunState* e2e_v2_run_state_create() { return new RunState(); }
 STS2_API void e2e_v2_run_state_destroy(RunState* r) { delete r; }
@@ -914,12 +934,13 @@ STS2_API void e2e_v2_sync_live_run(
     r->elites_killed = static_cast<uint8_t>(std::clamp<int32_t>(d->elites_killed, 0, 255));
     r->combats_won_act = static_cast<uint8_t>(std::clamp<int32_t>(d->combats_won_act, 0, 255));
 
-    // Sync relics — handles kRelicCatalog, kSilentRelicCatalog, kFoolRelicCatalog, kNecroRelicCatalog, AND kRegentRelicCatalog cleanly!
+    // Sync relics — handles kRelicCatalog, kSilentRelicCatalog, kFoolRelicCatalog, kNecroRelicCatalog, kRegentRelicCatalog, AND kDefectRelicCatalog cleanly!
     r->num_relics = 0;
     bool detected_silent = false;
     bool detected_fool = false;
     bool detected_necro = false;
     bool detected_regent = false;
+    bool detected_defect = false;
     const int n_rel = std::clamp<int32_t>(d->num_relics, 0, MAX_RUN_RELICS);
     for (int i = 0; i < n_rel; ++i) {
         int32_t raw_id = d->relic_ids[i];
@@ -944,16 +965,21 @@ STS2_API void e2e_v2_sync_live_run(
             run_mark_catalog_relic(*r, cat);
             r->necro_relic_mask |= kNecroRelicCatalog[cat - kNecroRelicCatBase].necro_flag;
             detected_necro = true;
-        } else if (cat < kNumAllRelicCatalog) {
+        } else if (cat < kDefectRelicCatBase) {
             run_mark_catalog_relic(*r, cat);
             r->regent_relic_mask |= kRegentRelicCatalog[cat - kRegentRelicCatBase].regent_flag;
             detected_regent = true;
+        } else if (cat < kNumAllRelicCatalog) {
+            run_mark_catalog_relic(*r, cat);
+            r->defect_relic_mask |= kDefectRelicCatalog[cat - kDefectRelicCatBase].defect_flag;
+            detected_defect = true;
         }
         if (rid == RelicId::BURNING_BLOOD) r->has_burning_blood = 1;
         if (rid == RelicId::RING_OF_THE_SNAKE || rid == RelicId::RING_OF_THE_DRAKE) detected_silent = true;
         if (rid == RelicId::SONG_BOW || rid == RelicId::STORYTELLER) detected_fool = true;
         if (rid == RelicId::BOUND_PHYLACTERY || rid == RelicId::PHYLACTERY_UNBOUND) detected_necro = true;
         if (rid == RelicId::DIVINE_RIGHT || rid == RelicId::DIVINE_DESTINY) detected_regent = true;
+        if (rid == RelicId::CRACKED_CORE || rid == RelicId::INFUSED_CORE) detected_defect = true;
     }
 
     if (r->potion_slots == 0) {
@@ -985,6 +1011,9 @@ STS2_API void e2e_v2_sync_live_run(
         if (c == CardId::STRIKE_REGENT || c == CardId::DEFEND_REGENT || c == CardId::FALLING_STAR || c == CardId::VENERATE) {
             detected_regent = true;
         }
+        if (c == CardId::STRIKE_DEFECT || c == CardId::DEFEND_DEFECT || c == CardId::ZAP || c == CardId::DUALCAST) {
+            detected_defect = true;
+        }
         r->deck[r->deck_count++] = {
             c,
             d->deck_upg[i] ? uint8_t(1) : uint8_t(0),
@@ -993,7 +1022,8 @@ STS2_API void e2e_v2_sync_live_run(
             0
         };
     }
-    if (detected_regent) r->character = CHAR_REGENT;
+    if (detected_defect) r->character = CHAR_DEFECT;
+    else if (detected_regent) r->character = CHAR_REGENT;
     else if (detected_necro) r->character = CHAR_NECROBINDER;
     else if (detected_fool) r->character = CHAR_FOOL;
     else if (detected_silent) r->character = CHAR_SILENT;
@@ -1225,6 +1255,10 @@ STS2_API void e2e_v2_sync_live_run(
         }
         cp.necro_relic_mask = r->necro_relic_mask;
         cp.regent_relic_mask = r->regent_relic_mask;
+        cp.defect_relic_mask = r->defect_relic_mask;
+        if (r->character == CHAR_DEFECT && cp.orb_slot_count == 0) {
+            cp.orb_slot_count = (cp.defect_relic_mask & DRF_RUNIC_CAPACITOR) ? 6 : 3;
+        }
         cp.galactic_dust_ctr = r->galactic_dust_ctr;
         if (r->has_burning_blood && !cp.has_relic(RelicId::BURNING_BLOOD)) {
             cp.relics[0] = RelicId::BURNING_BLOOD; cp.relic_count = 1;
@@ -1389,7 +1423,8 @@ STS2_API void e2e_v3_set_v31_extra(RunState* r, const LiveRunV31Extra* x) {
 
 STS2_API void e2e_v3_set_silent_extra(RunState* r, const LiveSilentExtra* s) {
     if (!r || !s) return;
-    const uint8_t ch = (s->character == CHAR_REGENT) ? CHAR_REGENT :
+    const uint8_t ch = (s->character == CHAR_DEFECT) ? CHAR_DEFECT :
+                       (s->character == CHAR_REGENT) ? CHAR_REGENT :
                        (s->character == CHAR_NECROBINDER) ? CHAR_NECROBINDER :
                        (s->character == CHAR_FOOL) ? CHAR_FOOL :
                        (s->character == CHAR_SILENT) ? CHAR_SILENT : CHAR_IRONCLAD;
@@ -1400,6 +1435,7 @@ STS2_API void e2e_v3_set_silent_extra(RunState* r, const LiveSilentExtra* s) {
     p.fool_relic_mask = r->fool_relic_mask;
     p.necro_relic_mask = r->necro_relic_mask;
     p.regent_relic_mask = r->regent_relic_mask;
+    p.defect_relic_mask = r->defect_relic_mask;
     p.cards_drawn_combat = s->cards_drawn_combat;
     p.shivs_played_turn = s->shivs_played_turn;
     p.discards_this_turn = s->discards_this_turn;
@@ -1591,6 +1627,20 @@ STS2_API void e2e_v3_set_regent_extra(RunState* r, const LiveRegentExtra* reg) {
     }
 }
 
+STS2_API void e2e_v3_set_defect_extra(RunState* r, const LiveDefectExtra* df) {
+    if (!r || !df) return;
+    PlayerState& p = r->combat.player;
+    p.defect_relic_mask          = r->defect_relic_mask;
+    p.defect_turn_flags          = df->defect_turn_flags;
+    p.metronome_orbs_channeled   = df->metronome_orbs_channeled;
+    p.lightning_channeled_combat = df->lightning_channeled_combat;
+    p.energy_spent_turn          = df->energy_spent_turn;
+    p.first_in_series_plays_turn = df->first_in_series_plays_turn;
+    p.feral_zero_atks_turn       = df->feral_zero_atks_turn;
+    p.status_drawn_turn          = df->status_drawn_turn;
+    p.orbs_channeled_combat      = df->orbs_channeled_combat;
+}
+
 STS2_API int32_t e2e_v2_get_deck_group(
     const RunState* r, int32_t group_idx, int32_t* out_card_id, int32_t* out_upgraded,
     int32_t* out_ench_id, int32_t* out_ench_amt, int32_t* out_count, int32_t* out_first_deck_idx)
@@ -1624,6 +1674,7 @@ STS2_API int32_t e2e_v2_eval_run_state(
     eval_single_run_state(net_h, *r, cm, cea, csem, lg, &vw, &vm, &vc);
 
     auto is_supported = [&](CardId cid) noexcept -> bool {
+        if (r->character == CHAR_DEFECT) return is_defect_supported_card(cid);
         if (r->character == CHAR_REGENT) return is_regent_supported_card(cid);
         if (r->character == CHAR_NECROBINDER) return is_necrobinder_supported_card(cid);
         if (r->character == CHAR_FOOL) return is_fool_supported_card(cid);

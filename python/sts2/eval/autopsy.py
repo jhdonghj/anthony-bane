@@ -101,6 +101,7 @@ def run_autopsy(
             "WAH_TOUCH", "HOBBLING_SHOT", "UPROOT", "NAIL", "THE_EMPRESS",
             "FEAR", "HIGH_FIVE", "PUTREFY",
             "FALLING_STAR", "KNOW_THY_PLACE", "METEOR_SHOWER", "COMET",
+            "BEAM_CELL",
         )
     }
     VULN_CIDS.discard(-1)
@@ -123,6 +124,10 @@ def run_autopsy(
             "MONARCHS_GAZE", "NEUTRON_AEGIS", "ORBIT", "PALE_BLUE_DOT", "PARRY",
             "PILLAR_OF_CREATION", "ROYALTIES", "SEEKING_EDGE", "SPECTRUM_SHIFT",
             "SWORD_SAGE", "THE_SEALED_THRONE", "TYRANNY", "VOID_FORM",
+            "BIASED_COGNITION", "BUFFER", "BULK_UP", "CAPACITOR", "CONSUMING_SHADOW", "COOLANT",
+            "CREATIVE_AI", "DEFRAGMENT", "ECHO_FORM", "FERAL", "HAILSTORM", "ITERATION",
+            "LOOP", "MACHINE_LEARNING", "SMOKESTACK", "SPINNER", "STORM", "SUBROUTINE",
+            "THUNDER", "TRASH_TO_TREASURE",
         )
     }
     KEY_POWERS.discard(-1)
@@ -291,9 +296,9 @@ def run_autopsy(
                                         is_skl = af_np[i, sidx, 8] > 0.5
                                         is_pwr = af_np[i, sidx, 9] > 0.5
                                         is_sc = af_np[i, sidx, 10] > 0.5
-                                        # Exclude Star-cost & X-Star cards (f[22] < 0 or f[23] < -0.5) from "free 0-cost"!
-                                        costs_stars = (af_np[i, sidx, 22] < -0.01) or (af_np[i, sidx, 23] < -0.5)
-                                        playable_cards[sidx] = (cid, cost, is_atk, is_skl, is_pwr, is_sc or costs_stars)
+                                        # Exclude Star-cost, X-Star (f[23] < -0.5), and X-Energy (f[23] > 0.5) cards from "free 0-cost"!
+                                        costs_stars_or_x = (af_np[i, sidx, 22] < -0.01) or (af_np[i, sidx, 23] < -0.5) or (af_np[i, sidx, 23] > 0.5)
+                                        playable_cards[sidx] = (cid, cost, is_atk, is_skl, is_pwr, is_sc or costs_stars_or_x)
 
                             has_slow = bool(np.any((epwr_np[i] == SLOW_PWR) & (epwra_np[i] > 0)))
                             pw_warn = bool(glob_np[i, 124] > 0.5)  # Pocketwatch <=3 cards played
@@ -581,7 +586,7 @@ def main() -> None:
     p.add_argument("--eps-per-seed", type=int, default=512)
     p.add_argument("--n-envs", type=int, default=256)
     p.add_argument("--fast", action="store_true", help="Skip detailed per-step audit")
-    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "regent", "mixed_all"], default="ironclad")
+    p.add_argument("--character", choices=["ironclad", "silent", "mixed", "fool", "necrobinder", "regent", "defect", "mixed_all"], default="ironclad")
     p.add_argument("--out", type=str, default="")
     args = p.parse_args()
 

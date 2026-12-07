@@ -58,7 +58,7 @@ inline int32_t sum_showoff_misc(const CombatState& cs) noexcept {
     int32_t tot = 0;
     auto scan = [&](const auto& pile) {
         for (int i = 0; i < pile.count; ++i) {
-            if (pile.cards[i].id == CardId::SHOW_OFF || pile.cards[i].id == CardId::THE_SCYTHE) tot += pile.cards[i].misc;
+            if (pile.cards[i].id == CardId::SHOW_OFF || pile.cards[i].id == CardId::THE_SCYTHE || pile.cards[i].id == CardId::GENETIC_ALGORITHM) tot += pile.cards[i].misc;
         }
     };
     scan(cs.player.hand); scan(cs.player.draw); scan(cs.player.discard); scan(cs.player.exhaust);
@@ -81,7 +81,7 @@ inline bool is_vuln_card(CardId cid) noexcept {
            cid == CardId::NAIL || cid == CardId::THE_EMPRESS ||
            cid == CardId::FEAR || cid == CardId::HIGH_FIVE || cid == CardId::PUTREFY ||
            cid == CardId::COMET || cid == CardId::FALLING_STAR || cid == CardId::GAMMA_BLAST ||
-           cid == CardId::KNOW_THY_PLACE || cid == CardId::METEOR_SHOWER;
+           cid == CardId::KNOW_THY_PLACE || cid == CardId::METEOR_SHOWER || cid == CardId::BEAM_CELL;
 }
 
 inline bool is_vuln_payoff_card(CardId cid) noexcept {
@@ -100,10 +100,11 @@ inline int lethal_move_priority(const CombatState& s, int hand_idx) noexcept {
         c.id == CardId::WISP || c.id == CardId::BORROWED_TIME || c.id == CardId::NEUROSURGE ||
         c.id == CardId::ALIGNMENT || c.id == CardId::BIG_BANG || c.id == CardId::VENERATE ||
         c.id == CardId::GLOW || c.id == CardId::ROYAL_GAMBLE || c.id == CardId::GATHER_LIGHT ||
-        c.id == CardId::HIDDEN_CACHE || c.id == CardId::SOLAR_STRIKE || c.id == CardId::SHINING_STRIKE) return 90;
+        c.id == CardId::HIDDEN_CACHE || c.id == CardId::SOLAR_STRIKE || c.id == CardId::SHINING_STRIKE ||
+        c.id == CardId::TURBO || c.id == CardId::DOUBLE_ENERGY || c.id == CardId::SUPERCRITICAL || c.id == CardId::FUEL) return 90;
     if (c.id == CardId::FEED || c.id == CardId::THE_HUNT || c.id == CardId::HAND_OF_GREED ||
         c.id == CardId::SHOW_OFF || c.id == CardId::THE_SCYTHE || c.id == CardId::FORBIDDEN_GRIMOIRE ||
-        c.id == CardId::ROYALTIES) return 85;
+        c.id == CardId::ROYALTIES || c.id == CardId::GENETIC_ALGORITHM) return 85;
     if (is_vuln_card(c.id) || c.id == CardId::DEBILITATE) return 80;
     if (ct == CT_POWER) return 75;
     if (c.enchant_id == static_cast<uint8_t>(EnchantId::GOOPY)) return 74;
@@ -129,7 +130,18 @@ inline int lethal_move_priority(const CombatState& s, int hand_idx) noexcept {
         c.id == CardId::HEAVENLY_DRILL || c.id == CardId::LUNAR_BLAST || c.id == CardId::RADIATE ||
         c.id == CardId::BOMBARDMENT || c.id == CardId::SUPERMASSIVE || c.id == CardId::CRESCENT_SPEAR ||
         c.id == CardId::KINGLY_KICK || c.id == CardId::KINGLY_PUNCH || c.id == CardId::KNOCKOUT_BLOW ||
-        c.id == CardId::BEAT_INTO_SHAPE) return 72;
+        c.id == CardId::BEAT_INTO_SHAPE ||
+        c.id == CardId::DUALCAST || c.id == CardId::MULTI_CAST || c.id == CardId::QUADCAST ||
+        c.id == CardId::SHATTER || c.id == CardId::BARRAGE || c.id == CardId::CLAW ||
+        c.id == CardId::SUNDER || c.id == CardId::METEOR_STRIKE || c.id == CardId::HYPERBEAM ||
+        c.id == CardId::TESLA_COIL || c.id == CardId::TEMPEST || c.id == CardId::VOLTAIC ||
+        c.id == CardId::HELIX_DRILL || c.id == CardId::FLAK_CANNON || c.id == CardId::ALL_FOR_ONE ||
+        c.id == CardId::BALL_LIGHTNING || c.id == CardId::COLD_SNAP || c.id == CardId::ZAP ||
+        c.id == CardId::RAINBOW || c.id == CardId::CHAOS || c.id == CardId::DARKNESS ||
+        c.id == CardId::FUSION || c.id == CardId::GLASSWORK || c.id == CardId::ICE_LANCE ||
+        c.id == CardId::REFRACT || c.id == CardId::ROCKET_PUNCH || c.id == CardId::SIGNAL_BOOST ||
+        c.id == CardId::SYNCHRONIZE || c.id == CardId::SYNTHESIS || c.id == CardId::HOTFIX ||
+        c.id == CardId::FOCUSED_STRIKE) return 72;
     if (ct == CT_ATTACK) return 65;
     if (m.base_blk > 0 || m.upg_blk > 0) return 45;
     return 30;
@@ -163,7 +175,7 @@ inline int32_t solve_deterministic_lethal_1turn(
         const CardInstance& hc = root.player.hand.cards[h];
         if (hc.id == CardId::FEED) has_feed_in_hand = true;
         if (hc.id == CardId::THE_HUNT) has_hunt_in_hand = true;
-        if (hc.id == CardId::SHOW_OFF || hc.id == CardId::THE_SCYTHE) has_showoff_in_hand = true;
+        if (hc.id == CardId::SHOW_OFF || hc.id == CardId::THE_SCYTHE || hc.id == CardId::GENETIC_ALGORITHM) has_showoff_in_hand = true;
         if (hc.id == CardId::HAND_OF_GREED) has_hog_in_hand = true;
         if (hc.enchant_id == static_cast<uint8_t>(EnchantId::GOOPY)) has_goopy_in_hand = true;
         if (hc.id == CardId::FORBIDDEN_GRIMOIRE) has_grimoire_in_hand = true;
@@ -317,7 +329,9 @@ inline int32_t solve_deterministic_lethal_1turn(
             const bool rng_bad = step_used_nondet_rng(cur, nxt, alive_before);
             if (rng_bad) continue;
 
-            const bool draw_ok = draw_pile_untouched(cur.player.draw, nxt.player.draw);
+            const bool allow_st_pull = (played_card.id == CardId::FLAK_CANNON);
+            const bool draw_ok = (cur.player.draw.count <= 1 || nxt.player.cards_drawn_combat == cur.player.cards_drawn_combat) &&
+                                 draw_pile_untouched(cur.player.draw, nxt.player.draw, allow_st_pull);
 
             if (nxt.done) {
                 if (!nxt.won) continue;
@@ -332,7 +346,8 @@ inline int32_t solve_deterministic_lethal_1turn(
                     if (nodraw.player.potions_used_combat != root_potions_used) continue;
                     if ((nodraw.player.relic_flags & RRF_LIZARD_TAIL_USD) != root_lt_flag) continue;
                     if (step_used_nondet_rng(cur, nodraw, alive_before)) continue;
-                    if (!draw_pile_untouched(cur.player.draw, nodraw.player.draw)) continue;
+                    if (cur.player.draw.count > 1 && nodraw.player.cards_drawn_combat != cur.player.cards_drawn_combat) continue;
+                    if (!draw_pile_untouched(cur.player.draw, nodraw.player.draw, allow_st_pull)) continue;
                     nxt = nodraw;
                 }
 

@@ -240,6 +240,17 @@ public static unsafe partial class E2Ev3ModAdvisor
         hc.Add(me.PlayerCombatState?.Energy ?? -1);
         hc.Add(me.PlayerCombatState?.Stars ?? 0);
         hc.Add(CombatManager.Instance?.History?.Entries?.Count() ?? 0);
+        foreach (var pw in me.Creature.Powers)
+        {
+            hc.Add(pw.Id.Entry);
+            hc.Add(pw.Amount);
+        }
+        foreach (var rel in me.Relics)
+        {
+            if (rel.IsMelted) continue;
+            if (rel is MegaCrit.Sts2.Core.Models.Relics.EmotionChip ec) hc.Add((int)ec.Status);
+            else if (rel is MegaCrit.Sts2.Core.Models.Relics.Metronome mt) hc.Add(mt.DisplayAmount);
+        }
         for (int i = 0; i < me.PotionSlots.Count; i++)
             hc.Add(me.PotionSlots[i]?.Id.Entry ?? "");
         if (me.PlayerCombatState != null)
@@ -254,9 +265,24 @@ public static unsafe partial class E2Ev3ModAdvisor
                 hc.Add(hand[i].GetStarCostWithModifiers());
                 if (hand[i].Id.Entry == "SOVEREIGN_BLADE" && hand[i].DynamicVars.TryGetValue("Damage", out var sbDmg))
                     hc.Add((int)Math.Round(sbDmg.BaseValue));
+                if (hand[i].Id.Entry == "CLAW" || hand[i].Id.Entry == "GENETIC_ALGORITHM")
+                    hc.Add(CardMiscOf(hand[i]));
             }
             hc.Add(me.PlayerCombatState.DrawPile.Cards.Count);
             hc.Add(me.PlayerCombatState.DiscardPile.Cards.Count);
+            if (me.PlayerCombatState.OrbQueue != null)
+            {
+                hc.Add(me.PlayerCombatState.OrbQueue.Capacity);
+                hc.Add(me.PlayerCombatState.OrbQueue.Orbs.Count);
+                foreach (var orb in me.PlayerCombatState.OrbQueue.Orbs)
+                {
+                    hc.Add(orb.Id.Entry);
+                    if (orb is MegaCrit.Sts2.Core.Models.Orbs.DarkOrb dorb)
+                        hc.Add((int)Math.Round(dorb.EvokeVal));
+                    else if (orb is MegaCrit.Sts2.Core.Models.Orbs.GlassOrb gorb)
+                        hc.Add((int)Math.Round(gorb.PassiveVal));
+                }
+            }
         }
         foreach (var en in cs.Enemies)
         {

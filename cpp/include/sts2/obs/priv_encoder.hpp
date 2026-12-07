@@ -60,12 +60,12 @@ inline void encode_privileged_state(
             int32_t dmg = (c.id == CardId::MAD_SCIENCE && (c.misc & 0x4000))
                 ? ((ct == CT_ATTACK) ? (c.misc & 0xFF) : 0)
                 : (upg ? cm.upg_dmg : cm.base_dmg);
-            if (c.id == CardId::SOVEREIGN_BLADE || c.id == CardId::KINGLY_PUNCH) {
+            if (c.id == CardId::SOVEREIGN_BLADE || c.id == CardId::KINGLY_PUNCH || c.id == CardId::CLAW) {
                 dmg += std::max<int32_t>(0, c.misc);
             }
             const int32_t blk = (c.id == CardId::MAD_SCIENCE && (c.misc & 0x4000))
                 ? ((ct == CT_SKILL) ? (c.misc & 0xFF) : 0)
-                : (upg ? cm.upg_blk : cm.base_blk);
+                : ((upg ? cm.upg_blk : cm.base_blk) + ((c.id == CardId::GENETIC_ALGORITHM) ? std::max<int32_t>(0, c.misc) : 0));
             const bool is_bad = (ct == CT_STATUS || ct == CT_CURSE);
 
             priv_tok_types[filled] = PTOK_DRAW_NEXT;
@@ -113,7 +113,12 @@ inline void encode_privileged_state(
                     c.id == CardId::BIG_BANG || c.id == CardId::DECISIONS_DECISIONS ||
                     c.id == CardId::GLIMMER || c.id == CardId::GLOW ||
                     c.id == CardId::PHOTON_CUT || c.id == CardId::PROPHESIZE ||
-                    c.id == CardId::MINION_STRIKE || c.id == CardId::SPOILS_OF_BATTLE) {
+                    c.id == CardId::MINION_STRIKE || c.id == CardId::SPOILS_OF_BATTLE ||
+                    c.id == CardId::COMPILE_DRIVER || c.id == CardId::COOLHEADED ||
+                    c.id == CardId::FTL || c.id == CardId::MODDED ||
+                    c.id == CardId::OVERCLOCK || c.id == CardId::REBOOT ||
+                    c.id == CardId::SCRAPE || c.id == CardId::SKIM ||
+                    c.id == CardId::SWEEPING_BEAM || c.id == CardId::ROCKET_PUNCH) {
                     top5_draw++;
                 }
             }

@@ -69,6 +69,7 @@ public static unsafe partial class E2Ev3ModAdvisor
     static IntPtr _netFool = IntPtr.Zero;
     static IntPtr _netNecro = IntPtr.Zero;
     static IntPtr _netRegent = IntPtr.Zero;
+    static IntPtr _netDefect = IntPtr.Zero;
     static IntPtr _rsPtr = IntPtr.Zero;
     static readonly int[] _candActs = new int[64];
     static readonly int[] _candSem = new int[64];
@@ -107,12 +108,13 @@ public static unsafe partial class E2Ev3ModAdvisor
     static readonly FieldInfo? FHandFilter = typeof(NPlayerHand).GetField("_currentSelectionFilter", BF);
     static readonly FieldInfo? FHandCombatState = typeof(NPlayerHand).GetField("_combatState", BF);
 
-    public static bool IsReady => _rsPtr != IntPtr.Zero && (_netIronclad != IntPtr.Zero || _netSilent != IntPtr.Zero || _netFool != IntPtr.Zero || _netNecro != IntPtr.Zero || _netRegent != IntPtr.Zero || _net != IntPtr.Zero);
+    public static bool IsReady => _rsPtr != IntPtr.Zero && (_netIronclad != IntPtr.Zero || _netSilent != IntPtr.Zero || _netFool != IntPtr.Zero || _netNecro != IntPtr.Zero || _netRegent != IntPtr.Zero || _netDefect != IntPtr.Zero || _net != IntPtr.Zero);
     public static bool HasIroncladModel => _netIronclad != IntPtr.Zero;
     public static bool HasSilentModel => _netSilent != IntPtr.Zero;
     public static bool HasFoolModel => _netFool != IntPtr.Zero;
     public static bool HasNecroModel => _netNecro != IntPtr.Zero;
     public static bool HasRegentModel => _netRegent != IntPtr.Zero;
+    public static bool HasDefectModel => _netDefect != IntPtr.Zero;
 
     static bool IsSilent(Player me) =>
         string.Equals(me.Character?.Id.Entry, "SILENT", StringComparison.OrdinalIgnoreCase);
@@ -129,6 +131,9 @@ public static unsafe partial class E2Ev3ModAdvisor
     static bool IsRegent(Player me) =>
         string.Equals(me.Character?.Id.Entry, "REGENT", StringComparison.OrdinalIgnoreCase);
 
+    static bool IsDefect(Player me) =>
+        string.Equals(me.Character?.Id.Entry, "DEFECT", StringComparison.OrdinalIgnoreCase);
+
     public static string GetCharacterLabel(Player me) => (me.Character?.Id.Entry ?? "").ToUpperInvariant() switch
     {
         "IRONCLAD" => E2Ev3Loc.T("铁甲战士", "Ironclad"),
@@ -136,12 +141,19 @@ public static unsafe partial class E2Ev3ModAdvisor
         "FOOL" => E2Ev3Loc.T("愚者", "Fool"),
         "NECROBINDER" => E2Ev3Loc.T("亡灵契约师", "Necrobinder"),
         "REGENT" => E2Ev3Loc.T("储君", "Regent"),
+        "DEFECT" => E2Ev3Loc.T("故障机器人", "Defect"),
         var other => string.IsNullOrEmpty(other) ? E2Ev3Loc.T("未知角色", "Unknown") : other,
     };
 
     static bool SelectActiveNet(Player me, out string? missingReason)
     {
         missingReason = null;
+        if (IsDefect(me))
+        {
+            if (_netDefect != IntPtr.Zero) { _net = _netDefect; return true; }
+            missingReason = E2Ev3Loc.T("未加载故障机器人权重 (请放入 defect_a10_e2e_v31_stsn25.bin)", "Defect weights not loaded (add defect_a10_e2e_v31_stsn25.bin)");
+            return false;
+        }
         if (IsRegent(me))
         {
             if (_netRegent != IntPtr.Zero) { _net = _netRegent; return true; }
@@ -172,7 +184,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             missingReason = E2Ev3Loc.T("未加载铁甲战士权重 (请放入 ironclad_a10_e2e_v31_stsn25.bin)", "Ironclad weights not loaded (add ironclad_a10_e2e_v31_stsn25.bin)");
             return false;
         }
-        missingReason = E2Ev3Loc.T($"当前模型暂不支持角色: {me.Character?.Id.Entry ?? "Unknown"} (仅支持铁甲战士 / 静默猎手 / 愚者 / 亡灵契约师 / 储君)", $"Unsupported character: {me.Character?.Id.Entry ?? "Unknown"} (Ironclad / Silent / Fool / Necrobinder / Regent only)");
+        missingReason = E2Ev3Loc.T($"当前模型暂不支持角色: {me.Character?.Id.Entry ?? "Unknown"} (仅支持铁甲战士 / 静默猎手 / 愚者 / 亡灵契约师 / 储君 / 故障机器人)", $"Unsupported character: {me.Character?.Id.Entry ?? "Unknown"} (Ironclad / Silent / Fool / Necrobinder / Regent / Defect only)");
         return false;
     }
 
@@ -196,29 +208,36 @@ public static unsafe partial class E2Ev3ModAdvisor
             throw new Exception($"LiveNecroExtra ABI mismatch: C#={sizeof(LiveNecroExtra)} C++={e2e_v3_live_necro_extra_size()}");
         if (sizeof(LiveRegentExtra) != e2e_v3_live_regent_extra_size())
             throw new Exception($"LiveRegentExtra ABI mismatch: C#={sizeof(LiveRegentExtra)} C++={e2e_v3_live_regent_extra_size()}");
+        if (sizeof(LiveDefectExtra) != e2e_v3_live_defect_extra_size())
+            throw new Exception($"LiveDefectExtra ABI mismatch: C#={sizeof(LiveDefectExtra)} C++={e2e_v3_live_defect_extra_size()}");
     }
 
     public static void Init(string binPath, int useInt8 = 0)
     {
-        InitPenta(ironcladBinPath: binPath, silentBinPath: null, foolBinPath: null, necroBinPath: null, regentBinPath: null, useInt8: useInt8);
+        InitHexa(ironcladBinPath: binPath, silentBinPath: null, foolBinPath: null, necroBinPath: null, regentBinPath: null, defectBinPath: null, useInt8: useInt8);
     }
 
     public static void InitDual(string? ironcladBinPath, string? silentBinPath, int useInt8 = 0)
     {
-        InitPenta(ironcladBinPath: ironcladBinPath, silentBinPath: silentBinPath, foolBinPath: null, necroBinPath: null, regentBinPath: null, useInt8: useInt8);
+        InitHexa(ironcladBinPath: ironcladBinPath, silentBinPath: silentBinPath, foolBinPath: null, necroBinPath: null, regentBinPath: null, defectBinPath: null, useInt8: useInt8);
     }
 
     public static void InitTri(string? ironcladBinPath, string? silentBinPath, string? foolBinPath, int useInt8 = 0)
     {
-        InitPenta(ironcladBinPath: ironcladBinPath, silentBinPath: silentBinPath, foolBinPath: foolBinPath, necroBinPath: null, regentBinPath: null, useInt8: useInt8);
+        InitHexa(ironcladBinPath: ironcladBinPath, silentBinPath: silentBinPath, foolBinPath: foolBinPath, necroBinPath: null, regentBinPath: null, defectBinPath: null, useInt8: useInt8);
     }
 
     public static void InitQuad(string? ironcladBinPath, string? silentBinPath, string? foolBinPath, string? necroBinPath, int useInt8 = 0)
     {
-        InitPenta(ironcladBinPath: ironcladBinPath, silentBinPath: silentBinPath, foolBinPath: foolBinPath, necroBinPath: necroBinPath, regentBinPath: null, useInt8: useInt8);
+        InitHexa(ironcladBinPath: ironcladBinPath, silentBinPath: silentBinPath, foolBinPath: foolBinPath, necroBinPath: necroBinPath, regentBinPath: null, defectBinPath: null, useInt8: useInt8);
     }
 
     public static void InitPenta(string? ironcladBinPath, string? silentBinPath, string? foolBinPath, string? necroBinPath, string? regentBinPath, int useInt8 = 0)
+    {
+        InitHexa(ironcladBinPath: ironcladBinPath, silentBinPath: silentBinPath, foolBinPath: foolBinPath, necroBinPath: necroBinPath, regentBinPath: regentBinPath, defectBinPath: null, useInt8: useInt8);
+    }
+
+    public static void InitHexa(string? ironcladBinPath, string? silentBinPath, string? foolBinPath, string? necroBinPath, string? regentBinPath, string? defectBinPath, int useInt8 = 0)
     {
         VerifyNativeAbi();
         Dispose();
@@ -247,9 +266,18 @@ public static unsafe partial class E2Ev3ModAdvisor
             _netRegent = e2e_v3_net_load(regentBinPath, useInt8);
             if (_netRegent == IntPtr.Zero) throw new Exception($"e2e_v3_net_load failed for {regentBinPath}");
         }
-        if (_netIronclad == IntPtr.Zero && _netSilent == IntPtr.Zero && _netFool == IntPtr.Zero && _netNecro == IntPtr.Zero && _netRegent == IntPtr.Zero)
+        if (!string.IsNullOrEmpty(defectBinPath) && System.IO.File.Exists(defectBinPath))
+        {
+            _netDefect = e2e_v3_net_load(defectBinPath, useInt8);
+            if (_netDefect == IntPtr.Zero) throw new Exception($"e2e_v3_net_load failed for {defectBinPath}");
+        }
+        if (_netIronclad == IntPtr.Zero && _netSilent == IntPtr.Zero && _netFool == IntPtr.Zero && _netNecro == IntPtr.Zero && _netRegent == IntPtr.Zero && _netDefect == IntPtr.Zero)
             throw new Exception("No STSN v25 .bin checkpoint loaded.");
-        _net = _netIronclad != IntPtr.Zero ? _netIronclad : (_netSilent != IntPtr.Zero ? _netSilent : (_netFool != IntPtr.Zero ? _netFool : (_netNecro != IntPtr.Zero ? _netNecro : _netRegent)));
+        _net = _netIronclad != IntPtr.Zero ? _netIronclad
+            : (_netSilent != IntPtr.Zero ? _netSilent
+            : (_netFool != IntPtr.Zero ? _netFool
+            : (_netNecro != IntPtr.Zero ? _netNecro
+            : (_netRegent != IntPtr.Zero ? _netRegent : _netDefect))));
         _rsPtr = e2e_v2_run_state_create();
     }
 
@@ -261,6 +289,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         if (_netFool != IntPtr.Zero) { mcts_net_destroy(_netFool); _netFool = IntPtr.Zero; }
         if (_netNecro != IntPtr.Zero) { mcts_net_destroy(_netNecro); _netNecro = IntPtr.Zero; }
         if (_netRegent != IntPtr.Zero) { mcts_net_destroy(_netRegent); _netRegent = IntPtr.Zero; }
+        if (_netDefect != IntPtr.Zero) { mcts_net_destroy(_netDefect); _netDefect = IntPtr.Zero; }
         _net = IntPtr.Zero;
     }
 
@@ -602,6 +631,25 @@ public static unsafe partial class E2Ev3ModAdvisor
             mode = 30; // CHOICE_HEIRLOOM_HAMMER
         else if (src.Contains("DECISIONS_DECISIONS") || pk.Contains("DECISIONS_DECISIONS"))
             mode = 31; // CHOICE_DECISIONS_DECISIONS
+        else if (src.Contains("SCAVENGE") || pk.Contains("SCAVENGE"))
+        {
+            mode = 33; // CHOICE_SCAVENGE (exhaust 1 hand card -> +2/+3 Energy next turn)
+            int scUpg = 0;
+            if (ctx?.Source is CardModel scSrcCard && scSrcCard.Id.Entry == "SCAVENGE")
+            {
+                scUpg = scSrcCard.IsUpgraded ? 1 : 0;
+            }
+            else
+            {
+                foreach (var h in CombatManager.Instance.History.Entries)
+                {
+                    if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayStartedEntry cpsSc &&
+                        cpsSc.CardPlay.Card.Owner == me && cpsSc.CardPlay.Card.Id.Entry == "SCAVENGE")
+                        scUpg = cpsSc.CardPlay.Card.IsUpgraded ? 1 : 0;
+                }
+            }
+            pendingStr = scUpg > 0 ? 3 : 2;
+        }
         else if (src.Contains("TYRANNY") || pk.Contains("TYRANNY"))
         {
             mode = 1; // CHOICE_EXHAUST_HAND (Tyranny start-of-turn exact-count exhaust; C++ reads pending_curse_rank!)
@@ -738,6 +786,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             if (isLiquidMem) mode = 7;
             else if (src.Contains("GRAVEBLAST") || pk.Contains("GRAVEBLAST")) mode = 19;
             else if (src.Contains("DREDGE") || pk.Contains("DREDGE")) mode = 20;
+            else if (src.Contains("HOLOGRAM") || pk.Contains("HOLOGRAM")) mode = 34;
             else mode = 3;
         }
 
@@ -901,10 +950,11 @@ public static unsafe partial class E2Ev3ModAdvisor
         {
             // >3 cards (e.g. ChoicesParadox 5-pick-1, multi-Exhume) or mixed upgrade state:
             // Anchor-calibrate every card against character's basic Strike in slot 0 so all N cards share ONE logit scale!
-            int anchorCid = IsRegent(me) ? E2Ev3Ids.Cards["STRIKE_REGENT"]
+            int anchorCid = IsDefect(me) ? E2Ev3Ids.Cards["STRIKE_DEFECT"]
+                : (IsRegent(me) ? E2Ev3Ids.Cards["STRIKE_REGENT"]
                 : (IsNecrobinder(me) ? E2Ev3Ids.Cards["STRIKE_NECROBINDER"]
                 : (IsFool(me) ? E2Ev3Ids.Cards["STRIKE_FOOL"]
-                : (IsSilent(me) ? E2Ev3Ids.Cards["STRIKE_SILENT"] : E2Ev3Ids.Cards["STRIKE_IRONCLAD"])));
+                : (IsSilent(me) ? E2Ev3Ids.Cards["STRIKE_SILENT"] : E2Ev3Ids.Cards["STRIKE_IRONCLAD"]))));
             foreach (var (grp, isUpg) in new[] { (upgGrp, true), (baseGrp, false) })
             {
                 for (int off = 0; off < grp.Count; off += 2)

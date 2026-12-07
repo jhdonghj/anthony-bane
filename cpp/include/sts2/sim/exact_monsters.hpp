@@ -1136,12 +1136,15 @@ inline bool exact_execute_enemy_move(CombatState& s, int enemy_idx) noexcept {
                        cid == CardId::STRIKE_NECROBINDER || cid == CardId::DEFEND_NECROBINDER ||
                        cid == CardId::BODYGUARD || cid == CardId::UNLEASH ||
                        cid == CardId::STRIKE_REGENT || cid == CardId::DEFEND_REGENT ||
-                       cid == CardId::FALLING_STAR || cid == CardId::VENERATE;
+                       cid == CardId::FALLING_STAR || cid == CardId::VENERATE ||
+                       cid == CardId::STRIKE_DEFECT || cid == CardId::DEFEND_DEFECT ||
+                       cid == CardId::ZAP || cid == CardId::DUALCAST;
             };
             auto is_uncommon = [](CardId cid) {
                 if (is_silent_uncommon_card(cid)) return true;
                 if (is_necro_uncommon_card(cid)) return true;
                 if (is_regent_uncommon_card(cid)) return true;
+                if (is_defect_uncommon_card(cid)) return true;
                 switch (cid) {
                     case CardId::ASHEN_STRIKE: case CardId::BATTLE_TRANCE: case CardId::BLOODLETTING:
                     case CardId::BLUDGEON: case CardId::BULLY: case CardId::BURNING_PACT:
@@ -1166,6 +1169,7 @@ inline bool exact_execute_enemy_move(CombatState& s, int enemy_idx) noexcept {
                     case CardId::FORBIDDEN_GRIMOIRE: case CardId::MAUL: case CardId::METEOR_SHOWER:
                     case CardId::NEOWS_FURY: case CardId::PROTECTOR: case CardId::RELAX:
                     case CardId::SUPPRESS: case CardId::THE_SEALED_THRONE:
+                    case CardId::BIASED_COGNITION: case CardId::QUADCAST:
                     case CardId::WHISTLE: case CardId::WISH: case CardId::WRAITH_FORM:
                         return true;
                     default: return false;

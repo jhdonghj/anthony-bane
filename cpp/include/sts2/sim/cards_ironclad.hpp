@@ -7,6 +7,7 @@
 #include "sts2/sim/cards_fool.hpp"
 #include "sts2/sim/cards_necrobinder.hpp"
 #include "sts2/sim/cards_regent.hpp"
+#include "sts2/sim/cards_defect.hpp"
 
 namespace sts2 {
 
@@ -840,6 +841,102 @@ inline CardMeta get_card_meta(CardId id) noexcept {
         case CardId::TYRANNY:            return {1, CT_POWER,  TT_SELF,      CMF_UPG_INNATE,                           0, 0,   0, 0,   1, 1};
         case CardId::VOID_FORM:          return {3, CT_POWER,  TT_SELF,      CMF_ETHEREAL | CMF_UPG_NO_ETHEREAL,       0, 0,   0, 0,   2, 2};
 
+        // ====================================================================
+        // DEFECT CARDS (STS2 v0.114.0 — 86 SP + 1 Token FUEL; BIASED_COGNITION & QUADCAST above)
+        // ====================================================================
+        // Defect Basic (4) & Token (1)
+        case CardId::STRIKE_DEFECT:      return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                               6, 9,   0, 0,   0, 0};
+        case CardId::DEFEND_DEFECT:      return {1, CT_SKILL,  TT_SELF,      CMF_DEFEND,                               0, 0,   5, 8,   0, 0};
+        case CardId::ZAP:                return {1, CT_SKILL,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::DUALCAST:           return {1, CT_SKILL,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   2, 2};
+        case CardId::FUEL:               return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   1, 2};
+
+        // Defect Attacks (28 draftable: 12 Common, 8 Uncommon, 8 Rare)
+        case CardId::ADAPTIVE_STRIKE:    return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                              18,23,   0, 0,   0, 0};
+        case CardId::ALL_FOR_ONE:        return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                10,14,   0, 0,   0, 0};
+        case CardId::BALL_LIGHTNING:     return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 7,10,   0, 0,   1, 1};
+        case CardId::BARRAGE:            return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 5, 7,   0, 0,   0, 0};
+        case CardId::BEAM_CELL:          return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 3, 4,   0, 0,   1, 2};
+        case CardId::CLAW:               return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 3, 4,   0, 0,   2, 3};
+        case CardId::COLD_SNAP:          return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 6, 9,   0, 0,   1, 1};
+        case CardId::COMPILE_DRIVER:     return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 7,10,   0, 0,   0, 0};
+        case CardId::FLAK_CANNON:        return {2, CT_ATTACK, TT_RANDOM,    CMF_NONE,                                 8,11,   0, 0,   0, 0};
+        case CardId::FOCUSED_STRIKE:     return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                               9,11,   0, 0,   1, 2};
+        case CardId::FTL:                return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 5, 6,   0, 0,   3, 4};
+        case CardId::GO_FOR_THE_EYES:    return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 3, 4,   0, 0,   1, 2};
+        case CardId::GUNK_UP:            return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 4, 5,   0, 0,   3, 3};
+        case CardId::HELIX_DRILL:        return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 3, 5,   0, 0,   0, 0};
+        case CardId::HYPERBEAM:          return {2, CT_ATTACK, TT_ALL_ENEMY, CMF_NONE,                                24,30,   0, 0,   3, 3};
+        case CardId::ICE_LANCE:          return {3, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                19,24,   0, 0,   3, 3};
+        case CardId::METEOR_STRIKE:      return {5, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                              24,30,   0, 0,   3, 3};
+        case CardId::MOMENTUM_STRIKE:    return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_STRIKE,                              11,15,   0, 0,   0, 0};
+        case CardId::NULL_ID:            return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                10,13,   0, 0,   1, 2};
+        case CardId::REFRACT:            return {3, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                10,13,   0, 0,   2, 2};
+        case CardId::ROCKET_PUNCH:       return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                13,14,   0, 0,   1, 2};
+        case CardId::SCRAPE:             return {1, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 7,10,   0, 0,   4, 5};
+        case CardId::SHATTER:            return {1, CT_ATTACK, TT_ALL_ENEMY, CMF_EXHAUST,                              7,11,   0, 0,   0, 0};
+        case CardId::SUNDER:             return {3, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                26,34,   0, 0,   3, 3};
+        case CardId::SWEEPING_BEAM:      return {1, CT_ATTACK, TT_ALL_ENEMY, CMF_NONE,                                 6, 9,   0, 0,   1, 1};
+        case CardId::SYNTHESIS:          return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                14,20,   0, 0,   1, 1};
+        case CardId::TESLA_COIL:         return {0, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 3, 4,   0, 0,   1, 2};
+        case CardId::UPROAR:             return {2, CT_ATTACK, TT_ANY_ENEMY, CMF_NONE,                                 6, 8,   0, 0,   2, 2};
+
+        // Defect Skills (33 draftable: 8 Common, 17 Uncommon, 8 Rare)
+        case CardId::BOOST_AWAY:         return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   6, 9,   1, 1};
+        case CardId::BOOT_SEQUENCE:      return {0, CT_SKILL,  TT_SELF,      CMF_INNATE | CMF_EXHAUST,                 0, 0,  10,13,   0, 0};
+        case CardId::CHAOS:              return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::CHARGE_BATTERY:     return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   7,10,   1, 1};
+        case CardId::CHILL:              return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_NO_EXHAUST,         0, 0,   0, 0,   0, 0};
+        case CardId::COMPACT:            return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   6, 7,   0, 0};
+        case CardId::COOLHEADED:         return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::DARKNESS:           return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::DOUBLE_ENERGY:      return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_COST1,              0, 0,   0, 0,   0, 0};
+        case CardId::FIGHT_THROUGH:      return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,  13,17,   2, 2};
+        case CardId::FUSION:             return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_NO_EXHAUST,         0, 0,   0, 0,   1, 1};
+        case CardId::GENETIC_ALGORITHM:  return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   1, 1,   3, 4};
+        case CardId::GLACIER:            return {2, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   6, 9,   2, 2};
+        case CardId::GLASSWORK:          return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   5, 8,   1, 1};
+        case CardId::HOLOGRAM:           return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_NO_EXHAUST,         0, 0,   3, 5,   1, 1};
+        case CardId::HOTFIX:             return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_NO_EXHAUST,         0, 0,   0, 0,   2, 2};
+        case CardId::LEAP:               return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   9,12,   0, 0};
+        case CardId::LIGHTNING_ROD:      return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   4, 7,   2, 2};
+        case CardId::MODDED:             return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::MULTI_CAST:         return {0, CT_SKILL,  TT_SELF,      CMF_XCOST,                                0, 0,   0, 0,   0, 1};
+        case CardId::OVERCLOCK:          return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::RAINBOW:            return {2, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_NO_EXHAUST,         0, 0,   0, 0,   1, 1};
+        case CardId::REBOOT:             return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   4, 6};
+        case CardId::SCAVENGE:           return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::SHADOW_SHIELD:      return {2, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,  11,15,   1, 1};
+        case CardId::SIGNAL_BOOST:       return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_COST1,              0, 0,   0, 0,   1, 1};
+        case CardId::SKIM:               return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   3, 4};
+        case CardId::SUPERCRITICAL:      return {0, CT_SKILL,  TT_SELF,      CMF_EXHAUST,                              0, 0,   0, 0,   4, 6};
+        case CardId::SYNCHRONIZE:        return {1, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::TEMPEST:            return {0, CT_SKILL,  TT_SELF,      CMF_XCOST,                                0, 0,   0, 0,   0, 1};
+        case CardId::TURBO:              return {0, CT_SKILL,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::VOLTAIC:            return {3, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_NO_EXHAUST,         0, 0,   0, 0,   0, 0};
+        case CardId::WHITE_NOISE:        return {1, CT_SKILL,  TT_SELF,      CMF_EXHAUST | CMF_UPG_COST1,              0, 0,   0, 0,   1, 1};
+
+        // Defect Powers (19 draftable: 10 Uncommon, 9 Rare)
+        case CardId::BUFFER:             return {2, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::BULK_UP:            return {2, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::CAPACITOR:          return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::CONSUMING_SHADOW:   return {2, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::COOLANT:            return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::CREATIVE_AI:        return {3, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::DEFRAGMENT:         return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::ECHO_FORM:          return {3, CT_POWER,  TT_SELF,      CMF_ETHEREAL | CMF_UPG_NO_ETHEREAL,       0, 0,   0, 0,   1, 1};
+        case CardId::FERAL:              return {2, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::HAILSTORM:          return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   6, 8};
+        case CardId::ITERATION:          return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   2, 3};
+        case CardId::LOOP:               return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::MACHINE_LEARNING:   return {1, CT_POWER,  TT_SELF,      CMF_UPG_INNATE,                           0, 0,   0, 0,   1, 1};
+        case CardId::SMOKESTACK:         return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   5, 7};
+        case CardId::SPINNER:            return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 1};
+        case CardId::STORM:              return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   1, 2};
+        case CardId::SUBROUTINE:         return {1, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+        case CardId::THUNDER:            return {1, CT_POWER,  TT_SELF,      CMF_NONE,                                 0, 0,   0, 0,   8,11};
+        case CardId::TRASH_TO_TREASURE:  return {1, CT_POWER,  TT_SELF,      CMF_UPG_COST1,                            0, 0,   0, 0,   1, 1};
+
         default:                       return {1, CT_SKILL,  TT_SELF,      CMF_NONE,   0, 0,   0, 0,   0, 0};
             }
         };
@@ -1058,6 +1155,28 @@ inline bool is_regent_supported_card(CardId id) noexcept {
     return (idx > 0 && idx <= NUM_CARDS) && (kSupported[idx] != 0);
 }
 
+inline bool is_defect_supported_card(CardId id) noexcept {
+    static const std::array<uint8_t, NUM_CARDS + 1> kSupported = []() {
+        std::array<uint8_t, NUM_CARDS + 1> tbl{};
+        auto mark = [&](CardId cid) {
+            const uint16_t idx = static_cast<uint16_t>(cid);
+            if (idx > 0 && idx <= NUM_CARDS) tbl[idx] = 1;
+        };
+        for (CardId cid : kAllDefectCards) mark(cid);
+        mark(CardId::FUEL);
+        for (CardId cid : kAllNeutralCards) mark(cid);
+        mark(CardId::MAD_SCIENCE);
+        mark(CardId::DOWSING);
+        mark(CardId::SPOILS_MAP);
+        mark(CardId::BYRDONIS_EGG);
+        mark(CardId::LANTERN_KEY);
+        tbl[static_cast<uint16_t>(CardId::SPLASH)] = 0;
+        return tbl;
+    }();
+    const uint16_t idx = static_cast<uint16_t>(id);
+    return (idx > 0 && idx <= NUM_CARDS) && (kSupported[idx] != 0);
+}
+
 inline bool is_rare_card(CardId id) noexcept {
     switch (id) {
         // 25 Ironclad Rares
@@ -1078,7 +1197,7 @@ inline bool is_rare_card(CardId id) noexcept {
         case CardId::THE_GAMBIT:
             return true;
         default:
-            return is_silent_rare_card(id) || is_fool_rare_card(id) || is_necro_rare_card(id) || is_regent_rare_card(id);
+            return is_silent_rare_card(id) || is_fool_rare_card(id) || is_necro_rare_card(id) || is_regent_rare_card(id) || is_defect_rare_card(id);
     }
 }
 
@@ -1209,6 +1328,7 @@ inline int8_t get_card_cost_fast(
         if (eff_type == CT_SKILL && has_free_skl) return 0;
         if (eff_type == CT_ATTACK && has_free_atk) return 0;
         if (s.player.powers.count > 0) {
+            if (eff_type == CT_POWER && s.player.powers.get(PowerId::FREE_POWER_POWER) > 0) return 0;
             if (s.player.powers.get(PowerId::VEILPIERCER_POWER) > 0 && is_card_ethereal(c, m)) return 0;
             int16_t vf = s.player.powers.get(PowerId::VOID_FORM_POWER);
             if (vf > 0 && static_cast<int>(s.player.void_form_played_turn) < static_cast<int>(vf)) return 0;

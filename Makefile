@@ -41,7 +41,7 @@ build/libsts2_infer.so: cpp/src/infer_c_api.cpp $(HEADERS)
 	@mkdir -p build
 	$(CXX) $(SO_FLAGS) $< -o $@.tmp && mv -f $@.tmp $@
 
-tests: build/test_sim_audit build/test_env_and_pools build/test_env_unit build/test_search_unit build/test_silent build/test_fool build/test_necrobinder build/test_regent build/test_wiki_audit_fixes
+tests: build/test_sim_audit build/test_env_and_pools build/test_env_unit build/test_search_unit build/test_silent build/test_fool build/test_necrobinder build/test_regent build/test_defect build/test_wiki_audit_fixes
 
 build/test_sim_audit: cpp/tests/test_sim_audit.cpp $(HEADERS)
 	@mkdir -p build
@@ -75,6 +75,10 @@ build/test_regent: cpp/tests/test_regent.cpp $(HEADERS)
 	@mkdir -p build
 	$(CXX) $(BASE_FLAGS) $< -o $@.tmp && mv -f $@.tmp $@
 
+build/test_defect: cpp/tests/test_defect.cpp $(HEADERS)
+	@mkdir -p build
+	$(CXX) $(BASE_FLAGS) $< -o $@.tmp && mv -f $@.tmp $@
+
 build/test_wiki_audit_fixes: cpp/tests/test_wiki_audit_fixes.cpp $(HEADERS)
 	@mkdir -p build
 	$(CXX) $(BASE_FLAGS) $< -o $@.tmp && mv -f $@.tmp $@
@@ -88,6 +92,7 @@ test: tests
 	./build/test_fool
 	./build/test_necrobinder
 	./build/test_regent
+	./build/test_defect
 	./build/test_wiki_audit_fixes
 
 test-py: libs tests
@@ -97,6 +102,7 @@ test-py: libs tests
 	$(PYTHON) tests/test_fool_e2e.py
 	$(PYTHON) tests/test_necrobinder_e2e.py
 	$(PYTHON) tests/test_regent_e2e.py
+	$(PYTHON) tests/test_defect_e2e.py
 
 test-all: test test-py
 

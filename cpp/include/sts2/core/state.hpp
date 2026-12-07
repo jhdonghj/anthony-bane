@@ -16,7 +16,7 @@ constexpr int MAX_RELICS        = 16;
 constexpr int MAX_POTIONS       = 10;
 constexpr int MAX_COMBAT_ACTIONS = 112; // 0=EndTurn, 1..60=Play, 61..78=Pot0..2, 79..99=Choice, 100..111=Pot3..4 (Pot5..9 via ACT_EXT_COMBAT_POT_START)
 constexpr int MAX_CHOICE_CANDS  = 48;
-constexpr int NUM_CHOICE_MODES  = 33;   // ChoiceMode 0..32
+constexpr int NUM_CHOICE_MODES  = 35;   // ChoiceMode 0..34
 constexpr int MAX_NIGHTMARE_SLOTS = 8;
 constexpr int MAX_SHOWOFF_SLOTS   = 4;
 constexpr int MAX_ORBS            = 10;
@@ -39,6 +39,28 @@ enum CharacterId : uint8_t {
     CHAR_FOOL        = 2,
     CHAR_NECROBINDER = 3,
     CHAR_REGENT      = 4,
+    CHAR_DEFECT      = 5,
+};
+
+// Defect-exclusive combat relic flags (9 official STS2 v0.114.0 Defect relics: DefectRelicPool + InfusedCore)
+enum DefectRelicFlags : uint16_t {
+    DRF_NONE               = 0,
+    DRF_CRACKED_CORE       = 1u << 0, // Turn 1 BeforeSideTurnStart: Channel 1 Lightning
+    DRF_INFUSED_CORE       = 1u << 1, // Turn 1 AfterSideTurnStart: Channel 3 Lightning; +1 Lightning Passive & Evoke after Focus clamp (TouchOfOrobas)
+    DRF_DATA_DISK          = 1u << 2, // AfterRoomEntered(CombatRoom): +1 FocusPower
+    DRF_GOLD_PLATED_CABLES = 1u << 3, // Front orb (Orbs[0]) triggers Passive +1 extra time (when countAffectedByHooks=true)
+    DRF_SYMBIOTIC_VIRUS    = 1u << 4, // Turn 1 AfterSideTurnStart: Channel 1 Dark
+    DRF_EMOTION_CHIP       = 1u << 5, // AfterPlayerTurnStart: if player took unblocked damage last turn, trigger all Orbs passive (hooks=true)
+    DRF_POWER_CELL         = 1u << 6, // Turn 1 BeforeSideTurnStart: move up to 2 random 0-cost non-X cards from Draw -> Hand (non-Innate first)
+    DRF_METRONOME          = 1u << 7, // AfterOrbChanneled: on exact 7th orb channeled this combat (once/combat), deal 30 unpowered AoE dmg
+    DRF_RUNIC_CAPACITOR    = 1u << 8, // Turn 1 AfterSideTurnStart: +3 Orb slots (capped at 10)
+};
+
+enum DefectTurnFlags : uint8_t {
+    DTF_NONE              = 0,
+    DTF_EMOTION_CHIP_RDY  = 1u << 0, // Took unblocked HP damage this turn (armed for next turn's EmotionChip)
+    DTF_STATUS_DRAWN_TURN = 1u << 1, // Already drew a Status card this turn (IterationPower already fired)
+    DTF_EMOTION_CHIP_FIRE = 1u << 2, // Latched at begin_player_turn from DTF_EMOTION_CHIP_RDY; fires at AfterPlayerTurnStart
 };
 
 // Regent-exclusive combat relic flags (9 official STS2 v0.114.0 Regent relics: RegentRelicPool + DivineDestiny)
@@ -297,6 +319,8 @@ enum ChoiceMode : uint8_t {
     CHOICE_HEIRLOOM_HAMMER = 30,  // HeirloomHammer: pick 1 Colorless hand card -> add clone to hand
     CHOICE_DECISIONS_DECISIONS = 31, // DecisionsDecisions: pick 1 playable Skill in hand -> auto-play 3x
     CHOICE_FOREGONE_CONCLUSION = 32, // ForegoneConclusionPower: BeforeHandDraw pick Amount draw cards -> hand
+    CHOICE_SCAVENGE            = 33, // Scavenge: pick 1 hand card -> exhaust, then gain EnergyNextTurnPower(2/3)
+    CHOICE_HOLOGRAM            = 34, // Hologram: pick 1 discard card -> hand
 };
 
 inline bool is_hand_choice_mode(uint8_t mode) noexcept {
@@ -318,7 +342,8 @@ inline bool is_hand_choice_mode(uint8_t mode) noexcept {
            mode == CHOICE_GUARDS ||
            mode == CHOICE_PUT_ON_TOP_HAND ||
            mode == CHOICE_HEIRLOOM_HAMMER ||
-           mode == CHOICE_DECISIONS_DECISIONS;
+           mode == CHOICE_DECISIONS_DECISIONS ||
+           mode == CHOICE_SCAVENGE;
 }
 
 struct CardInstance {
@@ -803,9 +828,19 @@ struct PlayerState {
     uint16_t fool_relic_mask = 0;         // FoolRelicFlags bitmask (9 official Fool combat relics)
     uint16_t necro_relic_mask = 0;        // NecroRelicFlags bitmask (9 official Necrobinder combat relics)
     uint16_t regent_relic_mask = 0;       // RegentRelicFlags bitmask (9 official Regent combat relics)
+    uint16_t defect_relic_mask = 0;       // DefectRelicFlags bitmask (9 official Defect combat relics)
     uint16_t cards_drawn_combat = 0;      // Total cards drawn this combat (Murder: 1 + cards_drawn_combat)
     uint8_t  shivs_played_turn = 0;       // Shivs played this turn (PhantomBlades first-Shiv bonus)
-    uint8_t  character = CHAR_IRONCLAD;   // Active CharacterId (0=Ironclad, 1=Silent, 2=Fool, 3=Necrobinder, 4=Regent)
+    uint8_t  character = CHAR_IRONCLAD;   // Active CharacterId (0=Ironclad, 1=Silent, 2=Fool, 3=Necrobinder, 4=Regent, 5=Defect)
+    // Defect combat state (zeroed on non-Defect runs; orbs[] live below)
+    uint8_t  defect_turn_flags = 0;       // DefectTurnFlags bitmask (EmotionChip / Iteration)
+    uint8_t  metronome_orbs_channeled = 0;// Metronome combat counter (triggers 30 unpowered AoE on exact == 7)
+    uint8_t  lightning_channeled_combat = 0; // Total Lightning orbs channeled this combat (Voltaic, saturating 255)
+    uint8_t  energy_spent_turn = 0;       // Total Energy spent this turn (HelixDrill hit count, saturating 255)
+    uint8_t  first_in_series_plays_turn = 0; // First-in-series card plays started this turn (EchoFormPower)
+    uint8_t  feral_zero_atks_turn = 0;    // 0-cost non-dupe Attacks returned by FeralPower this turn
+    uint8_t  status_drawn_turn = 0;       // Status cards drawn this turn (IterationPower <= 1 check)
+    uint16_t orbs_channeled_combat = 0;   // Total orbs channeled this combat (obs/diagnostics)
     // Regent combat state (zeroed on non-Regent runs; note `stars` is at top of PlayerState)
     uint8_t  galactic_dust_ctr = 0;       // GalacticDust run-persistent counter (0..9, every 10 Stars spent -> +10 unpowered Block)
     uint8_t  stars_gained_turn = 0;       // Total Stars gained this turn (Radiate hit count)
@@ -910,6 +945,9 @@ struct ChoiceState {
     uint8_t pending_encore_tracked = 0;
     uint8_t pending_stars_spent = 0;
     uint8_t pending_monologue_cnt = 0;
+    uint8_t pending_feral_return = 0;
+    int16_t pending_storm = 0;
+    int16_t pending_subroutine = 0;
     int16_t pending_strangle[MAX_ENEMIES] = {};
     int16_t pending_oblivion[MAX_ENEMIES] = {};
 };
@@ -973,12 +1011,15 @@ struct CombatState {
         uint8_t      encore_tracked = 0;
         uint8_t      stars_spent = 0;
         uint8_t      monologue_cnt = 0;
+        uint8_t      feral_return = 0;
         int8_t       target_idx = -1;
         int8_t       x_energy = 0;
         int8_t       eff_paid = 0;
         int16_t      rupture_str = 0;
         int16_t      afterimage = 0;
         int16_t      serpent = 0;
+        int16_t      storm = 0;
+        int16_t      subroutine = 0;
         uint16_t     play_ordinal = 0;
         int16_t      strangle[MAX_ENEMIES] = {};
         int16_t      oblivion[MAX_ENEMIES] = {};

@@ -382,6 +382,22 @@ public static unsafe partial class E2Ev3ModAdvisor
         public fixed byte _pad2[2];
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct LiveDefectExtra
+    {
+        public byte defect_turn_flags;
+        public byte metronome_orbs_channeled;
+        public byte lightning_channeled_combat;
+        public byte energy_spent_turn;
+        public byte first_in_series_plays_turn;
+        public byte feral_zero_atks_turn;
+        public byte status_drawn_turn;
+        public byte _pad0;
+        public ushort orbs_channeled_combat;
+        public ushort _reserved0;
+        public uint _reserved1;
+    }
+
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern int e2e_v3_live_v31_extra_size();
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
@@ -402,6 +418,10 @@ public static unsafe partial class E2Ev3ModAdvisor
     static extern int e2e_v3_live_regent_extra_size();
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern void e2e_v3_set_regent_extra(IntPtr runState, ref LiveRegentExtra extra);
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern int e2e_v3_live_defect_extra_size();
+    [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
+    static extern void e2e_v3_set_defect_extra(IntPtr runState, ref LiveDefectExtra extra);
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
     static extern int e2e_v2_get_deck_group(IntPtr runState, int groupIdx, out int outCardId, out int outUpgraded, out int outEnchId, out int outEnchAmt, out int outCount, out int outFirstDeckIdx);
     [DllImport(LibPath, CallingConvention = CallingConvention.Cdecl)]
@@ -575,6 +595,27 @@ public static unsafe partial class E2Ev3ModAdvisor
                 int baseD = c.IsUpgraded ? 10 : 8;
                 return (short)Math.Clamp((int)Math.Round(kpd.BaseValue) - baseD, 0, 30000);
             }
+            if (entry == "CLAW")
+            {
+                if (ClawExtraDmgField?.GetValue(c) is decimal clEx)
+                    return (short)Math.Clamp((int)Math.Round(clEx), 0, 30000);
+                if (c.DynamicVars.TryGetValue("Damage", out var cld))
+                {
+                    int baseD = c.IsUpgraded ? 4 : 3;
+                    return (short)Math.Clamp((int)Math.Round(cld.BaseValue) - baseD, 0, 30000);
+                }
+            }
+            if (c is MegaCrit.Sts2.Core.Models.Cards.GeneticAlgorithm gaCard)
+            {
+                return (short)Math.Clamp(gaCard.IncreasedBlock, 0, 30000);
+            }
+            if (entry == "GENETIC_ALGORITHM")
+            {
+                if (GeneticAlgIncBlockField?.GetValue(c) is int gaInc)
+                    return (short)Math.Clamp(gaInc, 0, 30000);
+                if (c.DynamicVars.TryGetValue("Block", out var gad))
+                    return (short)Math.Clamp((int)Math.Round(gad.BaseValue) - 1, 0, 30000);
+            }
             if (playedThisTurn != null && playedThisTurn.Contains(c))
             {
                 if (entry == "BOUNCE") return (short)Math.Clamp(roundNum, 1, 255);
@@ -666,6 +707,12 @@ public static unsafe partial class E2Ev3ModAdvisor
         typeof(MegaCrit.Sts2.Core.Models.Relics.MiniRegent).GetField("_usedThisTurn", BindingFlags.Instance | BindingFlags.NonPublic);
     static readonly FieldInfo? RegaliteUsedField =
         typeof(MegaCrit.Sts2.Core.Models.Relics.Regalite).GetField("_usedThisTurn", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? MetronomeOrbsField =
+        typeof(MegaCrit.Sts2.Core.Models.Relics.Metronome).GetField("_orbsChanneled", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? ClawExtraDmgField =
+        typeof(MegaCrit.Sts2.Core.Models.Cards.Claw).GetField("_extraDamageFromClawPlays", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? GeneticAlgIncBlockField =
+        typeof(MegaCrit.Sts2.Core.Models.Cards.GeneticAlgorithm).GetField("_increasedBlock", BindingFlags.Instance | BindingFlags.NonPublic);
 
     static short PowerSyncAmtOf(PowerModel pw)
     {
@@ -923,8 +970,9 @@ public static unsafe partial class E2Ev3ModAdvisor
                 if (curLocal == 0 && nextTurn == 0 && afterPlay == 0 && permLocal == 0 && baseC > 0 && combatDelta == 0)
                 {
                     // Permanent 0-cost this combat (Madness, TouchOfInsanity, Enlightenment+): set CF_FREE_COMBAT for obs f[1],
-                    // except Snecko/Confused, Slither, & TezcatarasEmber which use costOverride = 0 (respecting Tangled/SpikedGauntlets!).
-                    if (isConfused || c.Enchantment?.Id.Entry is "SLITHER" or "TEZCATARAS_EMBER") costOverride = 0;
+                    // except Snecko/Confused, Slither, TezcatarasEmber, AdaptiveStrike, & MomentumStrike which use costOverride = 0!
+                    if (isConfused || c.Enchantment?.Id.Entry is "SLITHER" or "TEZCATARAS_EMBER" ||
+                        c.Id.Entry is "ADAPTIVE_STRIKE" or "MOMENTUM_STRIKE") costOverride = 0;
                     else flags |= (1 << 6); // CF_FREE_COMBAT
                     return;
                 }
@@ -1146,7 +1194,7 @@ public static unsafe partial class E2Ev3ModAdvisor
                 e2e_v2_set_combat_extra(rsPtr, histLastAtk, manualCp, paelsCd, fakeFlower, fakeTea, pollCore, dHand, dDraw, dDisc);
             }
 
-            // Sync character flag (0=Ironclad, 1=Silent, 2=Fool, 3=Necrobinder, 4=Regent), Silent combat counters, Sly masks, Nightmare queued cards, and FULL untruncated powers!
+            // Sync character flag (0=Ironclad, 1=Silent, 2=Fool, 3=Necrobinder, 4=Regent, 5=Defect), Silent combat counters, Sly masks, Nightmare queued cards, and FULL untruncated powers!
             LiveSilentExtra sx = default;
             sx.character = string.Equals(me.Character?.Id.Entry, "SILENT", StringComparison.OrdinalIgnoreCase)
                 ? 1
@@ -1154,7 +1202,9 @@ public static unsafe partial class E2Ev3ModAdvisor
                     ? 2
                     : (string.Equals(me.Character?.Id.Entry, "NECROBINDER", StringComparison.OrdinalIgnoreCase)
                         ? 3
-                        : (string.Equals(me.Character?.Id.Entry, "REGENT", StringComparison.OrdinalIgnoreCase) ? 4 : 0)));
+                        : (string.Equals(me.Character?.Id.Entry, "REGENT", StringComparison.OrdinalIgnoreCase)
+                            ? 4
+                            : (string.Equals(me.Character?.Id.Entry, "DEFECT", StringComparison.OrdinalIgnoreCase) ? 5 : 0))));
             if (cb != IntPtr.Zero && liveCs != null && me.PlayerCombatState is { } pcsS)
             {
                 var csS = liveCs;
@@ -1655,6 +1705,79 @@ public static unsafe partial class E2Ev3ModAdvisor
                 }
             }
             e2e_v3_set_regent_extra(rsPtr, ref regx);
+
+            // Sync Defect EmotionChip, Metronome, Orb/Lightning counters, EnergySpent/EchoForm/Feral/Iteration turn counters (10th ABI)
+            LiveDefectExtra dx = default;
+            foreach (var rel in me.Relics)
+            {
+                if (rel.IsMelted) continue;
+                if (rel is MegaCrit.Sts2.Core.Models.Relics.EmotionChip ec)
+                {
+                    if (ec.Status == MegaCrit.Sts2.Core.Entities.Relics.RelicStatus.Active)
+                        dx.defect_turn_flags |= 1; // DTF_EMOTION_CHIP_RDY
+                }
+                else if (rel is MegaCrit.Sts2.Core.Models.Relics.Metronome mt)
+                {
+                    int mc = MetronomeOrbsField?.GetValue(mt) is int mv ? mv : mt.DisplayAmount;
+                    dx.metronome_orbs_channeled = (byte)Math.Clamp(mc, 0, 255);
+                }
+            }
+            if (cb != IntPtr.Zero && liveCs != null && me.PlayerCombatState != null)
+            {
+                var csD = liveCs;
+                int orbsChan = 0, lightChan = 0, enSpentT = 0, firstSerT = 0, zeroAtkT = 0, statDrawT = 0;
+                foreach (var h in CombatManager.Instance.History.Entries)
+                {
+                    if (h is MegaCrit.Sts2.Core.Combat.History.Entries.OrbChanneledEntry oce && oce.Actor == me.Creature)
+                    {
+                        orbsChan++;
+                        if (oce.Orb is MegaCrit.Sts2.Core.Models.Orbs.LightningOrb) lightChan++;
+                    }
+                    else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.EnergySpentEntry ese &&
+                             ese.Actor == me.Creature && ese.HappenedThisTurn(csD))
+                    {
+                        if (ese.Amount > 0) enSpentT += ese.Amount;
+                    }
+                    else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardPlayStartedEntry cpsD &&
+                             cpsD.CardPlay.Card.Owner == me && cpsD.HappenedThisTurn(csD))
+                    {
+                        if (cpsD.CardPlay.IsFirstInSeries) firstSerT++;
+                        if (cpsD.CardPlay.Card.Type == CardType.Attack && cpsD.CardPlay.Resources.EnergyValue == 0)
+                            zeroAtkT++;
+                    }
+                    else if (h is MegaCrit.Sts2.Core.Combat.History.Entries.CardDrawnEntry cdD &&
+                             cdD.Card.Owner == me && cdD.Card.Type == CardType.Status && cdD.HappenedThisTurn(csD))
+                    {
+                        statDrawT++;
+                    }
+                }
+                int feralUsed = zeroAtkT;
+                foreach (var pw in me.Creature.Powers)
+                {
+                    if (pw.Id.Entry == "FERAL_POWER")
+                    {
+                        try
+                        {
+                            object? fdata = PowerInternalDataField?.GetValue(pw);
+                            var zf = fdata?.GetType().GetField("zeroCostAttacksPlayed", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                            if (zf != null && zf.GetValue(fdata) is int zv)
+                                feralUsed = zv;
+                            else
+                                feralUsed = Math.Max(0, pw.Amount - pw.DisplayAmount);
+                        }
+                        catch { feralUsed = Math.Max(0, pw.Amount - pw.DisplayAmount); }
+                        break;
+                    }
+                }
+                dx.orbs_channeled_combat = (ushort)Math.Clamp(orbsChan, 0, 60000);
+                dx.lightning_channeled_combat = (byte)Math.Clamp(lightChan, 0, 255);
+                dx.energy_spent_turn = (byte)Math.Clamp(enSpentT, 0, 255);
+                dx.first_in_series_plays_turn = (byte)Math.Clamp(firstSerT, 0, 255);
+                dx.feral_zero_atks_turn = (byte)Math.Clamp(feralUsed, 0, 255);
+                dx.status_drawn_turn = (byte)Math.Clamp(statDrawT, 0, 255);
+                if (statDrawT > 0) dx.defect_turn_flags |= 2; // DTF_STATUS_DRAWN_TURN
+            }
+            e2e_v3_set_defect_extra(rsPtr, ref dx);
         }
         catch { }
     }

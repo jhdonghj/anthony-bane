@@ -34,6 +34,7 @@ inline bool card_applies_weak_1ply(CardId cid, const CardInstance& c) noexcept {
         case CardId::FALLING_STAR:
         case CardId::GAMMA_BLAST:
         case CardId::KNOW_THY_PLACE:
+        case CardId::NULL_ID:
             return true;
         default:
             return false;
@@ -67,6 +68,7 @@ inline bool card_applies_vuln_1ply(CardId cid) noexcept {
         case CardId::FALLING_STAR:
         case CardId::GAMMA_BLAST:
         case CardId::KNOW_THY_PLACE:
+        case CardId::BEAM_CELL:
             return true;
         default:
             return false;
@@ -88,6 +90,9 @@ inline int32_t card_energy_gain_1ply(const CardInstance& c, bool upg) noexcept {
     else if (c.id == CardId::NEUROSURGE) gain += upg ? 4 : 3;
     else if (c.id == CardId::ALIGNMENT) gain += upg ? 3 : 2;
     else if (c.id == CardId::BIG_BANG) gain += 1;
+    else if (c.id == CardId::TURBO) gain += upg ? 3 : 2;
+    else if (c.id == CardId::SUPERCRITICAL) gain += upg ? 6 : 4;
+    else if (c.id == CardId::FUEL) gain += upg ? 2 : 1;
     if (c.enchant_id == static_cast<uint8_t>(EnchantId::SOWN) && !(c.enchant_flags & CEF_USED)) {
         gain += static_cast<int32_t>(c.enchant_amt);
     }
@@ -111,6 +116,112 @@ struct CardConseq1Ply {
     float   vuln_applied = 0.0f;
     float   hp_frac_removed = 0.0f;
 };
+
+struct DefectEvokePreview {
+    OrbSlot evoked[32];
+    int count = 0;
+    int32_t total_channeled = 0;
+};
+
+inline DefectEvokePreview compute_defect_channel_evokes(
+    const CombatState& s,
+    const CardInstance& c,
+    const CardMeta& m,
+    bool upg,
+    uint64_t rlo,
+    int32_t play_mult) noexcept
+{
+    DefectEvokePreview res{};
+    const auto& p = s.player;
+    if (p.character != CHAR_DEFECT || p.orb_slot_count <= 0) return res;
+
+    const int32_t reps = std::max<int32_t>(1, play_mult);
+    OrbSlot q[MAX_ORBS];
+    int qc = std::min<int>(p.orb_count, MAX_ORBS);
+    const int qcap = std::min<int>(p.orb_slot_count, MAX_ORBS);
+    for (int i = 0; i < qc; ++i) q[i] = p.orbs[i];
+
+    int32_t cur_l_cnt = static_cast<int32_t>(p.lightning_channeled_combat);
+    int32_t cur_storm = (m.type == CT_POWER) ? static_cast<int32_t>(p.powers.get(PowerId::STORM_POWER)) : 0;
+    const int32_t x_tempest = (c.id == CardId::TEMPEST)
+        ? (std::max<int32_t>(0, static_cast<int32_t>(p.energy)) + ((rlo & RF_CHEMICAL_X) ? 2 : 0) + (upg ? 1 : 0))
+        : 0;
+    int32_t alive_e = 0;
+    if (c.id == CardId::CHILL) {
+        for (int ei = 0; ei < s.num_enemies && ei < MAX_ENEMIES; ++ei) {
+            if (s.enemies[ei].alive && !(s.enemies[ei].flags & EF_REVIVING)) alive_e++;
+        }
+    }
+
+    auto sim_channel = [&](uint8_t otype, int32_t n) {
+        if (n <= 0) return;
+        const int16_t init_ch = (otype == ORB_DARK) ? 6 : ((otype == ORB_GLASS) ? 4 : 0);
+        const int32_t n_clamped = std::min<int32_t>(n, 32);
+        res.total_channeled += n;
+        for (int k = 0; k < n_clamped; ++k) {
+            if (qc >= qcap && qc > 0) {
+                if (res.count < 32) res.evoked[res.count++] = q[0];
+                for (int j = 0; j + 1 < qc; ++j) q[j] = q[j + 1];
+                qc--;
+            }
+            if (qc < qcap) q[qc++] = OrbSlot{otype, init_ch};
+            if (otype == ORB_LIGHTNING && cur_l_cnt < 255) cur_l_cnt++;
+        }
+    };
+
+    for (int32_t rp = 0; rp < reps; ++rp) {
+        const int32_t storm_this_rep = cur_storm;
+        switch (c.id) {
+            case CardId::ZAP:
+            case CardId::BALL_LIGHTNING:
+                sim_channel(ORB_LIGHTNING, 1); break;
+            case CardId::COLD_SNAP:
+            case CardId::COOLHEADED:
+                sim_channel(ORB_FROST, 1); break;
+            case CardId::GLACIER:
+                sim_channel(ORB_FROST, 2); break;
+            case CardId::ICE_LANCE:
+                sim_channel(ORB_FROST, 3); break;
+            case CardId::CHILL:
+                sim_channel(ORB_FROST, alive_e); break;
+            case CardId::DARKNESS:
+            case CardId::NULL_ID:
+            case CardId::SHADOW_SHIELD:
+                sim_channel(ORB_DARK, 1); break;
+            case CardId::CONSUMING_SHADOW:
+                sim_channel(ORB_DARK, upg ? 3 : 2); break;
+            case CardId::FUSION:
+                sim_channel(ORB_PLASMA, 1); break;
+            case CardId::METEOR_STRIKE:
+                sim_channel(ORB_PLASMA, 3); break;
+            case CardId::GLASSWORK:
+                sim_channel(ORB_GLASS, 1); break;
+            case CardId::REFRACT:
+                sim_channel(ORB_GLASS, 2); break;
+            case CardId::SPINNER:
+                if (upg) sim_channel(ORB_GLASS, 1);
+                break;
+            case CardId::RAINBOW:
+                sim_channel(ORB_LIGHTNING, 1);
+                sim_channel(ORB_FROST, 1);
+                sim_channel(ORB_DARK, 1);
+                break;
+            case CardId::CHAOS:
+                sim_channel(ORB_NONE, upg ? 2 : 1); break;
+            case CardId::TEMPEST:
+                sim_channel(ORB_LIGHTNING, x_tempest); break;
+            case CardId::VOLTAIC:
+                sim_channel(ORB_LIGHTNING, cur_l_cnt); break;
+            case CardId::STORM:
+                cur_storm += (upg ? m.upg_magic : m.base_magic); break;
+            default: break;
+        }
+        if (m.type == CT_POWER && storm_this_rep > 0) {
+            sim_channel(ORB_LIGHTNING, storm_this_rep);
+        }
+    }
+    return res;
+}
 
 inline CardConseq1Ply compute_card_conseq_1ply(
     const CombatState& s,
@@ -245,9 +356,50 @@ inline CardConseq1Ply compute_card_conseq_1ply(
         }
         out.eff_blk = blk_gain;
     }
+    int32_t defect_e_gain = 0;
+    DefectEvokePreview defect_ev_prev{};
+    if (p.character == CHAR_DEFECT) {
+        const int32_t play_mult = std::max<int32_t>(1, ench_play_mult);
+        if (c.id == CardId::DOUBLE_ENERGY) {
+            int32_t cur_e = std::max<int32_t>(0, static_cast<int32_t>(p.energy) - paid);
+            for (int32_t rp = 0; rp < play_mult; ++rp) {
+                defect_e_gain += cur_e;
+                cur_e = std::min<int32_t>(99, cur_e * 2);
+            }
+        }
+        if (m.type == CT_POWER) {
+            defect_e_gain += static_cast<int32_t>(p.powers.get(PowerId::SUBROUTINE_POWER)) * play_mult;
+        }
+        defect_ev_prev = compute_defect_channel_evokes(s, c, m, upg, rlo, play_mult);
+        auto add_evoke_blk_e = [&](const OrbSlot& o, int32_t times) {
+            if (o.type == ORB_FROST) blk_gain += modify_orb_value(s, 5, ORB_FROST) * times;
+            else if (o.type == ORB_PLASMA) defect_e_gain += 2 * times;
+        };
+        if (p.orb_count > 0) {
+            if (c.id == CardId::DUALCAST) {
+                const int32_t n_ev = std::min<int32_t>(play_mult, static_cast<int32_t>(p.orb_count));
+                for (int32_t k = 0; k < n_ev; ++k) add_evoke_blk_e(p.orbs[k], 2);
+            } else if (c.id == CardId::QUADCAST) {
+                const int32_t n_ev = std::min<int32_t>(play_mult, static_cast<int32_t>(p.orb_count));
+                for (int32_t k = 0; k < n_ev; ++k) add_evoke_blk_e(p.orbs[k], 4);
+            } else if (c.id == CardId::MULTI_CAST) {
+                const int32_t x_ev = std::max<int32_t>(0, static_cast<int32_t>(p.energy)) + ((rlo & RF_CHEMICAL_X) ? 2 : 0) + (upg ? 1 : 0);
+                if (x_ev > 0) {
+                    const int32_t n_ev = std::min<int32_t>(play_mult, static_cast<int32_t>(p.orb_count));
+                    for (int32_t k = 0; k < n_ev; ++k) add_evoke_blk_e(p.orbs[k], x_ev);
+                }
+            } else if (c.id == CardId::SHATTER) {
+                for (int oi = 0; oi < p.orb_count && oi < MAX_ORBS; ++oi) add_evoke_blk_e(p.orbs[oi], 2);
+            }
+        }
+        for (int ei = 0; ei < defect_ev_prev.count; ++ei) {
+            add_evoke_blk_e(defect_ev_prev.evoked[ei], 1);
+        }
+        out.eff_blk = blk_gain;
+    }
     int32_t e_gain = card_energy_gain_1ply(c, upg) + (nunchaku_now ? 1 : 0) +
                      (((p.necro_relic_mask & NRF_IVORY_TILE) && paid >= 3) ? 1 : 0) +
-                     regent_orbit_gain;
+                     regent_orbit_gain + defect_e_gain;
     out.net_energy = e_gain - paid;
 
     // Exact per-enemy damage calculation (with target's Vulnerable/Slow/Soar/Flutter/Intangible/Block + atk relics + Bully!)
@@ -270,7 +422,9 @@ inline CardConseq1Ply compute_card_conseq_1ply(
     const bool has_inky = (c.enchant_id == static_cast<uint8_t>(EnchantId::INKY));
     const bool applies_weak = has_inky || ((c.id == CardId::MALAISE)
         ? (malaise_amt > 0)
-        : ((c.id == CardId::HOBBLING_SHOT) ? (p.arrow_slots_avail > 0) : card_applies_weak_1ply(c.id, c)));
+        : ((c.id == CardId::HOBBLING_SHOT) ? (p.arrow_slots_avail > 0)
+           : ((c.id == CardId::GO_FOR_THE_EYES) ? (target_idx >= 0 && target_idx < MAX_ENEMIES && enemy_incoming[target_idx] > 0)
+              : card_applies_weak_1ply(c.id, c))));
     const bool applies_vuln = (c.id == CardId::HOBBLING_SHOT)
         ? (p.arrow_slots_avail > 0)
         : card_applies_vuln_1ply(c.id);
@@ -788,6 +942,134 @@ inline CardConseq1Ply compute_card_conseq_1ply(
             }
         }
     }
+    if (p.character == CHAR_DEFECT && alive_count > 0) {
+        if (c.id == CardId::SUNDER && out.kills_target >= 1.0f) {
+            out.net_energy += 3;
+        }
+        // 1-ply Orb Evoke / TeslaCoil damage preview (Dark deterministic lowest-HP, Glass AoE, Lightning expected + Thunder)
+        auto apply_orb_dmg_1ply = [&](const OrbSlot& o, int32_t times, bool is_evoke, int explicit_ti) {
+            if (times <= 0) return;
+            int32_t tot_ehp = 0;
+            for (int ei = 0; ei < s.num_enemies && ei < MAX_ENEMIES; ++ei) {
+                if (s.enemies[ei].alive && !(s.enemies[ei].flags & EF_REVIVING)) tot_ehp += s.enemies[ei].hp;
+            }
+            if (o.type == ORB_DARK && is_evoke && o.charge > 0) {
+                for (int t = 0; t < times; ++t) {
+                    int low = -1;
+                    int32_t low_hp = 0x7FFFFFFF;
+                    for (int ei = 0; ei < s.num_enemies && ei < MAX_ENEMIES; ++ei) {
+                        const EnemyState& e = s.enemies[ei];
+                        if (e.alive && !(e.flags & EF_REVIVING) && !e_dead[ei] && e_rem_hp[ei] < low_hp) {
+                            low_hp = e_rem_hp[ei];
+                            low = ei;
+                        }
+                    }
+                    if (low < 0) break;
+                    const int32_t d = (s.enemies[low].powers.get(PowerId::INTANGIBLE_POWER) > 0) ? 1 : static_cast<int32_t>(o.charge);
+                    const int32_t hd = std::max<int32_t>(0, d - e_rem_blk[low]);
+                    out.total_dmg += d;
+                    out.hp_dmg += hd;
+                    const bool k = !(s.enemies[low].flags & EF_ABOUT_TO_BLOW) && (hd >= e_rem_hp[low]);
+                    apply_rem_dmg(low, d, hd, k);
+                    if (k) { killed_cnt++; inc_saved_from_enemies += enemy_incoming[low]; }
+                }
+            } else if (o.type == ORB_GLASS) {
+                const int32_t base_v = modify_orb_value(s, static_cast<int32_t>(o.charge), ORB_GLASS);
+                const int32_t dmg_each = is_evoke ? (base_v * 2) : base_v;
+                if (dmg_each > 0) {
+                    for (int ei = 0; ei < s.num_enemies && ei < MAX_ENEMIES; ++ei) {
+                        const EnemyState& e = s.enemies[ei];
+                        if (!e.alive || (e.flags & EF_REVIVING) || e_dead[ei]) continue;
+                        const int32_t d = ((e.powers.get(PowerId::INTANGIBLE_POWER) > 0) ? 1 : dmg_each) * times;
+                        const int32_t hd = std::max<int32_t>(0, d - e_rem_blk[ei]);
+                        out.total_dmg += d;
+                        out.hp_dmg += hd;
+                        const bool k = !(e.flags & EF_ABOUT_TO_BLOW) && (hd >= e_rem_hp[ei]);
+                        apply_rem_dmg(ei, d, hd, k);
+                        if (k) { killed_cnt++; inc_saved_from_enemies += enemy_incoming[ei]; }
+                    }
+                }
+            } else if (o.type == ORB_LIGHTNING) {
+                const int32_t base_v = modify_orb_value(s, is_evoke ? 8 : 3, ORB_LIGHTNING);
+                const int32_t th_v = is_evoke ? static_cast<int32_t>(p.powers.get(PowerId::THUNDER_POWER)) : 0;
+                const int32_t per_hit = base_v + th_v;
+                if (per_hit > 0) {
+                    int single_ei = explicit_ti;
+                    if (single_ei < 0) {
+                        int rem_alive = 0, last_ei = -1;
+                        for (int ei = 0; ei < s.num_enemies && ei < MAX_ENEMIES; ++ei) {
+                            if (s.enemies[ei].alive && !(s.enemies[ei].flags & EF_REVIVING) && !e_dead[ei]) {
+                                rem_alive++; last_ei = ei;
+                            }
+                        }
+                        if (rem_alive == 1) single_ei = last_ei;
+                    }
+                    if (single_ei >= 0 && single_ei < MAX_ENEMIES && !e_dead[single_ei] && s.enemies[single_ei].alive) {
+                        const int32_t d = ((s.enemies[single_ei].powers.get(PowerId::INTANGIBLE_POWER) > 0) ? 1 : per_hit) * times;
+                        const int32_t hd = std::max<int32_t>(0, d - e_rem_blk[single_ei]);
+                        out.total_dmg += d;
+                        out.hp_dmg += hd;
+                        const bool k = !(s.enemies[single_ei].flags & EF_ABOUT_TO_BLOW) && (hd >= e_rem_hp[single_ei]);
+                        apply_rem_dmg(single_ei, d, hd, k);
+                        if (k) { killed_cnt++; inc_saved_from_enemies += enemy_incoming[single_ei]; }
+                    } else {
+                        out.total_dmg += per_hit * times;
+                        out.hp_dmg += per_hit * times;
+                    }
+                }
+            }
+            if (target_idx >= 0 && target_idx < MAX_ENEMIES && e_dead[target_idx]) out.kills_target = 1.0f;
+            else out.kills_target = std::max(out.kills_target, static_cast<float>(killed_cnt) / static_cast<float>(alive_count));
+            if (tot_ehp > 0) out.hp_frac_removed = std::min(1.0f, std::max(out.hp_frac_removed, static_cast<float>(out.hp_dmg) / static_cast<float>(tot_ehp)));
+        };
+        const int32_t play_mult = std::max<int32_t>(1, ench_play_mult);
+        if (p.orb_count > 0) {
+            if (c.id == CardId::DUALCAST) {
+                const int32_t n_ev = std::min<int32_t>(play_mult, static_cast<int32_t>(p.orb_count));
+                for (int32_t k = 0; k < n_ev; ++k) apply_orb_dmg_1ply(p.orbs[k], 2, true, -1);
+            } else if (c.id == CardId::QUADCAST) {
+                const int32_t n_ev = std::min<int32_t>(play_mult, static_cast<int32_t>(p.orb_count));
+                for (int32_t k = 0; k < n_ev; ++k) apply_orb_dmg_1ply(p.orbs[k], 4, true, -1);
+            } else if (c.id == CardId::MULTI_CAST) {
+                const int32_t x_ev = std::max<int32_t>(0, static_cast<int32_t>(p.energy)) + ((rlo & RF_CHEMICAL_X) ? 2 : 0) + (upg ? 1 : 0);
+                const int32_t n_ev = std::min<int32_t>(play_mult, static_cast<int32_t>(p.orb_count));
+                for (int32_t k = 0; k < n_ev; ++k) apply_orb_dmg_1ply(p.orbs[k], x_ev, true, -1);
+            } else if (c.id == CardId::SHATTER) {
+                for (int oi = 0; oi < p.orb_count && oi < MAX_ORBS; ++oi) apply_orb_dmg_1ply(p.orbs[oi], 2, true, -1);
+            } else if (c.id == CardId::TESLA_COIL) {
+                const int32_t trigs = (upg ? 2 : 1) * play_mult;
+                for (int oi = 0; oi < p.orb_count && oi < MAX_ORBS; ++oi) {
+                    if (p.orbs[oi].type == ORB_LIGHTNING) apply_orb_dmg_1ply(p.orbs[oi], trigs, false, target_idx);
+                }
+            }
+        }
+        // Overflow & self-evoke damage from Channel cards + StormPower!
+        for (int evi = 0; evi < defect_ev_prev.count; ++evi) {
+            apply_orb_dmg_1ply(defect_ev_prev.evoked[evi], 1, true, -1);
+        }
+        // Metronome 7th-orb 30 unpowered AoE damage trigger!
+        if ((p.defect_relic_mask & DRF_METRONOME) && p.metronome_orbs_channeled < 7 &&
+            static_cast<int32_t>(p.metronome_orbs_channeled) + defect_ev_prev.total_channeled >= 7) {
+            int32_t tot_ehp = 0;
+            for (int ei = 0; ei < s.num_enemies && ei < MAX_ENEMIES; ++ei) {
+                if (s.enemies[ei].alive && !(s.enemies[ei].flags & EF_REVIVING)) tot_ehp += s.enemies[ei].hp;
+            }
+            for (int ei = 0; ei < s.num_enemies && ei < MAX_ENEMIES; ++ei) {
+                const EnemyState& e = s.enemies[ei];
+                if (!e.alive || (e.flags & EF_REVIVING) || e_dead[ei]) continue;
+                const int32_t d = (e.powers.get(PowerId::INTANGIBLE_POWER) > 0) ? 1 : 30;
+                const int32_t hd = std::max<int32_t>(0, d - e_rem_blk[ei]);
+                out.total_dmg += d;
+                out.hp_dmg += hd;
+                const bool k = !(e.flags & EF_ABOUT_TO_BLOW) && (hd >= e_rem_hp[ei]);
+                apply_rem_dmg(ei, d, hd, k);
+                if (k) { killed_cnt++; inc_saved_from_enemies += enemy_incoming[ei]; }
+            }
+            if (target_idx >= 0 && target_idx < MAX_ENEMIES && e_dead[target_idx]) out.kills_target = 1.0f;
+            else out.kills_target = std::max(out.kills_target, static_cast<float>(killed_cnt) / static_cast<float>(alive_count));
+            if (tot_ehp > 0) out.hp_frac_removed = std::min(1.0f, std::max(out.hp_frac_removed, static_cast<float>(out.hp_dmg) / static_cast<float>(tot_ehp)));
+        }
+    }
 
     out.kills_all = (alive_count > 0 && killed_cnt >= alive_count) ? 1.0f : 0.0f;
 
@@ -905,6 +1187,12 @@ inline void encode_raw_active_obs(
         for (int b = 0; b < 9; ++b) {
             if (rrm & (1u << b)) relic_bits[kRegentRelicBitSlots[b]] = 1.0f;
         }
+    } else if (r.character == CHAR_DEFECT && r.defect_relic_mask != 0) {
+        static constexpr int kDefectRelicBitSlots[9] = {12, 13, 23, 24, 25, 26, 27, 28, 189};
+        const uint16_t drm = r.defect_relic_mask;
+        for (int b = 0; b < 9; ++b) {
+            if (drm & (1u << b)) relic_bits[kDefectRelicBitSlots[b]] = 1.0f;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1001,6 +1289,8 @@ inline void encode_raw_active_obs(
         globals[79] = 2.0f; // Character=Necrobinder indicator (2.0f in macro and combat)
     } else if (r.character == CHAR_REGENT) {
         globals[79] = -2.0f; // Character=Regent indicator (-2.0f in macro and combat)
+    } else if (r.character == CHAR_DEFECT) {
+        globals[79] = 3.0f; // Character=Defect indicator (+3.0f in macro and combat)
     }
 
     // -------------------------------------------------------------------------
@@ -1357,6 +1647,91 @@ inline void encode_raw_active_obs(
             // Only globals[116..117] are free combat-only slots (p_orbit & p_pillar are already in p_pwr_ids/p_pwr_amts!).
             globals[116] = static_cast<float>(p_sealed_throne) / 3.0f;
             globals[117] = static_cast<float>(max_orbit_spent) / 4.0f;
+        } else if (r.character == CHAR_DEFECT) {
+            // Preserve globals[87] (PLATING_POWER), globals[91] (NO_DRAW_POWER), globals[98..103] (BUFFER..VIGOR),
+            // and globals[104..115] (populated by sum_pile(draw/discard) below) strictly untouched!
+            const int32_t p_focus = static_cast<int32_t>(p.powers.get(PowerId::FOCUS_POWER));
+            const int32_t p_loop = static_cast<int32_t>(p.powers.get(PowerId::LOOP_POWER));
+            const int32_t p_echo = static_cast<int32_t>(p.powers.get(PowerId::ECHO_FORM_POWER));
+            const int32_t p_biased = static_cast<int32_t>(p.powers.get(PowerId::BIASED_COGNITION_POWER));
+            const int32_t p_free_pwr = static_cast<int32_t>(p.powers.get(PowerId::FREE_POWER_POWER));
+            const int32_t p_feral = static_cast<int32_t>(p.powers.get(PowerId::FERAL_POWER));
+            const int32_t p_hailstorm = static_cast<int32_t>(p.powers.get(PowerId::HAILSTORM_POWER));
+            const bool has_cables = (p.defect_relic_mask & DRF_GOLD_PLATED_CABLES) != 0;
+            int32_t eot_frost_blk = 0, eot_orb_dmg = 0, max_dark_chg = 0, plasma_cnt = 0;
+            bool has_frost = false;
+            for (int oi = 0; oi < p.orb_count && oi < MAX_ORBS; ++oi) {
+                const OrbSlot& o = p.orbs[oi];
+                const int32_t mult = (oi == 0 && has_cables) ? 2 : 1;
+                if (o.type == ORB_FROST) {
+                    has_frost = true;
+                    eot_frost_blk += modify_orb_value(s, 2, ORB_FROST) * mult;
+                } else if (o.type == ORB_LIGHTNING) {
+                    eot_orb_dmg += modify_orb_value(s, 3, ORB_LIGHTNING) * mult;
+                } else if (o.type == ORB_DARK) {
+                    max_dark_chg = std::max<int32_t>(max_dark_chg, static_cast<int32_t>(o.charge));
+                } else if (o.type == ORB_PLASMA) {
+                    plasma_cnt++;
+                } else if (o.type == ORB_GLASS) {
+                    eot_orb_dmg += modify_orb_value(s, static_cast<int32_t>(o.charge), ORB_GLASS) * mult;
+                }
+            }
+            if (has_frost && p_hailstorm > 0) eot_orb_dmg += p_hailstorm;
+            // ConsumingShadowPower (AfterSideTurnEnd): EvokeLast Amt times AFTER BeforeSideTurnEnd passives!
+            const int32_t p_csh = static_cast<int32_t>(p.powers.get(PowerId::CONSUMING_SHADOW_POWER));
+            if (p_csh > 0 && p.orb_count > 0) {
+                const int32_t p_th = static_cast<int32_t>(p.powers.get(PowerId::THUNDER_POWER));
+                const int32_t n_ev_back = std::min<int32_t>(p_csh, static_cast<int32_t>(p.orb_count));
+                for (int k = 0; k < n_ev_back; ++k) {
+                    const int oi = static_cast<int>(p.orb_count) - 1 - k;
+                    const OrbSlot& bo = p.orbs[oi];
+                    const int32_t mult = (oi == 0 && has_cables) ? 2 : 1;
+                    if (bo.type == ORB_FROST) {
+                        eot_frost_blk += modify_orb_value(s, 5, ORB_FROST);
+                    } else if (bo.type == ORB_LIGHTNING) {
+                        eot_orb_dmg += modify_orb_value(s, 8, ORB_LIGHTNING) + p_th;
+                    } else if (bo.type == ORB_DARK) {
+                        eot_orb_dmg += static_cast<int32_t>(bo.charge) + modify_orb_value(s, 6, ORB_DARK) * mult;
+                    } else if (bo.type == ORB_GLASS) {
+                        const int32_t rem_chg = std::max<int32_t>(0, static_cast<int32_t>(bo.charge) - mult);
+                        if (rem_chg > 0) eot_orb_dmg += modify_orb_value(s, rem_chg, ORB_GLASS) * 2;
+                    }
+                }
+            }
+            int32_t front_evoke = 0;
+            if (p.orb_count > 0) {
+                const OrbSlot& fo = p.orbs[0];
+                if (fo.type == ORB_LIGHTNING) front_evoke = modify_orb_value(s, 8, ORB_LIGHTNING);
+                else if (fo.type == ORB_FROST) front_evoke = modify_orb_value(s, 5, ORB_FROST);
+                else if (fo.type == ORB_DARK) front_evoke = static_cast<int32_t>(fo.charge);
+                else if (fo.type == ORB_PLASMA) front_evoke = 2;
+                else if (fo.type == ORB_GLASS) front_evoke = modify_orb_value(s, static_cast<int32_t>(fo.charge), ORB_GLASS) * 2;
+            }
+            globals[79]  = 3.0f;
+            globals[80]  = static_cast<float>(p_focus) / 10.0f;
+            globals[81]  = static_cast<float>(p.orb_slot_count) / 10.0f;
+            globals[82]  = static_cast<float>(p.orb_count) / 10.0f;
+            globals[83]  = static_cast<float>(count_distinct_orb_types(p)) / 5.0f;
+            globals[84]  = static_cast<float>(front_evoke) / 30.0f;
+            globals[85]  = static_cast<float>(eot_frost_blk) / 30.0f;
+            globals[86]  = static_cast<float>(eot_orb_dmg) / 30.0f;
+            globals[88]  = static_cast<float>(max_dark_chg) / 50.0f;
+            globals[89]  = static_cast<float>(plasma_cnt) / 5.0f;
+            globals[90]  = (p_echo > 0)
+                ? (static_cast<float>(std::max<int32_t>(0, p_echo - static_cast<int32_t>(p.first_in_series_plays_turn))) / 3.0f)
+                : 0.0f;
+            globals[92]  = static_cast<float>(p_loop) / 5.0f;
+            globals[93]  = static_cast<float>(p_biased) / 5.0f;
+            globals[94]  = (p.defect_relic_mask & DRF_METRONOME)
+                ? (static_cast<float>(std::min<int32_t>(7, static_cast<int32_t>(p.metronome_orbs_channeled))) / 7.0f)
+                : 0.0f;
+            globals[95]  = (p.defect_turn_flags & DTF_EMOTION_CHIP_RDY) ? 1.0f : 0.0f;
+            globals[96]  = static_cast<float>(p_free_pwr) / 3.0f;
+            globals[97]  = (p_feral > 0)
+                ? (static_cast<float>(std::max<int32_t>(0, p_feral - static_cast<int32_t>(p.feral_zero_atks_turn))) / 3.0f)
+                : 0.0f;
+            globals[116] = static_cast<float>(p.energy_spent_turn) / 10.0f;
+            globals[117] = static_cast<float>(p.lightning_channeled_combat) / 10.0f;
         }
 
         // Emit Hand Card tokens (up to 10, individually — preserving dynamic per-card costs/afflictions/enchants!)
@@ -1438,6 +1813,7 @@ inline void encode_raw_active_obs(
             else if (c.id == CardId::BONE_SHARDS && !p.osty_alive) base_blk = 0;
             else if (c.id == CardId::SACRIFICE) base_blk = p.osty_alive ? static_cast<int16_t>(std::min<int32_t>(30000, static_cast<int32_t>(p.osty_max_hp) * 3)) : 0;
             else if (c.id == CardId::SOVEREIGN_BLADE && p_parry > 0) base_blk = p_parry;
+            else if (c.id == CardId::GENETIC_ALGORITHM) base_blk = static_cast<int16_t>(std::min<int32_t>(30000, static_cast<int32_t>(base_blk) + static_cast<int32_t>(c.misc)));
 
             const bool h_is_osty = (m.type == CT_ATTACK) && is_osty_attack_card(c.id);
             const bool h_is_leth = (m.type == CT_ATTACK) && (p.attacks_started_turn == 0) && (p_lethality > 0);
@@ -1489,7 +1865,24 @@ inline void encode_raw_active_obs(
             else if (c.id == CardId::PULL_FROM_BELOW) est_hits = static_cast<int32_t>(p.ethereal_played_combat);
             else if (c.id == CardId::TWIN_STRIKE || c.id == CardId::FIGHT_ME || c.id == CardId::THRASH ||
                      c.id == CardId::MAUL || c.id == CardId::RIP_AND_TEAR || c.id == CardId::DAGGER_SPRAY ||
-                     c.id == CardId::TWIN_SHOT || c.id == CardId::WAH_KI) est_hits = 2;
+                     c.id == CardId::TWIN_SHOT || c.id == CardId::WAH_KI ||
+                     c.id == CardId::REFRACT || c.id == CardId::UPROAR) est_hits = 2;
+            else if (c.id == CardId::GUNK_UP) est_hits = 3;
+            else if (c.id == CardId::BARRAGE) est_hits = static_cast<int32_t>(p.orb_count);
+            else if (c.id == CardId::HELIX_DRILL) est_hits = static_cast<int32_t>(p.energy_spent_turn);
+            else if (c.id == CardId::FLAK_CANNON) {
+                auto cnt_st = [](const auto& pile) noexcept -> int32_t {
+                    int32_t n = 0;
+                    for (int kk = 0; kk < pile.count; ++kk) {
+                        const CardInstance& sc = pile.cards[kk];
+                        if (sc.id == CardId::DOWSING || sc.id == CardId::SPOILS_MAP ||
+                            sc.id == CardId::BYRDONIS_EGG || sc.id == CardId::LANTERN_KEY) continue;
+                        if (get_effective_card_type(sc, get_card_meta(sc.id)) == CT_STATUS) n++;
+                    }
+                    return n;
+                };
+                est_hits = cnt_st(p.hand) + cnt_st(p.draw) + cnt_st(p.discard);
+            }
             else if (c.id == CardId::MELODIC_SHOT || c.id == CardId::RHYTHM_STRIKE) est_hits = 1 + melodies_this_turn(p);
             else if (c.id == CardId::WAH_BLAST) est_hits = (p.cho_started_turn > 0 || p.ki_started_turn > 0) ? 2 : 1;
             else if (c.id == CardId::RICOCHET) est_hits = magic;
@@ -1521,6 +1914,15 @@ inline void encode_raw_active_obs(
             }
             if (p.soldiers_stew_stacks > 0 && is_strike_card(c.id)) {
                 ench_play_mult += static_cast<int32_t>(p.soldiers_stew_stacks);
+            }
+            if (r.character == CHAR_DEFECT) {
+                int16_t p_ef = p.powers.get(PowerId::ECHO_FORM_POWER);
+                if (p_ef > 0 && static_cast<int>(p.first_in_series_plays_turn) < static_cast<int>(p_ef)) {
+                    ench_play_mult += 1;
+                }
+                if (m.type == CT_POWER && p.powers.get(PowerId::SIGNAL_BOOST_POWER) > 0) {
+                    ench_play_mult += 1;
+                }
             }
             hand_play_mult[i] = ench_play_mult;
             const int32_t eff_plays = h_is_shoot
@@ -1607,7 +2009,11 @@ inline void encode_raw_active_obs(
                 f[3]  = static_cast<float>(cost) / 5.0f;
                 f[4]  = static_cast<float>(eff_dmg) / 30.0f;
                 f[5]  = static_cast<float>(eff_blk) / 30.0f;
-                f[6]  = static_cast<float>((c.id == CardId::SHOW_OFF) ? (5 + c.misc) : magic) / 10.0f;
+                const int32_t eff_magic = (c.id == CardId::SHOW_OFF) ? (5 + c.misc)
+                    : (c.id == CardId::VOLTAIC) ? static_cast<int32_t>(p.lightning_channeled_combat)
+                    : (c.id == CardId::COMPILE_DRIVER) ? static_cast<int32_t>(count_distinct_orb_types(p))
+                    : magic;
+                f[6]  = static_cast<float>(eff_magic) / 10.0f;
                 f[7]  = (m.type == CT_ATTACK) ? 1.0f : 0.0f;
                 f[8]  = (m.type == CT_SKILL)  ? 1.0f : 0.0f;
                 f[9]  = (m.type == CT_POWER)  ? 1.0f : 0.0f;
@@ -1615,11 +2021,11 @@ inline void encode_raw_active_obs(
                 f[11] = (m.target == TT_ANY_ENEMY) ? 1.0f : 0.0f;
                 f[12] = (m.target == TT_ALL_ENEMY) ? 1.0f : 0.0f;
                 f[13] = will_exh ? 1.0f : 0.0f;
-                f[14] = (r.character == CHAR_NECROBINDER || r.character == CHAR_REGENT)
+                f[14] = (r.character == CHAR_NECROBINDER || r.character == CHAR_REGENT || r.character == CHAR_DEFECT)
                     ? (is_card_ethereal(c, m) ? 1.0f : 0.0f)
                     : ((((m.meta_flags & CMF_ETHEREAL) && !(upg && (m.meta_flags & CMF_UPG_NO_ETHEREAL))) || (c.flags & CF_ETHEREAL)) ? 1.0f : 0.0f);
                 f[15] = ((m.meta_flags & CMF_RETAIN) || (c.flags & CF_RETAIN) ||
-                         ((r.character == CHAR_SILENT || r.character == CHAR_NECROBINDER || r.character == CHAR_REGENT) && (upg && (m.meta_flags & CMF_UPG_RETAIN))) ||
+                         ((r.character == CHAR_SILENT || r.character == CHAR_NECROBINDER || r.character == CHAR_REGENT || r.character == CHAR_DEFECT) && (upg && (m.meta_flags & CMF_UPG_RETAIN))) ||
                          (r.character == CHAR_SILENT && is_shiv_card(c.id) && p_phantom > 0))
                     ? 1.0f : 0.0f;
                 f[16] = static_cast<float>(c.enchant_id) / 22.0f;
@@ -1732,6 +2138,8 @@ inline void encode_raw_active_obs(
                                 cf[4] = (s.choice.pending_str > 0) ? 1.0f : 0.0f; // 1.0 = upgraded TheShot+
                             } else if (r.character == CHAR_REGENT && (mode == CHOICE_BEGONE || mode == CHOICE_GUARDS)) {
                                 cf[4] = (s.choice.pending_str > 0) ? 1.0f : 0.0f; // 1.0 = upgraded Minion token
+                            } else if (r.character == CHAR_DEFECT && mode == CHOICE_SCAVENGE) {
+                                cf[4] = static_cast<float>(s.choice.pending_str) / 5.0f; // EnergyNextTurn gained (2/3)
                             }
                         }
                     }
@@ -1793,7 +2201,7 @@ inline void encode_raw_active_obs(
                             ccost = get_card_cost_fast(s, tmp_c, dcm, get_effective_card_type(tmp_c, dcm), has_corrupt_b, has_free_atk_b, dampened_b, p_tangled, has_free_skl_b);
                         }
                     } else if (mode == CHOICE_HEADBUTT_DISCARD || mode == CHOICE_LIQUID_MEMORIES ||
-                               mode == CHOICE_GRAVEBLAST || mode == CHOICE_DREDGE) {
+                               mode == CHOICE_GRAVEBLAST || mode == CHOICE_DREDGE || mode == CHOICE_HOLOGRAM) {
                         uint8_t dslot = s.choice.candidates[k];
                         if (dslot < p.discard.count) {
                             const auto& dc = p.discard.cards[dslot];
@@ -1851,7 +2259,7 @@ inline void encode_raw_active_obs(
                         : ((upg ? cm.upg_dmg : cm.base_dmg) + ((eff_ct == CT_ATTACK && cid != CardId::MAD_SCIENCE) ? cmisc : 0));
                     int32_t cblk = (cid == CardId::MAD_SCIENCE && (cmisc & 0x4000))
                         ? ((eff_ct == CT_SKILL) ? (cmisc & 0xFF) : 0)
-                        : (upg ? cm.upg_blk : cm.base_blk);
+                        : ((upg ? cm.upg_blk : cm.base_blk) + ((cid == CardId::GENETIC_ALGORITHM) ? cmisc : 0));
                     int16_t oseq = 0;
                     float* f = push_token(TOK_OFFER, ent_card(cid), &oseq);
                     if (n_seen < MAX_CHOICE_CANDS) {
@@ -1909,11 +2317,30 @@ inline void encode_raw_active_obs(
                 if (cf) {
                     int32_t ori_blk = (((rlo & RF_ORICHALCUM) && p.block == 0) ? 6 : 0)
                                     + (((p.event_relic_mask & ERF_FAKE_ORICHALCUM) && p.block == 0) ? 3 : 0);
-                    int32_t rem_blk_eot = std::max<int32_t>(0, static_cast<int32_t>(p.block) + ori_blk - non_atk_eot);
+                    int32_t defect_eot_frost = 0;
+                    if (r.character == CHAR_DEFECT && p.orb_count > 0) {
+                        const bool has_cables = (p.defect_relic_mask & DRF_GOLD_PLATED_CABLES) != 0;
+                        for (int oi = 0; oi < p.orb_count && oi < MAX_ORBS; ++oi) {
+                            if (p.orbs[oi].type == ORB_FROST) {
+                                defect_eot_frost += modify_orb_value(s, 2, ORB_FROST) * ((oi == 0 && has_cables) ? 2 : 1);
+                            }
+                        }
+                        const int32_t p_csh = static_cast<int32_t>(p.powers.get(PowerId::CONSUMING_SHADOW_POWER));
+                        if (p_csh > 0) {
+                            const int32_t n_ev_back = std::min<int32_t>(p_csh, static_cast<int32_t>(p.orb_count));
+                            for (int k = 0; k < n_ev_back; ++k) {
+                                const int oi = static_cast<int>(p.orb_count) - 1 - k;
+                                if (p.orbs[oi].type == ORB_FROST) {
+                                    defect_eot_frost += modify_orb_value(s, 5, ORB_FROST);
+                                }
+                            }
+                        }
+                    }
+                    int32_t rem_blk_eot = std::max<int32_t>(0, static_cast<int32_t>(p.block) + ori_blk + defect_eot_frost - non_atk_eot);
                     int32_t eot_osty = (r.character == CHAR_NECROBINDER && p.osty_alive)
                         ? std::min<int32_t>(p.osty_hp, std::max<int32_t>(0, sum_enemy_incoming - rem_blk_eot))
                         : 0;
-                    int32_t eot_unblk = std::max<int32_t>(0, total_incoming - (static_cast<int32_t>(p.block) + ori_blk) - eot_osty);
+                    int32_t eot_unblk = std::max<int32_t>(0, total_incoming - (static_cast<int32_t>(p.block) + ori_blk + defect_eot_frost) - eot_osty);
                     cf[4]  = -static_cast<float>(eot_unblk) / 30.0f;
                     cf[5]  = static_cast<float>(p.energy) / 5.0f;
                     cf[8]  = ((rlo & RF_ART_OF_WAR) && p.attacks_played_turn == 0) ? 1.0f : 0.0f;
@@ -2141,6 +2568,21 @@ inline void encode_raw_active_obs(
                     f[3]  = static_cast<float>(oi) / static_cast<float>(std::max<int>(1, p.orb_slot_count));
                     f[6]  = 0.0f;
                     f[14] = 1.0f;
+                    if (r.character == CHAR_DEFECT) {
+                        int32_t pv = 0, ev = 0;
+                        if (orb.type == ORB_LIGHTNING) { pv = modify_orb_value(s, 3, ORB_LIGHTNING); ev = modify_orb_value(s, 8, ORB_LIGHTNING); }
+                        else if (orb.type == ORB_FROST) { pv = modify_orb_value(s, 2, ORB_FROST); ev = modify_orb_value(s, 5, ORB_FROST); }
+                        else if (orb.type == ORB_DARK) { pv = modify_orb_value(s, 6, ORB_DARK); ev = static_cast<int32_t>(orb.charge); }
+                        else if (orb.type == ORB_PLASMA) { pv = 1; ev = 2; }
+                        else if (orb.type == ORB_GLASS) { pv = modify_orb_value(s, static_cast<int32_t>(orb.charge), ORB_GLASS); ev = pv * 2; }
+                        f[4]  = static_cast<float>(pv) / 20.0f;
+                        f[5]  = static_cast<float>(ev) / 30.0f;
+                        if (orb.type >= 1 && orb.type <= 5) f[6 + orb.type] = 1.0f; // f[7..11] one-hot OrbType
+                        f[12] = (oi == 0) ? 1.0f : 0.0f;
+                        f[15] = (p.orb_count >= p.orb_slot_count) ? 1.0f : 0.0f;
+                        f[16] = static_cast<float>(p.orb_slot_count) / 10.0f;
+                        f[17] = (oi == p.orb_count - 1) ? 1.0f : 0.0f;
+                    }
                 }
             }
         }
@@ -2622,7 +3064,8 @@ inline void encode_raw_active_obs(
                         : (dg.upgraded ? cm.upg_dmg : cm.base_dmg);
                     const int32_t dblk = (dg.id == CardId::MAD_SCIENCE && (dmisc & 0x4000))
                         ? ((eff_ct == CT_SKILL) ? (dmisc & 0xFF) : 0)
-                        : (dg.upgraded ? cm.upg_blk : cm.base_blk);
+                        : ((dg.upgraded ? cm.upg_blk : cm.base_blk) +
+                           ((dg.id == CardId::GENETIC_ALGORITHM) ? std::max<int32_t>(0, static_cast<int32_t>(dmisc)) : 0));
                     int16_t dseq = 0;
                     float* f = push_token(TOK_DECK_SELECT, ent_card(dg.id), &dseq);
                     if (f) {
@@ -3052,6 +3495,8 @@ inline void encode_obs(
                     p_pwr_amts[pi] = (r.combat.player.fool_turn_flags & FTF_LULLABY_PROCCD) ? static_cast<int16_t>(-pm.slots[pi].amount) : pm.slots[pi].amount;
                 } else if (pm.slots[pi].id == PowerId::YAH_POWER) {
                     p_pwr_amts[pi] = (r.combat.player.fool_turn_flags & FTF_YAH_PROCCD) ? static_cast<int16_t>(-pm.slots[pi].amount) : pm.slots[pi].amount;
+                } else if (pm.slots[pi].id == PowerId::ITERATION_POWER) {
+                    p_pwr_amts[pi] = (r.combat.player.defect_turn_flags & DTF_STATUS_DRAWN_TURN) ? static_cast<int16_t>(-pm.slots[pi].amount) : pm.slots[pi].amount;
                 } else {
                     p_pwr_amts[pi] = pm.slots[pi].amount;
                 }

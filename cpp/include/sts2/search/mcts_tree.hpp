@@ -148,7 +148,7 @@ struct SearchEdgeV3 {
     float   hp_sum = 0.0f;       // Secondary predicted post-combat HP sum (aux_hp / realized hp_frac)
 };
 
-static constexpr int LOOP_NUM_CONSUMABLE_BUFFS = 17;
+static constexpr int LOOP_NUM_CONSUMABLE_BUFFS = 18;
 
 struct LoopSigV3 {
     uint64_t piles_hash = 0;
@@ -166,7 +166,12 @@ struct LoopSigV3 {
     uint8_t  arrow_slots_avail = 0;
     uint8_t  fool_turn_flags = 0;
     uint8_t  melody_mask = 0;
+    uint8_t  orb_slot_count = 0;
     uint8_t  orb_count = 0;
+    uint8_t  defect_turn_flags = 0;
+    uint8_t  metronome_orbs_channeled = 0;
+    uint8_t  first_in_series_plays_turn = 0;
+    uint8_t  feral_zero_atks_turn = 0;
     uint8_t  osty_alive = 0;
     uint8_t  osty_attacks_turn = 0;
     uint8_t  necro_turn_flags = 0;
@@ -186,6 +191,7 @@ struct LoopSigV3 {
     int16_t  hp = 0;
     int16_t  block = 0;
     int16_t  player_str = 0;
+    int16_t  player_focus = 0;
     int16_t  osty_hp = 0;
     int16_t  osty_max_hp = 0;
     int16_t  borrowed_time_pwr = 0;
@@ -244,6 +250,7 @@ inline void extract_consumable_loop_buffs(
             case PowerId::STRETCH_POWER:         out_buffs[14] = ps.amount; break;
             case PowerId::LETHALITY_POWER:       out_buffs[15] = ps.amount; break;
             case PowerId::VEILPIERCER_POWER:     out_buffs[16] = ps.amount; break;
+            case PowerId::SIGNAL_BOOST_POWER:    out_buffs[17] = ps.amount; break;
             default: break;
         }
     }
@@ -272,7 +279,12 @@ inline LoopSigV3 make_loop_sig(const RunState& r) noexcept {
             (p.wah_started_turn > 0 ? 1u : 0u) |
             (p.cho_started_turn > 0 ? 2u : 0u) |
             (p.ki_started_turn > 0 ? 4u : 0u));
+        sig.orb_slot_count = p.orb_slot_count;
         sig.orb_count = p.orb_count;
+        sig.defect_turn_flags = p.defect_turn_flags;
+        sig.metronome_orbs_channeled = p.metronome_orbs_channeled;
+        sig.first_in_series_plays_turn = p.first_in_series_plays_turn;
+        sig.feral_zero_atks_turn = p.feral_zero_atks_turn;
         for (int oi = 0; oi < MAX_ORBS; ++oi) {
             sig.orbs[oi] = (oi < p.orb_count) ? p.orbs[oi] : OrbSlot{};
         }
@@ -298,6 +310,7 @@ inline LoopSigV3 make_loop_sig(const RunState& r) noexcept {
         sig.hp = p.hp;
         sig.block = p.block;
         sig.player_str = p.powers.get(PowerId::STRENGTH_POWER);
+        sig.player_focus = p.powers.get(PowerId::FOCUS_POWER);
         extract_consumable_loop_buffs(p.powers, sig.consumable_buffs);
         sig.sum_enemy_hp = sum_alive_enemy_hp(cs);
         for (int i = 0; i < MAX_ENEMIES; ++i) {
@@ -328,11 +341,28 @@ inline bool is_verified_productive_loop(
     }
     if (cur.fool_turn_flags != prev.fool_turn_flags) return false;     // No 1-time Lullaby/Yah/ConductorsBaton triggers
     if (cur.melody_mask != prev.melody_mask) return false;             // No 1-time first-Wah/Cho/Ki triggers
+    if (cur.orb_slot_count < prev.orb_slot_count) return false;
     if (cur.orb_count != prev.orb_count) return false;                 // Evoked or shifted orb queue
     for (int oi = 0; oi < cur.orb_count && oi < MAX_ORBS; ++oi) {
         if (cur.orbs[oi].type != prev.orbs[oi].type ||
             cur.orbs[oi].charge < prev.orbs[oi].charge) return false;  // Orb type changed or Glass/Dark charge degraded
     }
+    if (cur.defect_turn_flags != prev.defect_turn_flags) return false; // No 1-time EmotionChip/Iteration transitions
+    if ((cur_cbt.player.defect_relic_mask & DRF_METRONOME) && prev.metronome_orbs_channeled < 7 && cur.metronome_orbs_channeled >= 7) return false;
+    if (cur.first_in_series_plays_turn != prev.first_in_series_plays_turn &&
+        cur_cbt.player.powers.get(PowerId::ECHO_FORM_POWER) > 0 &&
+        prev.first_in_series_plays_turn < cur_cbt.player.powers.get(PowerId::ECHO_FORM_POWER)) return false;
+    if (cur.feral_zero_atks_turn != prev.feral_zero_atks_turn &&
+        cur_cbt.player.powers.get(PowerId::FERAL_POWER) > 0 &&
+        prev.feral_zero_atks_turn < cur_cbt.player.powers.get(PowerId::FERAL_POWER)) return false;
+    // FTL draws only when cards_played_before < 3 (4 upgraded): reject false loop certification before threshold!
+    if (prev.cards_played_turn < 4) {
+        const auto& pl = cur_cbt.player;
+        for (int i = 0; i < pl.hand.count; ++i) if (pl.hand.cards[i].id == CardId::FTL) return false;
+        for (int i = 0; i < pl.draw.count; ++i) if (pl.draw.cards[i].id == CardId::FTL) return false;
+        for (int i = 0; i < pl.discard.count; ++i) if (pl.discard.cards[i].id == CardId::FTL) return false;
+    }
+    if (cur.player_focus < prev.player_focus) return false;
     if (cur.osty_alive != prev.osty_alive || cur.osty_hp < prev.osty_hp || cur.osty_max_hp < prev.osty_max_hp) return false;
     if (cur.osty_attacks_turn < prev.osty_attacks_turn) return false;
     if (cur.borrowed_time_pwr > prev.borrowed_time_pwr) return false; // Escalating BorrowedTime cost breaks loop!
@@ -490,6 +520,7 @@ struct WorldTreeV3 {
                pa.potions_used_combat == pb.potions_used_combat &&
                pa.hp == pb.hp && pa.max_hp == pb.max_hp &&
                pa.block == pb.block && pa.energy == pb.energy && pa.stars == pb.stars &&
+               pa.orb_count == pb.orb_count && pa.orb_slot_count == pb.orb_slot_count &&
                pa.hand.count == pb.hand.count &&
                pa.draw.count == pb.draw.count &&
                pa.discard.count == pb.discard.count &&
@@ -649,7 +680,7 @@ struct SearchVecEnvV3 {
     std::vector<FailedCombatSnapV3> failed_combats;
     uint8_t enable_fail_harvest = 0;
     uint8_t ascension = 10;
-    uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed(IC+Sil), 3=Fool, 4=MixedAll(4-char), 5=Necrobinder
+    uint8_t character_mode = 0; // 0=Ironclad, 1=Silent, 2=Mixed(IC+Sil), 3=Fool, 4=MixedAll(6-char), 5=Necrobinder, 6=Regent, 7=Defect
 
     // Search engine state
     SearchConfigV3 scfg;
@@ -996,7 +1027,8 @@ inline void build_turn_beam_for_env(
         if (probe.round_num != base_r.combat.round_num || probe.player.turn_num != base_r.combat.player.turn_num || (probe.end_turn_flags & 4u)) return; // Immediate end-turn card (e.g. VoidForm, incl. ExtraTurn) -> fallback to MCTS!
         if (probe.choice.mode != CHOICE_NONE) return;
         if (step_used_nondet_rng(base_r.combat, probe, alive_root)) return;
-        if (!draw_pile_untouched(base_r.combat.player.draw, probe.player.draw)) return;
+        if (base_r.combat.player.draw.count > 1 && probe.player.cards_drawn_combat != base_r.combat.player.cards_drawn_combat) return;
+        if (!draw_pile_untouched(base_r.combat.player.draw, probe.player.draw, hc.id == CardId::FLAK_CANNON)) return;
     }
     if (playable_hand_slots < 2) return;
 
@@ -1040,11 +1072,26 @@ inline void build_turn_beam_for_env(
         const int32_t regent_stack = (cs.player.character == CHAR_REGENT)
             ? (static_cast<int32_t>(cs.player.stars) * 4 + static_cast<int32_t>(std::min<uint16_t>(200, cs.player.forge_total_combat)) * 2)
             : 0;
+        int32_t defect_stack = 0;
+        if (cs.player.character == CHAR_DEFECT) {
+            const int32_t foc = static_cast<int32_t>(cs.player.powers.get(PowerId::FOCUS_POWER));
+            defect_stack += foc * 8 + static_cast<int32_t>(cs.player.orb_slot_count) * 4;
+            defect_stack += std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::ECHO_FORM_POWER))) * 20;
+            defect_stack += std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::BUFFER_POWER))) * 15;
+            for (int oi = 0; oi < cs.player.orb_count && oi < MAX_ORBS; ++oi) {
+                const OrbSlot& o = cs.player.orbs[oi];
+                if (o.type == ORB_FROST) defect_stack += std::max<int32_t>(0, 2 + foc) * 2;
+                else if (o.type == ORB_LIGHTNING) defect_stack += std::max<int32_t>(0, 3 + foc) * 2;
+                else if (o.type == ORB_DARK) defect_stack += std::max<int32_t>(0, static_cast<int32_t>(o.charge)) * 2;
+                else if (o.type == ORB_PLASMA) defect_stack += 12;
+                else if (o.type == ORB_GLASS) defect_stack += std::max<int32_t>(0, static_cast<int32_t>(o.charge) + foc) * 3;
+            }
+        }
         const int32_t fool_stack = std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::AIM_POWER))) * 2 +
                                    std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::STRETCH_POWER))) * 2 +
                                    std::max<int32_t>(0, static_cast<int32_t>(cs.player.powers.get(PowerId::EXTRA_TURN_POWER))) * 75 +
                                    (cs.player.osty_alive ? (static_cast<int32_t>(cs.player.osty_hp) * 2) : 0) +
-                                   regent_stack;
+                                   regent_stack + defect_stack;
         return edmg * 3 + static_cast<int32_t>(cs.player.block) * 2 + pw_gain * 18 + debuff_val + fool_stack - hpl * 5;
     };
 
@@ -1126,7 +1173,8 @@ inline void build_turn_beam_for_env(
                 if (nxt_r.combat.round_num != cs.round_num || nxt_r.combat.player.turn_num != cs.player.turn_num || (nxt_r.combat.end_turn_flags & 4u)) return; // Immediate end-turn card (VoidForm, incl. ExtraTurn) -> fallback to MCTS!
                 if (nxt_r.combat.choice.mode != CHOICE_NONE) return; // Non-det choice appeared mid-turn -> fallback to MCTS!
                 if (step_used_nondet_rng(cs, nxt_r.combat, alive_c)) return;
-                if (!draw_pile_untouched(cs.player.draw, nxt_r.combat.player.draw)) return;
+                if (cs.player.draw.count > 1 && nxt_r.combat.player.cards_drawn_combat != cs.player.cards_drawn_combat) return;
+                if (!draw_pile_untouched(cs.player.draw, nxt_r.combat.player.draw, cs.player.hand.cards[h].id == CardId::FLAK_CANNON)) return;
 
                 expanded_any = true;
                 const uint64_t hk = hash_combat_state_full(nxt_r);

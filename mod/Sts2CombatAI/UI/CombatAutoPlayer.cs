@@ -282,6 +282,7 @@ public sealed class CombatAutoPlayer
             "FOOL" => E2Ev3Loc.T("愚者", "Fool"),
             "NECROBINDER" => E2Ev3Loc.T("亡灵契约师", "Necrobinder"),
             "REGENT" => E2Ev3Loc.T("储君", "Regent"),
+            "DEFECT" => E2Ev3Loc.T("故障机器人", "Defect"),
             _ => E2Ev3Loc.T("静默猎手", "Silent"),
         };
         string ascTag = LoopAscension >= 0 ? $" A{LoopAscension}" : "";

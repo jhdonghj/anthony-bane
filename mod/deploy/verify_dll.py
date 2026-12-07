@@ -22,6 +22,7 @@ EXPECTED_ABIS = {
     "e2e_v3_live_fool_extra_size": 216,
     "e2e_v3_live_necro_extra_size": 540,
     "e2e_v3_live_regent_extra_size": 44,
+    "e2e_v3_live_defect_extra_size": 16,
 }
 
 REQUIRED_EXPORTS = [
@@ -43,6 +44,7 @@ REQUIRED_EXPORTS = [
     "e2e_v3_set_fool_extra",
     "e2e_v3_set_necro_extra",
     "e2e_v3_set_regent_extra",
+    "e2e_v3_set_defect_extra",
     "e2e_v2_get_deck_group",
     "e2e_v2_eval_run_state",
     "e2e_v2_combat_search_mcts",
@@ -75,7 +77,7 @@ def main() -> int:
         raise RuntimeError(f"Missing required exports in {dll_path}: {missing}")
     print(f"[OK] All {len(REQUIRED_EXPORTS)} required C API exports present.")
 
-    # 2. Verify all 9 ABI struct sizes
+    # 2. Verify all 10 ABI struct sizes
     for fn, exp in EXPECTED_ABIS.items():
         f = getattr(lib, fn)
         f.argtypes = []
@@ -83,7 +85,7 @@ def main() -> int:
         got = int(f())
         if got != exp:
             raise RuntimeError(f"ABI mismatch for {fn}(): expected {exp}, got {got}")
-    print("[OK] All 9 ABI struct sizes verified (2128/464/1640/92/132/552/216/540/44).")
+    print("[OK] All 10 ABI struct sizes verified (2128/464/1640/92/132/552/216/540/44/16).")
 
     # 3. Load STSN v25 checkpoint
     lib.e2e_v3_net_load.argtypes = [ctypes.c_char_p, ctypes.c_int32]
