@@ -48,7 +48,6 @@ public sealed class SceneHighlighter
 
     // Reflection caches verified against sts2.dll v0.114.0
     static readonly PropertyInfo? PMapPoint = typeof(NMapPoint).GetProperty("Point", BF);
-    static readonly FieldInfo? FMapPoint = typeof(NMapPoint).GetField("_point", BF);
     static readonly PropertyInfo? PMerchSlotVisual = typeof(NMerchantSlot).GetProperty("Visual", BF);
     static readonly PropertyInfo? PEventBtnIndex = typeof(NEventOptionButton).GetProperty("Index", BF);
     static readonly FieldInfo? FEventBtnImage = typeof(NEventOptionButton).GetField("_image", BF);
@@ -1078,7 +1077,7 @@ public sealed class SceneHighlighter
         return FindDescendant<NMapPoint>(mapRoot, mp =>
         {
             if (!mp.IsVisibleInTree()) return false;
-            var pt = (PMapPoint?.GetValue(mp) ?? FMapPoint?.GetValue(mp)) as MapPoint;
+            var pt = PMapPoint?.GetValue(mp) as MapPoint;
             if (pt == null) return false;
             return ReferenceEquals(pt, target) || (pt.coord.col == target.coord.col && pt.coord.row == target.coord.row);
         });

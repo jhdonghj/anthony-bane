@@ -1057,6 +1057,76 @@ public static unsafe partial class E2Ev3ModAdvisor
                 }
             }
         }
+        // COLOSSAL_FLOWER (id=24): C++ sim trains all 4 cumulative depths simultaneously (35g / -5HP+75g / -11HP+135g / -18HP+PollinousCore),
+        // while live sts2.dll is a 3-page 2-choice dig (Extract now vs Reach Deeper). Evaluate remaining cumulative depths and aggregate deeper probs!
+        if (r.cur_event_id == 24 && nopt == 2 && !optList[0].IsProceed && !optList[1].IsProceed)
+        {
+            int digs = (localEv is ColossalFlower cfEv && ColossalFlowerDigsField?.GetValue(cfEv) is int dVal) ? Math.Clamp(dVal, 0, 2) : 0;
+            if (digs == 0)
+            {
+                string tk0 = (optList[0].TextKey ?? "").ToUpperInvariant();
+                if (tk0.Contains("REACH_DEEPER_2") || tk0.Contains("EXTRACT_INSTEAD")) digs = 2;
+                else if (tk0.Contains("REACH_DEEPER_1") || tk0.Contains("PRIZE_1")) digs = 1;
+            }
+            int[] cumDmg = { 0, 5, 11, 18 };
+            int[] prizeGold = { 35, 75, 135, 0 };
+            int curBaseDmg = cumDmg[digs];
+            int nRem = 4 - digs;
+            r.num_event_opts = nRem;
+            int pollRid = E2Ev3Ids.Relics.GetValueOrDefault("POLLINOUS_CORE", 0);
+            for (int k = 0; k < nRem; k++)
+            {
+                int depth = digs + k;
+                int hpCost = -(cumDmg[depth] - curBaseDmg);
+                bool lethal = k > 0 && -hpCost >= me.Creature.CurrentHp;
+                r.ev_enabled[k] = lethal ? (byte)0 : (byte)1;
+                r.ev_hp_delta[k] = hpCost;
+                if (depth < 3)
+                {
+                    r.ev_effect_kind[k] = 1;
+                    r.ev_gold_delta[k] = prizeGold[depth];
+                }
+                else
+                {
+                    r.ev_effect_kind[k] = 2;
+                    r.ev_relic_ids[k] = pollRid;
+                }
+            }
+            SyncLiveRun(_rsPtr, s, me, ref r, IntPtr.Zero, IntPtr.Zero);
+            e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int ncCf, _candActs, _candSem, _candProbs, _candLogits, out float vWinCf, out _, out _);
+
+            float pExtract = 0f, pDeeper = 0f;
+            float lExtract = -1e9f, lDeeper = -1e9f;
+            for (int k = 0; k < Math.Min(ncCf, 64); k++)
+            {
+                int idx = _candActs[k] - 119;
+                if (idx == 0) { pExtract += _candProbs[k]; if (_candLogits[k] > lExtract) lExtract = _candLogits[k]; }
+                else if (idx > 0 && idx < nRem) { pDeeper += _candProbs[k]; if (_candLogits[k] > lDeeper) lDeeper = _candLogits[k]; }
+            }
+            int extractOpt = (optList[0].TextKey ?? "").ToUpperInvariant().Contains("EXTRACT") ? 0 : 1;
+            int deeperOpt = 1 - extractOpt;
+            bool deeperKills = false;
+            try { deeperKills = (optList[deeperOpt].WillKillPlayer is { } wkCf && wkCf(me)) || (cumDmg[digs + 1] - curBaseDmg) >= me.Creature.CurrentHp; } catch { }
+            if (deeperKills) { pDeeper = 0f; lDeeper = -1e6f; pExtract = 1f; }
+
+            var rankedCf = new List<RankedOption>();
+            for (int i = 0; i < 2; i++)
+            {
+                string lbl = "";
+                try { lbl = Regex.Replace(optList[i].Title?.GetFormattedText() ?? "", @"\[[^\]]+\]", "").Trim(); } catch { }
+                if (string.IsNullOrEmpty(lbl)) lbl = E2Ev3Loc.T($"选项 {i + 1}", $"Option {i + 1}");
+                lbl = $"[{i + 1}] {lbl}";
+                if (i == deeperOpt && deeperKills) lbl += E2Ev3Loc.T(" (致命)", " (Fatal)");
+                float prob = i == extractOpt ? pExtract : pDeeper;
+                float score = i == extractOpt ? pExtract : (deeperKills ? -1e6f : pDeeper);
+                rankedCf.Add(new RankedOption(lbl, score, prob, EnvActId: 119 + i, EventOption: optList[i]));
+            }
+            rankedCf.Sort((a, b) => b.Score.CompareTo(a.Score));
+            string evTitleCf = E2Ev3Loc.EventName(evRoom.CanonicalEvent);
+            string evTagCf = string.IsNullOrEmpty(evTitleCf) ? E2Ev3Loc.T("事件", "Event") : E2Ev3Loc.T($"事件: {evTitleCf}", $"Event: {evTitleCf}");
+            string topCf = $"{rankedCf[0].Label} ({rankedCf[0].Prob:P0})";
+            return new AdviceResult(evTagCf, vWinCf, $"{E2Ev3Loc.T("推荐", "Best")}: {topCf} | {E2Ev3Loc.T("胜率", "Win")}={vWinCf:P1}", rankedCf);
+        }
         r.num_event_opts = nopt;
 
         var evGiveRelics = new int[3];
@@ -1088,7 +1158,6 @@ public static unsafe partial class E2Ev3ModAdvisor
                 {
                     "THERMAE_NONUPEIPE.pages.INITIAL.options.THERMAL_BATHS" => "BATH_TOWEL",
                     "THERMAE_NONUPEIPE.pages.INITIAL.options.PRIVATE_OASIS" => "BATH_ROBES",
-                    "WUPPY_IN_TROUBLE.pages.INITIAL.options.HELP_IMMEDIATELY" or "WUPPY_IN_TROUBLE.pages.INITIAL.options.BE_CAUTIOUS" => "WUPPY",
                     _ => null,
                 };
                 if (fallbackRel != null && E2Ev3Ids.Relics.TryGetValue(fallbackRel, out int frid)) rid = frid;
@@ -1365,11 +1434,201 @@ public static unsafe partial class E2Ev3ModAdvisor
                     else r.ev_param[i] = (byte)(3 + Math.Clamp(i, 0, 2));
                     handledSpecialEv = true;
                 }
+                else if (r.cur_event_id == 2)
+                {
+                    // Exact parity with run_engine.hpp case 2 (DenseVegetation): TrudgeOn (-8 HP + gold) vs Rest (RestHeal + Monster combat!)
+                    if (tk.Contains(".REST") || tk.Contains("FIGHT"))
+                    {
+                        r.ev_effect_kind[i] = 10; // EVFX_EVENT_COMBAT
+                        r.ev_param[i] = 1;
+                        if (r.ev_hp_delta[i] == 0 && tk.Contains(".REST"))
+                        {
+                            int restH = (int)Math.Floor(me.Creature.MaxHp * 0.30);
+                            if (me.Relics.Any(rl => !rl.IsMelted && rl.Id.Entry == "REGAL_PILLOW")) restH += 15;
+                            r.ev_hp_delta[i] = restH;
+                        }
+                    }
+                    else
+                    {
+                        r.ev_effect_kind[i] = 1;
+                        r.ev_param[i] = 0;
+                    }
+                    handledSpecialEv = true;
+                }
+                else if (r.cur_event_id == 15)
+                {
+                    // Exact parity with run_engine.hpp case 15 (EndlessConveyor): read live _currentDish.id directly!
+                    if (tk.Contains("LEAVE") || ev.IsProceed)
+                    {
+                        r.ev_effect_kind[i] = 0;
+                        r.ev_param[i] = 0;
+                    }
+                    else if (tk.Contains("OBSERVE_CHEF"))
+                    {
+                        r.ev_effect_kind[i] = 11; // EVFX_UPGRADE_RAND2
+                        r.ev_param[i] = 1;
+                    }
+                    else
+                    {
+                        string dishId = "";
+                        try
+                        {
+                            if (localEv is EndlessConveyor ecEv && EndlessConveyorDishField?.GetValue(ecEv) is object dishObj)
+                                dishId = (dishObj.GetType().GetProperty("id", ALL_BF)?.GetValue(dishObj) as string ?? "").ToUpperInvariant();
+                        }
+                        catch { }
+                        switch (dishId)
+                        {
+                            case "CAVIAR": r.ev_effect_kind[i] = 1; r.ev_max_hp_delta[i] = 4; r.ev_gold_delta[i] = -40; r.ev_param[i] = 1; break;
+                            case "SPICY_SNAPPY": r.ev_effect_kind[i] = 11; r.ev_gold_delta[i] = -40; r.ev_param[i] = 1; break;
+                            case "JELLY_LIVER": r.ev_effect_kind[i] = 5; r.ev_gold_delta[i] = -40; r.ev_param[i] = 1; break;
+                            case "FRIED_EEL": r.ev_effect_kind[i] = 8; r.ev_card_ids[i] = 0; r.ev_gold_delta[i] = -40; r.ev_param[i] = 1; break;
+                            case "SUSPICIOUS_CONDIMENT": r.ev_effect_kind[i] = 9; r.ev_gold_delta[i] = -40; r.ev_param[i] = 1; break;
+                            case "CLAM_ROLL": r.ev_effect_kind[i] = 1; r.ev_hp_delta[i] = 10; r.ev_gold_delta[i] = -40; r.ev_param[i] = 6; break;
+                            case "GOLDEN_FYSH": r.ev_effect_kind[i] = 1; r.ev_gold_delta[i] = 75; r.ev_param[i] = 7; break;
+                            case "SEAPUNK_SALAD": r.ev_effect_kind[i] = 8; r.ev_card_ids[i] = E2Ev3Ids.Cards.GetValueOrDefault("FEEDING_FRENZY", 0); r.ev_gold_delta[i] = -40; r.ev_param[i] = 1; break;
+                            default: r.ev_effect_kind[i] = 1; r.ev_max_hp_delta[i] = 4; r.ev_gold_delta[i] = -40; r.ev_param[i] = 1; break;
+                        }
+                    }
+                    handledSpecialEv = true;
+                }
+                else if (r.cur_event_id == 21)
+                {
+                    // Exact parity with run_engine.hpp case 21 (WuppyInTrouble): trained as STAT_TRADE / GAIN_POTION (no catalog Wuppy relic)
+                    r.ev_relic_ids[i] = 0;
+                    if (tk.Contains("HELP_IMMEDIATELY"))
+                    {
+                        r.ev_effect_kind[i] = 1;
+                        r.ev_hp_delta[i] = 0;
+                        r.ev_max_hp_delta[i] = 6;
+                        r.ev_curse_ids[i] = E2Ev3Ids.Cards.GetValueOrDefault("INJURY", 334);
+                        r.ev_param[i] = 0;
+                    }
+                    else if (tk.Contains("BE_CAUTIOUS"))
+                    {
+                        r.ev_effect_kind[i] = 1;
+                        r.ev_hp_delta[i] = -Math.Max(1, me.Creature.CurrentHp / 20);
+                        r.ev_max_hp_delta[i] = 4;
+                        r.ev_curse_ids[i] = 0;
+                        r.ev_param[i] = 0;
+                    }
+                    else
+                    {
+                        r.ev_effect_kind[i] = 9; // EVFX_GAIN_POTION
+                        r.ev_hp_delta[i] = 0;
+                        r.ev_max_hp_delta[i] = 0;
+                        r.ev_param[i] = 1;
+                    }
+                    handledSpecialEv = true;
+                }
+                else if (r.cur_event_id == 34)
+                {
+                    // Exact parity with run_engine.hpp case 34 (TinkerTime): EVFX_TINKER_STEP (16), card=MAD_SCIENCE, param=type(1..3), ench_amt->sub_param=rider(0 or 1..9)
+                    int msCid = E2Ev3Ids.Cards.GetValueOrDefault("MAD_SCIENCE", 0);
+                    r.ev_effect_kind[i] = 16;
+                    r.ev_card_ids[i] = msCid;
+                    r.ev_ench_id[i] = 0;
+                    r.ev_ench_amt[i] = 0;
+                    if (tk.EndsWith(".ATTACK", StringComparison.Ordinal)) r.ev_param[i] = 1;
+                    else if (tk.EndsWith(".SKILL", StringComparison.Ordinal)) r.ev_param[i] = 2;
+                    else if (tk.EndsWith(".POWER", StringComparison.Ordinal)) r.ev_param[i] = 3;
+                    else
+                    {
+                        int mtype = 0, rider = 0;
+                        if (ev.HoverTips != null)
+                        {
+                            foreach (var tip in ev.HoverTips)
+                            {
+                                if (tip is MegaCrit.Sts2.Core.HoverTips.CardHoverTip ct && ct.Card is MegaCrit.Sts2.Core.Models.Cards.MadScience ms)
+                                {
+                                    mtype = ms.TinkerTimeType switch { CardType.Attack => 1, CardType.Skill => 2, CardType.Power => 3, _ => 1 };
+                                    rider = ms.TinkerTimeRider switch
+                                    {
+                                        MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Sapping => 1,
+                                        MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Violence => 2,
+                                        MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Choking => 3,
+                                        MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Energized => 4,
+                                        MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Wisdom => 5,
+                                        MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Chaos => 6,
+                                        MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Expertise => 7,
+                                        MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Curious => 8,
+                                        MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect.Improvement => 9,
+                                        _ => 0,
+                                    };
+                                    break;
+                                }
+                            }
+                        }
+                        if (mtype == 0 && localEv is MegaCrit.Sts2.Core.Models.Events.TinkerTime ttEv && TinkerTimeTypeField?.GetValue(ttEv) is CardType ct2)
+                            mtype = ct2 switch { CardType.Attack => 1, CardType.Skill => 2, CardType.Power => 3, _ => 1 };
+                        if (rider == 0)
+                        {
+                            if (tk.Contains("SAPPING")) rider = 1;
+                            else if (tk.Contains("VIOLENCE")) rider = 2;
+                            else if (tk.Contains("CHOKING")) rider = 3;
+                            else if (tk.Contains("ENERGIZED")) rider = 4;
+                            else if (tk.Contains("WISDOM")) rider = 5;
+                            else if (tk.Contains("CHAOS")) rider = 6;
+                            else if (tk.Contains("EXPERTISE")) rider = 7;
+                            else if (tk.Contains("CURIOUS")) rider = 8;
+                            else if (tk.Contains("IMPROVEMENT")) rider = 9;
+                        }
+                        r.ev_param[i] = (byte)Math.Clamp(mtype > 0 ? mtype : 1, 1, 3);
+                        r.ev_ench_amt[i] = (byte)Math.Clamp(rider, 0, 9); // decoded to sub_param in live_sync_c_api.cpp
+                    }
+                    handledSpecialEv = true;
+                }
+                else if (r.cur_event_id == 53)
+                {
+                    // Exact parity with run_engine.hpp case 53 (WaterfallOfObviousSecrets)
+                    if (tk.Contains("BE_NICE"))
+                    { r.ev_effect_kind[i] = 8; r.ev_card_ids[i] = E2Ev3Ids.Cards.GetValueOrDefault("DINGY_DAGGER", 0); r.ev_param[i] = 0; handledSpecialEv = true; }
+                    else if (tk.Contains("BEAT_UP"))
+                    { r.ev_effect_kind[i] = 2; r.ev_relic_ids[i] = 0; r.ev_curse_ids[i] = E2Ev3Ids.Cards.GetValueOrDefault("GUILTY", 0); r.ev_param[i] = 1; handledSpecialEv = true; }
+                    else if (tk.Contains("NEGOTIATE"))
+                    { r.ev_effect_kind[i] = 8; r.ev_card_ids[i] = 0; if (r.ev_gold_delta[i] == 0) r.ev_gold_delta[i] = -70; r.ev_param[i] = 1; handledSpecialEv = true; }
+                }
                 else if (r.cur_event_id == 56)
                 {
                     r.ev_effect_kind[i] = 1;
                     if (r.ev_curse_ids[i] > 0 || tk.Contains("DEBT") || plainUp.Contains("DEBT")) { r.ev_curse_ids[i] = 164; r.ev_param[i] = 6; }
                     else r.ev_param[i] = 3;
+                    handledSpecialEv = true;
+                }
+                else if (r.cur_event_id == 58)
+                {
+                    // Exact parity with run_engine.hpp case 58 (TheLanternKey): Return (+100g) vs Keep (Fight MysteriousKnight -> LanternKey)
+                    if (tk.Contains("RETURN"))
+                    { r.ev_effect_kind[i] = 1; r.ev_gold_delta[i] = 100; r.ev_card_ids[i] = 0; r.ev_param[i] = 0; }
+                    else
+                    { r.ev_effect_kind[i] = 10; r.ev_card_ids[i] = E2Ev3Ids.Cards.GetValueOrDefault("LANTERN_KEY", 0); r.ev_param[i] = 7; }
+                    handledSpecialEv = true;
+                }
+                else if (r.cur_event_id == 59)
+                {
+                    // Exact parity with run_engine.hpp case 59 (WarHistorianRepy): Cage (HistoryCourse) vs Chest (2 Potions + 2 Relics, param=2, sub_param=10)
+                    if (tk.Contains("CAGE"))
+                    { r.ev_effect_kind[i] = 2; r.ev_relic_ids[i] = E2Ev3Ids.Relics.GetValueOrDefault("HISTORY_COURSE", 0); r.ev_param[i] = 0; }
+                    else
+                    { r.ev_effect_kind[i] = 1; r.ev_relic_ids[i] = 0; r.ev_param[i] = 2; }
+                    handledSpecialEv = true;
+                }
+                else if (r.cur_event_id == 60)
+                {
+                    // Exact parity with run_engine.hpp case 60 (ThermaeNonupeipe)
+                    r.ev_effect_kind[i] = 2;
+                    r.ev_param[i] = 0;
+                    if (tk.Contains("THERMAL_BATHS"))
+                    { r.ev_relic_ids[i] = E2Ev3Ids.Relics.GetValueOrDefault("BATH_TOWEL", 0); if (r.ev_gold_delta[i] == 0) r.ev_gold_delta[i] = -88; }
+                    else if (tk.Contains("PRIVATE_OASIS"))
+                    { r.ev_relic_ids[i] = E2Ev3Ids.Relics.GetValueOrDefault("BATH_ROBES", 0); r.ev_gold_delta[i] = -me.Gold; }
+                    else if (tk.Contains("DRINK"))
+                    {
+                        if (r.ev_relic_ids[i] == 0 && localEv is MegaCrit.Sts2.Core.Models.Events.ThermaeNonupeipe tnEv && ThermaeDrinkRelicProp?.GetValue(tnEv) is RelicModel dr)
+                            r.ev_relic_ids[i] = RelicIdOf(dr);
+                        if (r.ev_hp_delta[i] == 0) r.ev_hp_delta[i] = -31;
+                        r.ev_curse_ids[i] = E2Ev3Ids.Cards.GetValueOrDefault("GUILTY", 0);
+                    }
                     handledSpecialEv = true;
                 }
 

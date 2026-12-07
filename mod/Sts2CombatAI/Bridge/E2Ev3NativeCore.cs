@@ -908,6 +908,9 @@ public static unsafe partial class E2Ev3ModAdvisor
     static readonly FieldInfo? MusicBoxUsedField = typeof(MegaCrit.Sts2.Core.Models.Relics.MusicBox).GetField("_wasUsedThisTurn", BindingFlags.Instance | BindingFlags.NonPublic);
     static readonly FieldInfo? PaelsEyeUsedField = typeof(MegaCrit.Sts2.Core.Models.Relics.PaelsEye).GetField("_usedThisCombat", BindingFlags.Instance | BindingFlags.NonPublic);
     static readonly FieldInfo? EndlessConveyorGrabsField = typeof(MegaCrit.Sts2.Core.Models.Events.EndlessConveyor).GetField("_numOfGrabs", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? EndlessConveyorDishField = typeof(MegaCrit.Sts2.Core.Models.Events.EndlessConveyor).GetField("_currentDish", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly FieldInfo? ColossalFlowerDigsField = typeof(MegaCrit.Sts2.Core.Models.Events.ColossalFlower).GetField("_numberOfDigs", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly PropertyInfo? ThermaeDrinkRelicProp = typeof(MegaCrit.Sts2.Core.Models.Events.ThermaeNonupeipe).GetProperty("DrinkRelic", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
     static readonly FieldInfo? SlipperyBridgeHoldOnsField = typeof(MegaCrit.Sts2.Core.Models.Events.SlipperyBridge).GetField("_numberOfHoldOns", BindingFlags.Instance | BindingFlags.NonPublic);
     static readonly FieldInfo? SlipperyBridgeCardField = typeof(MegaCrit.Sts2.Core.Models.Events.SlipperyBridge).GetField("_randomCardToLose", BindingFlags.Instance | BindingFlags.NonPublic);
     static readonly PropertyInfo? SlipperyBridgeHpLossProp = typeof(MegaCrit.Sts2.Core.Models.Events.SlipperyBridge).GetProperty("CurrentHpLoss", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);

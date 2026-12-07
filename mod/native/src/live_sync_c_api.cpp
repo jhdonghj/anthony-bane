@@ -1033,13 +1033,15 @@ STS2_API void e2e_v2_sync_live_run(
 
     r->cur_event_id = static_cast<uint8_t>(std::clamp<int32_t>(d->cur_event_id, 0, 255));
     r->num_event_opts = static_cast<uint8_t>(std::clamp<int32_t>(d->num_event_opts, 0, MAX_EVENT_OPTS));
-    auto infer_ev_sub_param = [&](uint8_t ev_id, int opt_i, uint8_t fx, uint16_t rcat, CardId cid, int16_t gold_d, int16_t hp_d) noexcept -> uint8_t {
+    auto infer_ev_sub_param = [&](uint8_t ev_id, int opt_i, uint8_t fx, uint16_t rcat, CardId cid, int16_t gold_d, int16_t hp_d, uint8_t ench_amt) noexcept -> uint8_t {
         switch (ev_id) {
             case 8:  return (opt_i == 0 && fx == EVFX_UPGRADE_RAND2) ? 1 : 0;
             case 14: return (fx == EVFX_GAIN_POTION) ? 3 : 0;
             case 15: return (opt_i == 0) ? ((fx == EVFX_GAIN_CARD && cid == CardId::NONE) ? static_cast<uint8_t>(EVRC_COLORLESS_SINGLE) : 6) : 0;
             case 19: if (fx == EVFX_GAIN_RELIC) return 6; if (fx == EVFX_GAIN_CARD && cid == CardId::NONE) return static_cast<uint8_t>(EVRC_TRASH_HEAP_CARD); return 0;
             case 26: return (fx == EVFX_GAIN_CARD && cid == CardId::NONE) ? ((opt_i == 0) ? static_cast<uint8_t>(EVRC_IC_POWER) : static_cast<uint8_t>(EVRC_IC_ZERO_COST)) : 0;
+            case 34: return (fx == EVFX_TINKER_STEP) ? ench_amt : 0;
+            case 35: return (fx == EVFX_GAIN_CARD && cid == CardId::NONE) ? static_cast<uint8_t>(EVRC_CARD_REWARD) : 0;
             case 36: return (fx == EVFX_GAIN_CARD && cid == CardId::NONE) ? ((hp_d < 0) ? static_cast<uint8_t>(EVRC_COLORLESS_REWARD) : static_cast<uint8_t>(EVRC_CARD_REWARD_4)) : 0;
             case 37: if (fx == EVFX_GAIN_RELIC && rcat == 0xFFFF) return 7; if (fx == EVFX_STAT_TRADE) return 3; return 0;
             case 40: return (fx == EVFX_GAIN_CARD && cid == CardId::NONE) ? static_cast<uint8_t>(EVRC_COMMON_REWARD) : 0;
@@ -1054,7 +1056,8 @@ STS2_API void e2e_v2_sync_live_run(
             case 51: return (fx == EVFX_GAIN_POTION) ? ((opt_i == 0) ? 1 : 2) : 0;
             case 53: return (fx == EVFX_GAIN_CARD && cid == CardId::NONE) ? static_cast<uint8_t>(EVRC_RARE_REWARD) : 0;
             case 56: return (fx == EVFX_STAT_TRADE) ? 8 : 0;
-            case 57: return (fx == EVFX_EVENT_COMBAT) ? 7 : ((fx == EVFX_STAT_TRADE) ? 8 : 0);
+            case 57: return (fx == EVFX_STAT_TRADE) ? 9 : 0;
+            case 59: return (fx == EVFX_STAT_TRADE) ? 10 : 0;
             default: return 0;
         }
     };
@@ -1067,11 +1070,12 @@ STS2_API void e2e_v2_sync_live_run(
         CardId cur_id = (cur > 0 && cur <= NUM_CARDS) ? static_cast<CardId>(cur) : CardId::NONE;
         int16_t hp_d = static_cast<int16_t>(d->ev_hp_delta[i]);
         int16_t g_d  = static_cast<int16_t>(d->ev_gold_delta[i]);
-        uint8_t sp   = infer_ev_sub_param(r->cur_event_id, i, d->ev_effect_kind[i], rcat, c_id, g_d, hp_d);
+        uint8_t sp   = infer_ev_sub_param(r->cur_event_id, i, d->ev_effect_kind[i], rcat, c_id, g_d, hp_d, d->ev_ench_amt[i]);
+        uint8_t eff_ench_amt = (d->ev_effect_kind[i] == EVFX_TINKER_STEP) ? uint8_t(0) : d->ev_ench_amt[i];
         r->event_opts[i] = {
             d->ev_enabled[i] ? uint8_t(1) : uint8_t(0),
             d->ev_effect_kind[i], hp_d, static_cast<int16_t>(d->ev_max_hp_delta[i]), g_d,
-            rcat, c_id, cur_id, d->ev_ench_id[i], d->ev_ench_amt[i], d->ev_param[i], sp
+            rcat, c_id, cur_id, d->ev_ench_id[i], eff_ench_amt, d->ev_param[i], sp
         };
     }
 
