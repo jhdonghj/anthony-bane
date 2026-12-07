@@ -87,7 +87,7 @@ Pretrained native STSN v25 `.bin` weights (EMA) are published in [GitHub Release
 
 | Character | Ascension | Verified A10 WR (0-ply / MCTS) | Format | Release Asset | Release Tag |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Ironclad** | A10 | **80.00%** real-game (`82.5%` sim) | STSN v25 (`.bin`, `v3_d384` EMA) | `ironclad_a10_e2e_v31_stsn25.bin` | [`v3.1-ironclad-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-ironclad-a10) |
+| **Ironclad** | A10 | **`84.25%`** (4,096 sim) / **`87.50%`** MCTS | STSN v25 (`.bin`, `v3_d384` EMA) | `ironclad_a10_e2e_v31_stsn25.bin` | [`v3.1.1-ironclad-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.1-ironclad-a10) |
 | **The Silent** | A10 | **`90.82%`** (8,192 sim) / **`92.77%`** MCTS | STSN v25 (`.bin`, `v3_d384` EMA) | `silent_a10_e2e_v31_stsn25.bin` | [`v3.1.2-silent-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.2-silent-a10) |
 | **The Fool** | A10 | **`73.80%`** (4,096 sim) | STSN v25 (`.bin`, `v3_d384` EMA) | `fool_a10_e2e_v31_stsn25.bin` | [`v3.1.1-fool-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.1-fool-a10) |
 | **The Necrobinder** | A10 | **`84.00%`** real-game (`84.99%`, 4,096 sim) | STSN v25 (`.bin`, `v3_d384` EMA) | `necrobinder_a10_e2e_v31_stsn25.bin` | [`v3.1-necrobinder-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-necrobinder-a10) |
