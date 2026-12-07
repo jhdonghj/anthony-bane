@@ -362,7 +362,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             try
             {
                 bestAct = e2e_v2_combat_search_mcts(
-                    poolPtr, workPtr, net, sims, seed, 1,
+                    poolPtr, workPtr, net, sims, seed, 0,
                     _mctsBgVisits, _mctsBgQ, out simsRun, out rootVw, out _);
             }
             catch (Exception ex)
@@ -508,20 +508,10 @@ public static unsafe partial class E2Ev3ModAdvisor
         float mctsQ = -1f;
         int mctsSimsDone = 0;
         bool isLethalShortcut = false;
-        // Exact L4_vwin_noleth `sel_tiered` confidence gate:
-        //   Normal < 0.80, Elite < 0.90, Boss < 0.995 -> avoids search noise & latency on confident 0-ply moves!
-        float top1Prob = 0f;
-        for (int k = 0; k < Math.Min(nc, 64); k++)
-            if (_candProbs[k] > top1Prob) top1Prob = _candProbs[k];
-        float mctsProbLimit = (s.CurrentRoom is CombatRoom crGate)
-            ? (crGate.RoomType == RoomType.Boss ? 0.995f : (crGate.RoomType == RoomType.Elite ? 0.90f : 0.80f))
-            : 0.80f;
-        bool mctsTieredTriggered = mctsSims > 0 && nc > 1 && top1Prob < mctsProbLimit;
-        if (mctsSims > 0 && nc > 1 && !mctsTieredTriggered)
-        {
-            modeTag = E2Ev3Loc.T("战斗 · 策略直出", "Combat · Policy");
-        }
-        if (mctsTieredTriggered)
+        // Live combat: when MCTS is enabled and there are >= 2 legal actions, ALWAYS run MCTS
+        // (no confidence early-stop gate — real gameplay prioritizes search accuracy over training throughput).
+        bool mctsShouldRun = mctsSims > 0 && nc > 1;
+        if (mctsShouldRun)
         {
             long combatFp = ComputeCombatMctsFingerprint(s, me, cs);
             bool hitReady = false;
