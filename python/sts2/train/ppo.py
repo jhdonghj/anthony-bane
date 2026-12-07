@@ -348,7 +348,7 @@ def main() -> None:
     # 1:1 Online Dual-Stream MCTS-in-the-Loop Side Stream (0 = disabled)
     p.add_argument("--mcts-side-envs", type=int, default=0, help="Persistent per-rank SearchVecEnvV3 count for online MCTS-PPO (0=disabled, 32=recommended)")
     p.add_argument("--mcts-budget-sec", type=float, default=0.70, help="Wall-clock budget/update for online MCTS side-stream (0.70s balances 0.33s PPO rollout -> ~1:1 roll:opt)")
-    p.add_argument("--mcts-worlds", type=int, default=8, help="Determinized worlds W for online MCTS side-stream (8 is Pareto-optimal on 5090)")
+    p.add_argument("--mcts-worlds", type=int, default=8, help="Determinized worlds W for online MCTS side-stream")
     p.add_argument("--mcts-sims", type=int, default=8, help="Serial PUCT sims K per world for online MCTS side-stream (W8xK8=64 sims)")
     p.add_argument("--mcts-sharp-alpha", type=float, default=0.0, help="Policy sharpening alpha for pi_mcts (default 0.0 = pure PUCT visit dist; >0 causes online self-sharpening)")
     p.add_argument("--mcts-ring-cap", type=int, default=1024, help="Per-rank sliding fresh ring buffer capacity for MCTS-solved combat states")

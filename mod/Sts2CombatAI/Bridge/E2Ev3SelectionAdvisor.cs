@@ -49,7 +49,10 @@ public sealed record AdviceResult(
     string ScreenTag,
     float VWin,
     string Summary,
-    List<RankedOption> Options);
+    List<RankedOption> Options,
+    float MctsQ = -1f,
+    int MctsSimsRun = 0,
+    bool IsLethalShortcut = false);
 
 /// <summary>
 /// Full-coverage Windows Steam MOD advisor for STS2 E2E v3.1 (STSN v25).
@@ -87,6 +90,37 @@ public static unsafe partial class E2Ev3ModAdvisor
     static readonly FieldInfo? FBundleCanSkip = typeof(NChooseABundleSelectionScreen).GetField("_canSkip", BF);
     static readonly FieldInfo? FRewardOpts = typeof(NCardRewardSelectionScreen).GetField("_options", BF);
     static readonly FieldInfo? FRewardExtra = typeof(NCardRewardSelectionScreen).GetField("_extraOptions", BF);
+    static readonly FieldInfo? FAltBtnOptNameAdv = typeof(MegaCrit.Sts2.Core.Nodes.Screens.CardSelection.NCardRewardAlternativeButton).GetField("_optionName", BF);
+
+    public static bool IsRerollAltButton(NCardRewardSelectionScreen rewScr, MegaCrit.Sts2.Core.Nodes.Screens.CardSelection.NCardRewardAlternativeButton btn, int btnIdx)
+    {
+        string rawName = (FAltBtnOptNameAdv?.GetValue(btn) as string ?? "").Trim();
+        if (FRewardExtra?.GetValue(rewScr) is IReadOnlyList<CardRewardAlternative> extras && extras.Count > 0)
+        {
+            // 1. Match by localized Title text to its exact CardRewardAlternative.OptionId (100% language-independent!)
+            if (!string.IsNullOrEmpty(rawName))
+            {
+                string cleanName = E2Ev3Loc.Clean(rawName);
+                foreach (var ex in extras)
+                {
+                    string exTitle = E2Ev3Loc.FormatLoc(ex.Title);
+                    if (!string.IsNullOrEmpty(exTitle) && string.Equals(exTitle, cleanName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string oid = (ex.OptionId ?? "").ToUpperInvariant();
+                        return oid.Contains("REROLL") || oid.Contains("DRIFTWOOD");
+                    }
+                }
+            }
+            // 2. Fallback: match by button order against _extraOptions
+            if (btnIdx >= 0 && btnIdx < extras.Count)
+            {
+                string oid = (extras[btnIdx].OptionId ?? "").ToUpperInvariant();
+                return oid.Contains("REROLL") || oid.Contains("DRIFTWOOD");
+            }
+        }
+        string up = rawName.ToUpperInvariant();
+        return up.Contains("REROLL") || up.Contains("DRIFTWOOD") || rawName.Contains("重随") || rawName.Contains("重掷");
+    }
     static readonly FieldInfo? FPilePile = typeof(NCombatPileCardSelectScreen).GetField("_pile", BF);
     static readonly FieldInfo? FPileFilter = typeof(NCombatPileCardSelectScreen).GetField("_filter", BF);
     static readonly FieldInfo? FPileSelected = typeof(NCombatPileCardSelectScreen).GetField("_selectedCards", BF);
@@ -327,6 +361,17 @@ public static unsafe partial class E2Ev3ModAdvisor
                     bit <<= 1;
                 }
                 return mask;
+            }
+            if (topOverlay is MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere.NCrystalSphereScreen csScr &&
+                FCrystalEntity?.GetValue(csScr) is MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame mg)
+            {
+                int hid = 0;
+                for (int x = 0; x < mg.GridSize.X; x++)
+                    for (int y = 0; y < mg.GridSize.Y; y++)
+                        if (mg.cells[x, y].IsHidden) hid++;
+                bool pbOn = FCrystalProceedAdv?.GetValue(csScr) is MegaCrit.Sts2.Core.Nodes.GodotExtensions.NClickableControl pb &&
+                            GodotObject.IsInstanceValid(pb) && pb.IsVisibleInTree() && pb.IsEnabled;
+                return (mg.DivinationCount * 1009) ^ (hid * 17) ^ (mg.IsFinished ? 1 : 0) ^ (pbOn ? 2 : 0);
             }
         }
         catch { }
@@ -919,7 +964,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         var upgGrp = avail.Where(c => c.IsUpgraded).ToList();
         var baseGrp = avail.Where(c => !c.IsUpgraded).ToList();
         var ranked = new List<RankedOption>();
-        float vWinOut = 0.5f;
+        float vWinOut = -1f;
 
         if ((upgGrp.Count == 0 && baseGrp.Count <= 3) || (baseGrp.Count == 0 && upgGrp.Count <= 3))
         {
@@ -1012,7 +1057,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         var selSet = new HashSet<CardModel>(alreadySelected, ReferenceEqualityComparer.Instance);
         var avail = offers.Where(c => !selSet.Contains(c)).ToList();
         var ranked = new List<RankedOption>();
-        float vWinOut = 0.5f;
+        float vWinOut = -1f;
 
         if (avail.Count <= 4)
         {
@@ -1093,7 +1138,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         IReadOnlyList<IReadOnlyList<CardModel>> bundles, bool canSkip)
     {
         var ranked = new List<RankedOption>();
-        float vWinOut = 0.5f;
+        float vWinOut = -1f;
         for (int bi = 0; bi < bundles.Count; bi++)
         {
             var b = bundles[bi];

@@ -48,7 +48,6 @@ public sealed class SceneHighlighter
 
     // Reflection caches verified against sts2.dll v0.114.0
     static readonly PropertyInfo? PMapPoint = typeof(NMapPoint).GetProperty("Point", BF);
-    static readonly FieldInfo? FMapPoint = typeof(NMapPoint).GetField("_point", BF);
     static readonly PropertyInfo? PMerchSlotVisual = typeof(NMerchantSlot).GetProperty("Visual", BF);
     static readonly PropertyInfo? PEventBtnIndex = typeof(NEventOptionButton).GetProperty("Index", BF);
     static readonly FieldInfo? FEventBtnImage = typeof(NEventOptionButton).GetField("_image", BF);
@@ -58,7 +57,6 @@ public sealed class SceneHighlighter
     static readonly FieldInfo? FConfirmBtnImage = typeof(NConfirmButton).GetField("_buttonImage", BF);
     static readonly FieldInfo? FSkipBtnImage = typeof(NChoiceSelectionSkipButton).GetField("_image", BF);
     static readonly FieldInfo? FAltBtnImage = typeof(NCardRewardAlternativeButton).GetField("_image", BF);
-    static readonly FieldInfo? FAltBtnOptName = typeof(NCardRewardAlternativeButton).GetField("_optionName", BF);
 
     static readonly FieldInfo? FInvBackBtn = typeof(NMerchantInventory).GetField("_backButton", BF);
     static readonly FieldInfo? FFakeMerchProceed = typeof(NFakeMerchant).GetField("_proceedButton", BF);
@@ -564,7 +562,9 @@ public sealed class SceneHighlighter
         // =========================================================================
         // A. Active Overlays (Card Rewards, Selection, Bundles, Rewards, Relic Choice, Crystal Sphere)
         // =========================================================================
-        if (topOverlay != null)
+        bool overlayUnderMap = opt.MapPoint != null &&
+            (topOverlay is NRewardsScreen || E2Ev3ModAdvisor.IsCrystalSphereFinished(topOverlay));
+        if (topOverlay != null && !overlayUnderMap)
         {
             // A1. Card Reward / ChooseACard / Grid / Deck / Pile card match
             if (opt.Card != null)
@@ -600,11 +600,11 @@ public sealed class SceneHighlighter
                 var altBtns = new List<NCardRewardAlternativeButton>();
                 CollectDescendants(altRoot, altBtns);
                 NCardRewardAlternativeButton? picked = null;
-                foreach (var ab in altBtns)
+                for (int bi = 0; bi < altBtns.Count; bi++)
                 {
+                    var ab = altBtns[bi];
                     if (!ab.IsVisibleInTree()) continue;
-                    string onm = (FAltBtnOptName?.GetValue(ab) as string ?? "").ToUpperInvariant();
-                    bool isRerollBtn = onm.Contains("REROLL") || onm.Contains("DRIFTWOOD");
+                    bool isRerollBtn = E2Ev3ModAdvisor.IsRerollAltButton(rewCardScr, ab, bi);
                     if (opt.IsReroll && isRerollBtn) { picked = ab; break; }
                     if (!opt.IsReroll && !isRerollBtn) { picked = ab; break; }
                 }
@@ -1077,7 +1077,7 @@ public sealed class SceneHighlighter
         return FindDescendant<NMapPoint>(mapRoot, mp =>
         {
             if (!mp.IsVisibleInTree()) return false;
-            var pt = (PMapPoint?.GetValue(mp) ?? FMapPoint?.GetValue(mp)) as MapPoint;
+            var pt = PMapPoint?.GetValue(mp) as MapPoint;
             if (pt == null) return false;
             return ReferenceEquals(pt, target) || (pt.coord.col == target.coord.col && pt.coord.row == target.coord.row);
         });
