@@ -49,6 +49,7 @@ mod/
   - **The Silent (Ascension 10)**: `silent_a10_e2e_v31_stsn25.bin` (`v3.1.2-silent-a10`)
   - **The Fool (Ascension 10)**: `fool_a10_e2e_v31_stsn25.bin` (`v3.1.1-fool-a10`)
   - **The Necrobinder (Ascension 10)**: `necrobinder_a10_e2e_v31_stsn25.bin` (`v3.1-necrobinder-a10`)
+  - **The Regent (Ascension 10)**: `regent_a10_e2e_v31_stsn25.bin` (`v3.1-regent-a10`)
 
 ### One-Click Build & Deploy
 
@@ -58,6 +59,7 @@ python mod\deploy\deploy_mod.py `
     --silent-bin checkpoints\silent_a10_e2e_v31_stsn25.bin `
     --fool-bin checkpoints\fool_a10_e2e_v31_stsn25.bin `
     --necro-bin checkpoints\necrobinder_a10_e2e_v31_stsn25.bin `
+    --regent-bin checkpoints\regent_a10_e2e_v31_stsn25.bin `
     --game-dir "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64" `
     --mod-dir  "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\mods\Sts2CombatAI"
 ```

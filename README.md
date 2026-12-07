@@ -91,6 +91,7 @@ Pretrained native STSN v25 `.bin` weights (EMA) are published in [GitHub Release
 | **The Silent** | A10 | **`90.82%`** (8,192 sim) / **`92.77%`** MCTS | STSN v25 (`.bin`, `v3_d384` EMA) | `silent_a10_e2e_v31_stsn25.bin` | [`v3.1.2-silent-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.2-silent-a10) |
 | **The Fool** | A10 | **`73.80%`** (4,096 sim) | STSN v25 (`.bin`, `v3_d384` EMA) | `fool_a10_e2e_v31_stsn25.bin` | [`v3.1.1-fool-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1.1-fool-a10) |
 | **The Necrobinder** | A10 | **`84.00%`** real-game (`84.99%`, 4,096 sim) | STSN v25 (`.bin`, `v3_d384` EMA) | `necrobinder_a10_e2e_v31_stsn25.bin` | [`v3.1-necrobinder-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-necrobinder-a10) |
+| **The Regent** | A10 | **`90.01%`** (4,096 sim) | STSN v25 (`.bin`, `v3_d384` EMA) | `regent_a10_e2e_v31_stsn25.bin` | [`v3.1-regent-a10`](https://github.com/waaadreamer/anthony-bane/releases/tag/v3.1-regent-a10) |
 
 To export a PyTorch `.pt` checkpoint (EMA by default) to STSN v25 `.bin`:
 
@@ -110,6 +111,7 @@ python mod\deploy\deploy_mod.py `
     --silent-bin checkpoints\silent_a10_e2e_v31_stsn25.bin `
     --fool-bin checkpoints\fool_a10_e2e_v31_stsn25.bin `
     --necro-bin checkpoints\necrobinder_a10_e2e_v31_stsn25.bin `
+    --regent-bin checkpoints\regent_a10_e2e_v31_stsn25.bin `
     --game-dir "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64" `
     --mod-dir  "D:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\mods\Sts2CombatAI"
 ```
