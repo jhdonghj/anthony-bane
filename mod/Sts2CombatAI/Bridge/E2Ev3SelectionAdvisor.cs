@@ -818,7 +818,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         var upgGrp = avail.Where(c => c.IsUpgraded).ToList();
         var baseGrp = avail.Where(c => !c.IsUpgraded).ToList();
         var ranked = new List<RankedOption>();
-        float vWinOut = 0.5f;
+        float vWinOut = -1f;
 
         if ((upgGrp.Count == 0 && baseGrp.Count <= 3) || (baseGrp.Count == 0 && upgGrp.Count <= 3))
         {
@@ -901,7 +901,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         var selSet = new HashSet<CardModel>(alreadySelected, ReferenceEqualityComparer.Instance);
         var avail = offers.Where(c => !selSet.Contains(c)).ToList();
         var ranked = new List<RankedOption>();
-        float vWinOut = 0.5f;
+        float vWinOut = -1f;
 
         if (avail.Count <= 4)
         {
@@ -982,7 +982,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         IReadOnlyList<IReadOnlyList<CardModel>> bundles, bool canSkip)
     {
         var ranked = new List<RankedOption>();
-        float vWinOut = 0.5f;
+        float vWinOut = -1f;
         for (int bi = 0; bi < bundles.Count; bi++)
         {
             var b = bundles[bi];

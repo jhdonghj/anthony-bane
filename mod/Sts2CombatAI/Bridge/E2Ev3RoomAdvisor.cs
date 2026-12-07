@@ -328,7 +328,7 @@ public static unsafe partial class E2Ev3ModAdvisor
             Array.Clear(_mctsBgQ);
             int bestAct = 0;
             int simsRun = 0;
-            float rootVw = 0.5f;
+            float rootVw = -1f;
             try
             {
                 bestAct = e2e_v2_combat_search_mcts(
@@ -536,7 +536,7 @@ public static unsafe partial class E2Ev3ModAdvisor
 
             if (hitReady && snapVisits != null && snapQ != null)
             {
-                vWin = rootVw;
+                if (rootVw >= 0f) vWin = rootVw;
                 mctsSimsDone = simsRun;
                 isLethalShortcut = simsRun == 1 && bestAct >= 0 && bestAct < 112 && snapVisits[bestAct] > 1.5f;
                 bool isConfidentFastPath = !isLethalShortcut && simsRun <= 1;
@@ -1009,7 +1009,7 @@ public static unsafe partial class E2Ev3ModAdvisor
 
         var optList = (localEv?.CurrentOptions ?? Array.Empty<EventOption>()).Take(6).ToList();
         int nopt = optList.Count;
-        if (nopt == 0) return new AdviceResult(E2Ev3Loc.T("事件", "Event"), 0.5f, E2Ev3Loc.T("等待事件选项", "Waiting for event options"), new List<RankedOption>());
+        if (nopt == 0) return new AdviceResult(E2Ev3Loc.T("事件", "Event"), -1f, E2Ev3Loc.T("等待事件选项", "Waiting for event options"), new List<RankedOption>());
 
         // COLORFUL_PHILOSOPHERS: always pick active character's card pool to avoid off-class card traps!
         if (evEntry.Equals("COLORFUL_PHILOSOPHERS", StringComparison.OrdinalIgnoreCase))
@@ -1580,7 +1580,7 @@ public static unsafe partial class E2Ev3ModAdvisor
     {
         var rewards = ExtractRemainingRewards(rset, rewardsOverride, rewScreen);
         var ranked = new List<RankedOption>();
-        float vWinOut = 0.5f;
+        float vWinOut = -1f;
         bool beltFull = !me.HasOpenPotionSlots;
         bool onlyPotionLeft = rewards.Count == 1 && rewards[0] is PotionReward;
 
@@ -1756,7 +1756,10 @@ public static unsafe partial class E2Ev3ModAdvisor
         if (ranked.Count == 0 || (ranked[0].IsSkipOrDone && ranked[0].Reward != null))
             ranked.Insert(0, new RankedOption(E2Ev3Loc.T("继续 / 跳过剩余战利品", "Proceed / Skip Remaining"), 1f, 0.9f, EnvActId: 1002, IsSkipOrDone: true));
         string topDesc = ranked[0].Label;
-        return new AdviceResult(E2Ev3Loc.T("战利品", "Rewards"), vWinOut, $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc} | {E2Ev3Loc.T("胜率", "Win")}={vWinOut:P1}", ranked);
+        string rewSum = vWinOut >= 0f
+            ? $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc} | {E2Ev3Loc.T("胜率", "Win")}={vWinOut:P1}"
+            : $"{E2Ev3Loc.T("推荐", "Best")}: {topDesc}";
+        return new AdviceResult(E2Ev3Loc.T("战利品", "Rewards"), vWinOut, rewSum, ranked);
     }
 
     public static AdviceResult EvaluateTreasure(RunState s, Player me)
@@ -1796,7 +1799,7 @@ public static unsafe partial class E2Ev3ModAdvisor
     public static AdviceResult EvaluateRelicChoice(RunState s, Player me, IReadOnlyList<RelicModel> rels, string tag)
     {
         var ranked = new List<RankedOption>();
-        float vWinOut = 0.5f;
+        float vWinOut = -1f;
         foreach (var rm in rels)
         {
             LiveRunSyncState r = default;
