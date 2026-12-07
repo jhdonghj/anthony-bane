@@ -51,11 +51,10 @@ public sealed class AdvisorOverlay
     Button? _autoGlobalBtn;
     Button? _autoLoopBtn;
     Label? _autoStatusLbl;
-    Label? _winLbl;
     Label? _statusLbl;
-    Label? _footerLbl;
     readonly OptionRowUi[] _rows = new OptionRowUi[MaxRows];
 
+    readonly WinRateChart _winChart = new();
     readonly SceneHighlighter _highlighter = new();
     readonly CombatAutoPlayer _autoPlayer = new();
     SceneTree? _tree;
@@ -177,7 +176,7 @@ public sealed class AdvisorOverlay
 
         _titleLbl = new Label
         {
-            Text = "AI v3.1",
+            Text = "AI",
             MouseFilter = Control.MouseFilterEnum.Ignore,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             ClipText = true,
@@ -216,25 +215,19 @@ public sealed class AdvisorOverlay
         _autoBar.AddChild(_autoLoopBtn);
         mainVbox.AddChild(_autoBar);
 
+        // Fixed-position win-rate curve directly under the static header + mode bar (never shifts!)
+        _winChart.Attach(mainVbox, _root);
+
         _autoStatusLbl = new Label
         {
             Text = "",
             MouseFilter = Control.MouseFilterEnum.Ignore,
+            ClipText = true,
             Visible = false,
         };
         _autoStatusLbl.AddThemeColorOverride("font_color", new Color(0.98f, 0.85f, 0.42f));
         _autoStatusLbl.AddThemeFontSizeOverride("font_size", 12);
         mainVbox.AddChild(_autoStatusLbl);
-
-        _winLbl = new Label
-        {
-            Text = "",
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            Visible = false,
-        };
-        _winLbl.AddThemeColorOverride("font_color", new Color(0.45f, 0.94f, 0.68f));
-        _winLbl.AddThemeFontSizeOverride("font_size", 12);
-        mainVbox.AddChild(_winLbl);
 
         // --- Status / Message Label (used for enemy turn / waiting / errors) ---
         _statusLbl = new Label
@@ -332,17 +325,6 @@ public sealed class AdvisorOverlay
                 BarFill = barFill,
             };
         }
-
-        // --- Footer Hint ---
-        _footerLbl = new Label
-        {
-            Text = "",
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            Visible = false,
-        };
-        _footerLbl.AddThemeColorOverride("font_color", new Color(0.56f, 0.64f, 0.74f));
-        _footerLbl.AddThemeFontSizeOverride("font_size", 11);
-        mainVbox.AddChild(_footerLbl);
 
         host.CallDeferred(Node.MethodName.AddChild, _layer);
 
@@ -524,11 +506,7 @@ public sealed class AdvisorOverlay
         }
         if (_autoStatusLbl != null && GodotObject.IsInstanceValid(_autoStatusLbl))
         {
-            string stTxt = _autoPlayer.ContinuousLoop
-                ? (string.IsNullOrEmpty(_autoPlayer.StatusText)
-                    ? _autoPlayer.FormatLoopSummary()
-                    : $"{_autoPlayer.FormatLoopSummary()} | {_autoPlayer.StatusText}")
-                : _autoPlayer.StatusText;
+            string stTxt = _autoPlayer.ContinuousLoop ? _autoPlayer.FormatLoopSummary() : "";
             bool showSt = !string.IsNullOrEmpty(stTxt);
             _autoStatusLbl.Visible = showSt;
             if (showSt) _autoStatusLbl.Text = stTxt;
@@ -632,6 +610,7 @@ public sealed class AdvisorOverlay
             if (!_visible)
             {
                 if (_panel != null && GodotObject.IsInstanceValid(_panel)) _panel.Visible = false;
+                _winChart.HideTooltip();
                 _highlighter.Clear();
             }
             else
@@ -843,7 +822,7 @@ public sealed class AdvisorOverlay
 
     void OnProcessFrame()
     {
-        if (!IsAttached || _panel == null || _titleLbl == null || _statusLbl == null || _footerLbl == null)
+        if (!IsAttached || _panel == null || _titleLbl == null || _statusLbl == null)
         {
             if (_tree != null && _subscribed && GodotObject.IsInstanceValid(_tree))
                 _tree.ProcessFrame -= OnProcessFrame;
@@ -898,6 +877,7 @@ public sealed class AdvisorOverlay
         if (!_visible)
         {
             if (_panel.Visible) _panel.Visible = false;
+            _winChart.HideTooltip();
             _highlighter.Clear();
             return;
         }
@@ -922,10 +902,11 @@ public sealed class AdvisorOverlay
             if (!E2Ev3ModAdvisor.IsReady)
             {
                 _panel.Visible = true;
+                _winChart.RootControl.Visible = false;
+                _winChart.HideTooltip();
                 HideAllRows();
                 _statusLbl.Visible = true;
                 _statusLbl.Text = E2Ev3Loc.T("模型未加载 (检查 sts2_mcts.dll 与 .bin 权重)", "Model not loaded (check sts2_mcts.dll & .bin)");
-                _footerLbl.Visible = false;
                 _highlighter.Clear();
                 return;
             }
@@ -933,15 +914,16 @@ public sealed class AdvisorOverlay
             var s = RunManager.Instance?.DebugOnlyGetState();
             if (s == null || s.Players == null || s.Players.Count == 0)
             {
+                _winChart.Clear();
+                _winChart.RootControl.Visible = false;
                 if (_autoPlayer.ContinuousLoop)
                 {
                     _panel.Visible = true;
                     EnsureDefaultRightPosition();
-                    _titleLbl.Text = E2Ev3Loc.T("AI v3.1 · 自动连打重开中", "AI v3.1 · Auto-Restart Loop");
+                    _titleLbl.Text = "AI";
                     HideAllRows();
                     _statusLbl.Visible = true;
-                    _statusLbl.Text = E2Ev3Loc.T("正在自动返回主菜单并开新局... (按 Esc 随时停止)", "Auto-restarting next run... (press Esc to stop)");
-                    _footerLbl.Visible = false;
+                    _statusLbl.Text = E2Ev3Loc.T("自动开新局中...", "Restarting run...");
                 }
                 else
                 {
@@ -953,6 +935,7 @@ public sealed class AdvisorOverlay
             }
 
             _panel.Visible = true;
+            _winChart.RootControl.Visible = true;
             EnsureDefaultRightPosition();
             var me = s.Players[0];
             Control? topOverlay = GetVisibleTopOverlay();
@@ -969,36 +952,27 @@ public sealed class AdvisorOverlay
             _lastEvalMs = nowMs;
 
             string charStr = E2Ev3ModAdvisor.GetCharacterLabel(me);
+            if (_titleLbl.Text != charStr) _titleLbl.Text = charStr;
 
-            // Quiet mode during enemy turn in combat
+            // Quiet mode during enemy turn in combat (keep chart steady, never jump!)
             if (CombatManager.Instance?.IsInProgress == true && topOverlay == null && !isPlayPhase)
             {
-                _titleLbl.Text = $"{charStr} · {E2Ev3Loc.T("敌方回合", "Enemy Turn")}";
-                if (_winLbl != null) _winLbl.Visible = false;
+                _winChart.Record(s, me, null);
                 HideAllRows();
-                _statusLbl.Visible = true;
-                _statusLbl.Text = E2Ev3Loc.T("等待敌人行动结束...", "Waiting for enemy turn...");
-                _footerLbl.Visible = false;
+                _statusLbl.Visible = false;
                 _highlighter.Clear();
                 return;
             }
 
             var res = E2Ev3ModAdvisor.EvaluateCurrent(s, me, topOverlay, hand, _mctsSims);
+            _winChart.Record(s, me, res);
             if (res == null)
             {
-                _titleLbl.Text = $"{charStr} · AI v3.1";
-                if (_winLbl != null) _winLbl.Visible = false;
                 HideAllRows();
-                _statusLbl.Visible = true;
-                _statusLbl.Text = E2Ev3Loc.T("等待决策...", "Waiting...");
-                _footerLbl.Visible = true;
-                _footerLbl.Text = E2Ev3Loc.T("拖动标题栏移动 | F8 隐藏 | F7 高亮 | F9 MCTS", "Drag header | F8 Hide | F7 HL | F9 MCTS");
+                _statusLbl.Visible = false;
                 _highlighter.Clear();
                 return;
             }
-
-            _titleLbl.Text = $"{charStr} · {res.ScreenTag}";
-            UpdateWinRateLabel(res);
 
             // Update in-scene highlights
             _highlighter.UpdateTargets(res, topOverlay, hand, isPlayPhase);
@@ -1006,9 +980,7 @@ public sealed class AdvisorOverlay
             if (res.Options.Count == 0)
             {
                 HideAllRows();
-                _statusLbl.Visible = true;
-                _statusLbl.Text = res.Summary;
-                _footerLbl.Visible = false;
+                _statusLbl.Visible = false;
                 return;
             }
 
@@ -1016,7 +988,6 @@ public sealed class AdvisorOverlay
             int totalOpts = Math.Min(MaxRows, res.Options.Count);
             bool isRewardsScreen = topOverlay is MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen;
             int limit = (_expanded || isRewardsScreen) ? totalOpts : Math.Min(CompactMaxRows, totalOpts);
-            int shown = 0;
 
             for (int i = 0; i < MaxRows; i++)
             {
@@ -1030,7 +1001,6 @@ public sealed class AdvisorOverlay
                         row.Box.Visible = false;
                         continue;
                     }
-                    shown++;
                     row.Box.Visible = true;
                     string prefix = i == 0 ? "★ " : $"{i + 1}. ";
                     row.TextLbl.Text = prefix + o.Label;
@@ -1051,71 +1021,13 @@ public sealed class AdvisorOverlay
                     row.Box.Visible = false;
                 }
             }
-
-            int hiddenCount = res.Options.Count - shown;
-            if (!_expanded && hiddenCount > 0)
-            {
-                _footerLbl.Visible = true;
-                _footerLbl.Text = E2Ev3Loc.T($"已折叠 {hiddenCount} 项低概率选项 · 点「+全部」展开 | F8 隐藏", $"{hiddenCount} low-prob hidden · click +All | F8 Hide");
-            }
-            else
-            {
-                _footerLbl.Visible = true;
-                _footerLbl.Text = E2Ev3Loc.T("拖动标题栏移动 · F7 高亮 · F8 隐藏 · F9 MCTS", "Drag header · F7 HL · F8 Hide · F9 MCTS");
-            }
         }
         catch (Exception ex)
         {
-            if (_winLbl != null) _winLbl.Visible = false;
             HideAllRows();
             _statusLbl.Visible = true;
             _statusLbl.Text = E2Ev3Loc.T($"[AI 桥接异常] {ex.Message}", $"[AI Bridge Error] {ex.Message}");
             _highlighter.Clear();
         }
-    }
-
-    void UpdateWinRateLabel(AdviceResult res)
-    {
-        if (_winLbl == null) return;
-
-        static Color WinColor(float p) =>
-            p >= 0.70f ? new Color(0.42f, 0.94f, 0.64f) :
-            p >= 0.40f ? new Color(0.98f, 0.84f, 0.40f) :
-                         new Color(0.98f, 0.48f, 0.46f);
-
-        if (res.IsLethalShortcut)
-        {
-            _winLbl.Visible = true;
-            _winLbl.Text = res.VWin >= 0f
-                ? E2Ev3Loc.T($"⚡ 发现本回合必杀 · 通关胜率(初评): {res.VWin:P1}", $"⚡ 1-Turn Lethal · Run Win (0-ply): {res.VWin:P1}")
-                : E2Ev3Loc.T("⚡ 发现本回合必杀", "⚡ 1-Turn Lethal Found");
-            _winLbl.AddThemeColorOverride("font_color", new Color(0.45f, 0.96f, 0.66f));
-            return;
-        }
-
-        if (res.MctsQ >= 0f && res.MctsSimsRun > 1)
-        {
-            float q = Math.Clamp(res.MctsQ, 0f, 1f);
-            float raw = Math.Clamp(res.VWin, 0f, 1f);
-            float diff = q - raw;
-            string sign = diff >= 0f ? "+" : "";
-            _winLbl.Visible = true;
-            _winLbl.Text = E2Ev3Loc.T(
-                $"MCTS 胜率: {q:P1}  (初评 {raw:P1}, {sign}{diff:P1})",
-                $"MCTS Win: {q:P1}  (0-ply {raw:P1}, {sign}{diff:P1})");
-            _winLbl.AddThemeColorOverride("font_color", WinColor(q));
-            return;
-        }
-
-        if (res.VWin >= 0f)
-        {
-            float raw = Math.Clamp(res.VWin, 0f, 1f);
-            _winLbl.Visible = true;
-            _winLbl.Text = E2Ev3Loc.T($"通关胜率(初评): {raw:P1}", $"Run Win (0-ply): {raw:P1}");
-            _winLbl.AddThemeColorOverride("font_color", WinColor(raw));
-            return;
-        }
-
-        _winLbl.Visible = false;
     }
 }

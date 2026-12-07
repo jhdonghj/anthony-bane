@@ -88,6 +88,37 @@ public static unsafe partial class E2Ev3ModAdvisor
     static readonly FieldInfo? FBundleCanSkip = typeof(NChooseABundleSelectionScreen).GetField("_canSkip", BF);
     static readonly FieldInfo? FRewardOpts = typeof(NCardRewardSelectionScreen).GetField("_options", BF);
     static readonly FieldInfo? FRewardExtra = typeof(NCardRewardSelectionScreen).GetField("_extraOptions", BF);
+    static readonly FieldInfo? FAltBtnOptNameAdv = typeof(MegaCrit.Sts2.Core.Nodes.Screens.CardSelection.NCardRewardAlternativeButton).GetField("_optionName", BF);
+
+    public static bool IsRerollAltButton(NCardRewardSelectionScreen rewScr, MegaCrit.Sts2.Core.Nodes.Screens.CardSelection.NCardRewardAlternativeButton btn, int btnIdx)
+    {
+        string rawName = (FAltBtnOptNameAdv?.GetValue(btn) as string ?? "").Trim();
+        if (FRewardExtra?.GetValue(rewScr) is IReadOnlyList<CardRewardAlternative> extras && extras.Count > 0)
+        {
+            // 1. Match by localized Title text to its exact CardRewardAlternative.OptionId (100% language-independent!)
+            if (!string.IsNullOrEmpty(rawName))
+            {
+                string cleanName = E2Ev3Loc.Clean(rawName);
+                foreach (var ex in extras)
+                {
+                    string exTitle = E2Ev3Loc.FormatLoc(ex.Title);
+                    if (!string.IsNullOrEmpty(exTitle) && string.Equals(exTitle, cleanName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string oid = (ex.OptionId ?? "").ToUpperInvariant();
+                        return oid.Contains("REROLL") || oid.Contains("DRIFTWOOD");
+                    }
+                }
+            }
+            // 2. Fallback: match by button order against _extraOptions
+            if (btnIdx >= 0 && btnIdx < extras.Count)
+            {
+                string oid = (extras[btnIdx].OptionId ?? "").ToUpperInvariant();
+                return oid.Contains("REROLL") || oid.Contains("DRIFTWOOD");
+            }
+        }
+        string up = rawName.ToUpperInvariant();
+        return up.Contains("REROLL") || up.Contains("DRIFTWOOD") || rawName.Contains("重随") || rawName.Contains("重掷");
+    }
     static readonly FieldInfo? FPilePile = typeof(NCombatPileCardSelectScreen).GetField("_pile", BF);
     static readonly FieldInfo? FPileFilter = typeof(NCombatPileCardSelectScreen).GetField("_filter", BF);
     static readonly FieldInfo? FPileSelected = typeof(NCombatPileCardSelectScreen).GetField("_selectedCards", BF);

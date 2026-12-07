@@ -112,6 +112,7 @@ public static unsafe partial class E2Ev3ModAdvisor
         null);
     static Dictionary<string, MegaCrit.Sts2.Core.Localization.LocTable>? _cachedEngTables;
     static bool _engLoadAttempted;
+    static bool _engLocDiagLogged;
 
     static string SubstituteLocVars(string raw, IReadOnlyDictionary<string, object>? vars)
     {
@@ -169,6 +170,11 @@ public static unsafe partial class E2Ev3ModAdvisor
             if (lm != null && !string.Equals(lm.Language, "eng", StringComparison.OrdinalIgnoreCase))
             {
                 var engTbl = FindEnglishTable(lm, ls.LocTable);
+                if (!_engLocDiagLogged)
+                {
+                    _engLocDiagLogged = true;
+                    GD.Print($"[Sts2CombatAI] FormatEnglishText lang={lm.Language} table={ls.LocTable} engTbl={(engTbl != null ? "OK" : "NULL")}");
+                }
                 if (engTbl != null && engTbl.HasEntry(ls.LocEntryKey))
                 {
                     string raw = engTbl.GetRawText(ls.LocEntryKey);
@@ -1023,6 +1029,34 @@ public static unsafe partial class E2Ev3ModAdvisor
                 }
             }
         }
+        // TRIAL (id=35) pre-verdict pages (INITIAL: Accept vs Reject; REJECT: Accept vs fatal DoubleDown):
+        // Reject leads nowhere except Accept or instant-death DoubleDown, and C++ sim only models the final Guilty/Innocent verdict page!
+        if (r.cur_event_id == 35)
+        {
+            bool hasVerdict = optList.Any(o =>
+            {
+                string k = (o.TextKey ?? "").ToUpperInvariant();
+                return k.Contains(".GUILTY") || k.Contains(".INNOCENT");
+            });
+            if (!hasVerdict)
+            {
+                for (int i = 0; i < nopt; i++)
+                {
+                    if (optList[i].IsLocked) continue;
+                    string k = (optList[i].TextKey ?? "").ToUpperInvariant();
+                    if (k.EndsWith(".ACCEPT", StringComparison.Ordinal) || k.Contains(".OPTIONS.ACCEPT"))
+                    {
+                        string evTitleTr = E2Ev3Loc.EventName(evRoom.CanonicalEvent);
+                        string evTagTr = string.IsNullOrEmpty(evTitleTr) ? E2Ev3Loc.T("事件", "Event") : E2Ev3Loc.T($"事件: {evTitleTr}", $"Event: {evTitleTr}");
+                        string lbl = "";
+                        try { lbl = Regex.Replace(optList[i].Title?.GetFormattedText() ?? "", @"\[[^\]]+\]", "").Trim(); } catch { }
+                        if (string.IsNullOrEmpty(lbl)) lbl = E2Ev3Loc.T($"选项 {i + 1}", $"Option {i + 1}");
+                        return new AdviceResult(evTagTr, -1f, E2Ev3Loc.T($"推荐: [{i + 1}] {lbl}", $"Pick: [{i + 1}] {lbl}"),
+                            new List<RankedOption> { new($"[{i + 1}] {lbl}", 100f, 1.0f, EnvActId: 119 + i, EventOption: optList[i]) });
+                    }
+                }
+            }
+        }
         r.num_event_opts = nopt;
 
         var evGiveRelics = new int[3];
@@ -1033,11 +1067,13 @@ public static unsafe partial class E2Ev3ModAdvisor
         }
 
         var optLabels = new string[nopt];
+        var willKill = new bool[nopt];
         for (int i = 0; i < nopt; i++)
         {
             var ev = optList[i];
             r.ev_enabled[i] = !ev.IsLocked ? (byte)1 : (byte)0;
             r.ev_effect_kind[i] = 1;
+            try { willKill[i] = ev.WillKillPlayer != null && ev.WillKillPlayer(me); } catch { }
 
             string titlePlain = "";
             try { titlePlain = Regex.Replace(ev.Title?.GetFormattedText() ?? "", @"\[[^\]]+\]", "").Trim(); } catch { }
@@ -1199,6 +1235,22 @@ public static unsafe partial class E2Ev3ModAdvisor
                 { r.ev_effect_kind[i] = 8; r.ev_param[i] = 0; handledSpecialEv = true; }
                 else if (r.cur_event_id == 32)
                 { r.ev_effect_kind[i] = 2; r.ev_param[i] = (byte)(r.ev_relic_ids[i] > 0 ? 0 : 1); handledSpecialEv = true; }
+                else if (r.cur_event_id == 35)
+                {
+                    // Exact parity with run_engine.hpp case 35 (Trial verdicts, 100% language-independent via TextKey!)
+                    if (tk.Contains("MERCHANT") && tk.Contains("GUILTY"))
+                    { r.ev_effect_kind[i] = 2; r.ev_param[i] = 2; r.ev_curse_ids[i] = 500; handledSpecialEv = true; }
+                    else if (tk.Contains("MERCHANT") && tk.Contains("INNOCENT"))
+                    { r.ev_effect_kind[i] = 3; r.ev_param[i] = 2; r.ev_curse_ids[i] = 540; handledSpecialEv = true; }
+                    else if (tk.Contains("NOBLE") && tk.Contains("GUILTY"))
+                    { r.ev_effect_kind[i] = 1; r.ev_gold_delta[i] = 300; r.ev_curse_ids[i] = 500; handledSpecialEv = true; }
+                    else if (tk.Contains("NOBLE") && tk.Contains("INNOCENT"))
+                    { r.ev_effect_kind[i] = 1; r.ev_hp_delta[i] = 10; r.ev_curse_ids[i] = 0; handledSpecialEv = true; }
+                    else if (tk.Contains("NONDESCRIPT") && tk.Contains("GUILTY"))
+                    { r.ev_effect_kind[i] = 8; r.ev_param[i] = 2; r.ev_curse_ids[i] = 196; handledSpecialEv = true; }
+                    else if (tk.Contains("NONDESCRIPT") && tk.Contains("INNOCENT"))
+                    { r.ev_effect_kind[i] = 5; r.ev_param[i] = 2; r.ev_curse_ids[i] = 196; handledSpecialEv = true; }
+                }
                 else if (r.cur_event_id == 37)
                 {
                     if (r.ev_relic_ids[i] > 0) { r.ev_effect_kind[i] = 2; r.ev_param[i] = 0; }
@@ -1385,6 +1437,11 @@ public static unsafe partial class E2Ev3ModAdvisor
                         else if (vn.Contains("GOLD") || vn.Contains("COST")) r.ev_gold_delta[i] = (vn.Contains("COST") || vn.Contains("LOSS") || vn.Contains("PAY") || vn.Contains("SPEND")) ? -Math.Abs(val) : val;
                     }
                 }
+                if (willKill[i])
+                {
+                    r.ev_hp_delta[i] = -Math.Max(999, me.Creature.CurrentHp);
+                    optLabels[i] += E2Ev3Loc.T(" (致命)", " (Fatal)");
+                }
             }
             catch { }
         }
@@ -1424,12 +1481,38 @@ public static unsafe partial class E2Ev3ModAdvisor
         }
 
         e2e_v2_eval_run_state(_rsPtr, _net, out _, out _, out int nc, _candActs, _candSem, _candProbs, _candLogits, out float vWin, out _, out _);
+        bool anySafeRanked = false;
+        for (int k = 0; k < Math.Min(nc, 64); k++)
+        {
+            int act = _candActs[k];
+            if (act >= 119 && act < 119 + nopt && !willKill[act - 119])
+            {
+                anySafeRanked = true;
+                break;
+            }
+        }
         var ranked = new List<RankedOption>();
+        float safeProbSum = 0f;
         for (int k = 0; k < Math.Min(nc, 64); k++)
         {
             int act = _candActs[k];
             if (act >= 119 && act < 119 + nopt)
-                ranked.Add(new RankedOption(optLabels[act - 119], _candLogits[k], _candProbs[k], EnvActId: act, EventOption: optList[act - 119]));
+            {
+                int idx = act - 119;
+                bool fatalDemote = anySafeRanked && willKill[idx];
+                float sc = fatalDemote ? -1e6f : _candLogits[k];
+                float pr = fatalDemote ? 0f : _candProbs[k];
+                if (!fatalDemote) safeProbSum += pr;
+                ranked.Add(new RankedOption(optLabels[idx], sc, pr, EnvActId: act, EventOption: optList[idx]));
+            }
+        }
+        if (anySafeRanked && safeProbSum > 1e-6f && safeProbSum < 0.999f)
+        {
+            for (int j = 0; j < ranked.Count; j++)
+            {
+                if (ranked[j].Prob > 0f)
+                    ranked[j] = ranked[j] with { Prob = ranked[j].Prob / safeProbSum };
+            }
         }
         ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
         string topDesc = ranked.Count > 0 ? $"{ranked[0].Label} ({ranked[0].Prob:P0})" : E2Ev3Loc.T("事件", "Event");

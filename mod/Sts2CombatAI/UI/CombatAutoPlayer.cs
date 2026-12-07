@@ -92,7 +92,6 @@ public sealed class CombatAutoPlayer
     static readonly FieldInfo? FCardRewAltContainer = typeof(NCardRewardSelectionScreen).GetField("_rewardAlternativesContainer", BF);
     static readonly FieldInfo? FCardRewNoSelMs = typeof(NCardRewardSelectionScreen).GetField("_noSelectionTimeMsec", BF);
     static readonly MethodInfo? MCardRewSelectCard = typeof(NCardRewardSelectionScreen).GetMethod("SelectCard", BF);
-    static readonly FieldInfo? FAltBtnOptName = typeof(NCardRewardAlternativeButton).GetField("_optionName", BF);
 
     // NChooseABundleSelectionScreen
     static readonly FieldInfo? FBundleRow = typeof(NChooseABundleSelectionScreen).GetField("_bundleRow", BF);
@@ -715,11 +714,11 @@ public sealed class CombatAutoPlayer
                         var altBtns = new List<NCardRewardAlternativeButton>();
                         CollectDescendants(altRoot, altBtns);
                         NCardRewardAlternativeButton? picked = null;
-                        foreach (var ab in altBtns)
+                        for (int bi = 0; bi < altBtns.Count; bi++)
                         {
+                            var ab = altBtns[bi];
                             if (!ab.IsVisibleInTree() || !ab.IsEnabled) continue;
-                            string onm = (FAltBtnOptName?.GetValue(ab) as string ?? "").ToUpperInvariant();
-                            bool isRerollBtn = onm.Contains("REROLL") || onm.Contains("DRIFTWOOD");
+                            bool isRerollBtn = E2Ev3ModAdvisor.IsRerollAltButton(rewCardScr, ab, bi);
                             if (opt.IsReroll && isRerollBtn) { picked = ab; break; }
                             if (!opt.IsReroll && !isRerollBtn) { picked = ab; break; }
                         }

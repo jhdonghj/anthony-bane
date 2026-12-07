@@ -58,7 +58,6 @@ public sealed class SceneHighlighter
     static readonly FieldInfo? FConfirmBtnImage = typeof(NConfirmButton).GetField("_buttonImage", BF);
     static readonly FieldInfo? FSkipBtnImage = typeof(NChoiceSelectionSkipButton).GetField("_image", BF);
     static readonly FieldInfo? FAltBtnImage = typeof(NCardRewardAlternativeButton).GetField("_image", BF);
-    static readonly FieldInfo? FAltBtnOptName = typeof(NCardRewardAlternativeButton).GetField("_optionName", BF);
 
     static readonly FieldInfo? FInvBackBtn = typeof(NMerchantInventory).GetField("_backButton", BF);
     static readonly FieldInfo? FFakeMerchProceed = typeof(NFakeMerchant).GetField("_proceedButton", BF);
@@ -602,11 +601,11 @@ public sealed class SceneHighlighter
                 var altBtns = new List<NCardRewardAlternativeButton>();
                 CollectDescendants(altRoot, altBtns);
                 NCardRewardAlternativeButton? picked = null;
-                foreach (var ab in altBtns)
+                for (int bi = 0; bi < altBtns.Count; bi++)
                 {
+                    var ab = altBtns[bi];
                     if (!ab.IsVisibleInTree()) continue;
-                    string onm = (FAltBtnOptName?.GetValue(ab) as string ?? "").ToUpperInvariant();
-                    bool isRerollBtn = onm.Contains("REROLL") || onm.Contains("DRIFTWOOD");
+                    bool isRerollBtn = E2Ev3ModAdvisor.IsRerollAltButton(rewCardScr, ab, bi);
                     if (opt.IsReroll && isRerollBtn) { picked = ab; break; }
                     if (!opt.IsReroll && !isRerollBtn) { picked = ab; break; }
                 }
