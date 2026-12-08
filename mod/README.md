@@ -45,7 +45,7 @@ mod/
 - .NET 9 SDK
 - Python 3 (standard library only; no PyTorch required)
 - Exported STSN v25 `.bin` checkpoint(s) from [GitHub Releases](https://github.com/waaadreamer/anthony-bane/releases) (put any subset in `checkpoints/`):
-  - **Ironclad (Ascension 10)**: `ironclad_a10_e2e_v31_stsn25.bin` (`v3.1.1-ironclad-a10`)
+  - **Ironclad (Ascension 10)**: `ironclad_a10_e2e_v31_stsn25.bin` (`v3.2-ironclad-a10`)
   - **The Silent (Ascension 10)**: `silent_a10_e2e_v31_stsn25.bin` (`v3.1.2-silent-a10`)
   - **The Fool (Ascension 10)**: `fool_a10_e2e_v31_stsn25.bin` (`v3.1.1-fool-a10`)
   - **The Necrobinder (Ascension 10)**: `necrobinder_a10_e2e_v31_stsn25.bin` (`v3.1-necrobinder-a10`)
